@@ -597,8 +597,15 @@ class AnilistBackgroundSync {
     if (eligible.isEmpty) return;
 
     final plugin = FlutterLocalNotificationsPlugin();
+    const darwinSettings = DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    );
     await plugin.initialize(const InitializationSettings(
       android: AndroidInitializationSettings('@drawable/ic_stat_anymex'),
+      iOS: darwinSettings,
+      macOS: darwinSettings,
     ));
     final android = plugin.resolvePlatformSpecificImplementation<
         AndroidFlutterLocalNotificationsPlugin>();
@@ -641,6 +648,16 @@ class AnilistBackgroundSync {
           priority:
               channel == 'anilist_airing' ? Priority.high : Priority.defaultPriority,
           icon: '@drawable/ic_stat_anymex',
+        ),
+        iOS: const DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
+        ),
+        macOS: const DarwinNotificationDetails(
+          presentAlert: true,
+          presentBadge: true,
+          presentSound: true,
         ),
       );
 

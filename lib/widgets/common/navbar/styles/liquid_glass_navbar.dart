@@ -196,7 +196,7 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar>
                         },
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 240),
-                          curve: const Cubic(0.28, 1.15, 0.45, 1.0),
+                          curve: Curves.easeOutCubic,
                           width: double.infinity,
                           padding: EdgeInsets.symmetric(
                             horizontal: 8,

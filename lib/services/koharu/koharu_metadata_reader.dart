@@ -108,12 +108,31 @@ class KoharuMetadataReader {
       }
       out[_normalizeKey(entry.key)] = KoharuExportRecord(
         atMs: (val['at'] as num?)?.toInt() ?? 0,
-        format: val['format'] as String? ?? 'cbz',
+        format: val['format']?.toString() ?? 'cbz',
         order: (val['order'] as num?)?.toInt() ?? 0,
         pageEpochs: pageEpochs,
       );
     }
     return out;
+  }
+
+  static String? _extractFailureMessage(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is String) {
+      final trimmed = raw.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+    if (raw is Map) {
+      final message = raw['message']?.toString().trim();
+      if (message != null && message.isNotEmpty) return message;
+      final cause = raw['cause']?.toString().trim();
+      if (cause != null && cause.isNotEmpty) return cause;
+      final stage = raw['stage']?.toString().trim();
+      if (stage != null && stage.isNotEmpty) return stage;
+      return raw.toString();
+    }
+    final text = raw.toString().trim();
+    return text.isEmpty ? null : text;
   }
 
   Future<Map<String, KoharuLastRunRecord>> _readLastRuns(String path) async {
@@ -123,10 +142,10 @@ class KoharuMetadataReader {
       final val = entry.value;
       if (val is! Map) continue;
       out[_normalizeKey(entry.key)] = KoharuLastRunRecord(
-        id: val['id'] as String? ?? '',
-        state: val['state'] as String? ?? '',
+        id: val['id']?.toString() ?? '',
+        state: val['state']?.toString() ?? '',
         endedMs: (val['ended'] as num?)?.toInt(),
-        failure: val['failure'] as String?,
+        failure: _extractFailureMessage(val['failure']),
       );
     }
     return out;
@@ -155,8 +174,8 @@ class KoharuMetadataReader {
       String? provider;
       String? model;
       if (modelObj is Map) {
-        provider = modelObj['provider'] as String?;
-        model = modelObj['model'] as String?;
+        provider = modelObj['provider']?.toString();
+        model = modelObj['model']?.toString();
       }
       final stagesRaw = val['stages'];
       final stages = stagesRaw is List
@@ -165,7 +184,7 @@ class KoharuMetadataReader {
       out[_normalizeKey(entry.key)] = KoharuRunSettingsRecord(
         provider: provider,
         model: model,
-        scope: val['scope'] as String?,
+        scope: val['scope']?.toString(),
         stages: stages,
       );
     }

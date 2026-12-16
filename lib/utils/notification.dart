@@ -37,14 +37,15 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
   const androidSettings =
       AndroidInitializationSettings('@drawable/ic_stat_anymex');
-  const iosSettings = DarwinInitializationSettings(
+  const darwinSettings = DarwinInitializationSettings(
     requestAlertPermission: false,
     requestBadgePermission: false,
     requestSoundPermission: false,
   );
   const settings = InitializationSettings(
     android: androidSettings,
-    iOS: iosSettings,
+    iOS: darwinSettings,
+    macOS: darwinSettings,
   );
   await localNotifications.initialize(settings);
 
@@ -75,17 +76,20 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     enableVibration: true,
   );
 
+  const darwinDetails = DarwinNotificationDetails(
+    presentAlert: true,
+    presentBadge: true,
+    presentSound: true,
+  );
+
   await localNotifications.show(
     message.hashCode,
     title,
     body,
     NotificationDetails(
       android: androidDetails,
-      iOS: const DarwinNotificationDetails(
-        presentAlert: true,
-        presentBadge: true,
-        presentSound: true,
-      ),
+      iOS: darwinDetails,
+      macOS: darwinDetails,
     ),
     payload: jsonEncode(data),
   );
@@ -132,6 +136,7 @@ class NotificationService extends GetxController {
 
   FirebaseMessaging? _firebaseMessaging;
   FlutterLocalNotificationsPlugin? _localNotifications;
+  bool _localNotificationsInitialized = false;
 
   final RxnString fcmToken = RxnString(null);
   final RxBool notificationsEnabled = true.obs;
@@ -149,15 +154,16 @@ class NotificationService extends GetxController {
       if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) {
         return;
       }
+
+      _localNotifications = FlutterLocalNotificationsPlugin();
+      await _setupLocalNotifications();
+
       if (Firebase.apps.isEmpty) {
-        Logger.i('NotificationService: Firebase not initialized, skipping');
+        Logger.i('NotificationService: Firebase not initialized, skipping FCM');
         return;
       }
 
       _firebaseMessaging = FirebaseMessaging.instance;
-      _localNotifications = FlutterLocalNotificationsPlugin();
-
-      await _setupLocalNotifications();
       await _setupFirebaseMessaging();
       await _requestPermission();
     } catch (e) {
@@ -171,19 +177,21 @@ class NotificationService extends GetxController {
 
     const androidSettings =
         AndroidInitializationSettings('@drawable/ic_stat_anymex');
-    const iosSettings = DarwinInitializationSettings(
+    const darwinSettings = DarwinInitializationSettings(
       requestAlertPermission: false,
       requestBadgePermission: false,
       requestSoundPermission: false,
     );
     const settings = InitializationSettings(
       android: androidSettings,
-      iOS: iosSettings,
+      iOS: darwinSettings,
+      macOS: darwinSettings,
     );
     await local.initialize(
       settings,
       onDidReceiveNotificationResponse: _onNotificationTapped,
     );
+    _localNotificationsInitialized = true;
 
     final launchDetails = await local.getNotificationAppLaunchDetails();
     if (launchDetails?.didNotificationLaunchApp == true &&
@@ -580,8 +588,19 @@ class NotificationService extends GetxController {
     int? id,
     bool isLargePicture = false,
   }) async {
-    final local = _localNotifications;
-    if (local == null) return;
+    var local = _localNotifications;
+    if (local == null || !_localNotificationsInitialized) {
+      if (!Platform.isAndroid && !Platform.isIOS && !Platform.isMacOS) return;
+      try {
+        local ??= FlutterLocalNotificationsPlugin();
+        _localNotifications = local;
+        await _setupLocalNotifications();
+      } catch (e) {
+        Logger.e('NotificationService: lazy init failed: $e');
+        return;
+      }
+      if (!_localNotificationsInitialized) return;
+    }
 
     final imagePath =
         await NotificationImageHelper.getCachedImagePath(imageUrl);
@@ -625,11 +644,11 @@ class NotificationService extends GetxController {
       enableVibration: true,
     );
 
-    final iosDetails = DarwinNotificationDetails(
+    final darwinDetails = DarwinNotificationDetails(
       presentAlert: true,
       presentBadge: true,
       presentSound: true,
-      attachments: imagePath != null
+      attachments: imagePath != null && imagePath.isNotEmpty
           ? [DarwinNotificationAttachment(imagePath)]
           : null,
     );
@@ -637,13 +656,47 @@ class NotificationService extends GetxController {
     final notificationId =
         id ?? (DateTime.now().millisecondsSinceEpoch.remainder(100000));
 
-    await local.show(
-      notificationId,
-      title,
-      body,
-      NotificationDetails(android: androidDetails, iOS: iosDetails),
-      payload: payload,
-    );
+    try {
+      await local.show(
+        notificationId,
+        title,
+        body,
+        NotificationDetails(
+          android: androidDetails,
+          iOS: darwinDetails,
+          macOS: darwinDetails,
+        ),
+        payload: payload,
+      );
+    } catch (e) {
+      // On Darwin, UNNotificationAttachment rejects cached files with
+      // unsupported/missing extensions. Retry once without the attachment.
+      if (imagePath != null && (Platform.isMacOS || Platform.isIOS)) {
+        try {
+          const fallbackDarwin = DarwinNotificationDetails(
+            presentAlert: true,
+            presentBadge: true,
+            presentSound: true,
+          );
+          await local.show(
+            notificationId,
+            title,
+            body,
+            NotificationDetails(
+              android: androidDetails,
+              iOS: fallbackDarwin,
+              macOS: fallbackDarwin,
+            ),
+            payload: payload,
+          );
+          return;
+        } catch (retryError) {
+          Logger.e('Failed to show local notification (fallback): $retryError');
+          return;
+        }
+      }
+      Logger.e('Failed to show local notification: $e');
+    }
   }
 
   void _onNotificationTapped(NotificationResponse response) {
