@@ -8,7 +8,6 @@ import 'package:anymex/widgets/anymex_widgets/anymex_popup_menu.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tabbar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/reusable_carousel.dart';
-import 'package:anymex_extension_runtime_bridge/Models/Source.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:iconsax/iconsax.dart';
@@ -344,6 +343,7 @@ class _BlinkingSkeletonCardState extends State<_BlinkingSkeletonCard>
 }
 
 class SourceSearchCarousel extends StatefulWidget {
+  final ExtensionSearchItem? item;
   final Source source;
   final Future<List<dynamic>> future;
   final ItemType type;
@@ -351,6 +351,7 @@ class SourceSearchCarousel extends StatefulWidget {
 
   const SourceSearchCarousel({
     super.key,
+    this.item,
     required this.source,
     required this.future,
     required this.type,
@@ -363,227 +364,260 @@ class SourceSearchCarousel extends StatefulWidget {
 
 class _SourceSearchCarouselState extends State<SourceSearchCarousel> {
   late Future<List<dynamic>> _future;
+  bool _isWaiting = true;
+  Object? _error;
+  List<dynamic> _data = const [];
 
   @override
   void initState() {
     super.initState();
-    _future = widget.future;
+    _bindFuture(widget.future, item: widget.item);
   }
 
   @override
   void didUpdateWidget(covariant SourceSearchCarousel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.future != widget.future) {
-      _future = widget.future;
+    if (oldWidget.future != widget.future ||
+        !identical(oldWidget.item, widget.item)) {
+      _bindFuture(widget.future, item: widget.item);
     }
+  }
+
+  void _bindFuture(
+    Future<List<dynamic>> target, {
+    ExtensionSearchItem? item,
+  }) {
+    _future = target;
+    if (item != null && item.isCompleted && identical(item.future, target)) {
+      _isWaiting = false;
+      _error = item.error;
+      _data = item.resolvedData ?? const [];
+      return;
+    }
+
+    _isWaiting = true;
+    _error = null;
+    _data = const [];
+
+    target.then((data) {
+      if (!mounted || !identical(_future, target)) return;
+      setState(() {
+        _isWaiting = false;
+        _error = null;
+        _data = data;
+      });
+    }).catchError((Object e) {
+      if (!mounted || !identical(_future, target)) return;
+      setState(() {
+        _isWaiting = false;
+        _error = e;
+        _data = const [];
+      });
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final isWaiting = _isWaiting;
+    final hasError = _error != null;
+    final data = _data;
 
-    return FutureBuilder<List<dynamic>>(
-      future: _future,
-      builder: (context, snapshot) {
-        final isWaiting = snapshot.connectionState == ConnectionState.waiting;
-        final hasError = snapshot.hasError;
-        final data = snapshot.data ?? const [];
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-              child: Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          child: Row(
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
                 children: [
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(7),
-                        child: (widget.source.iconUrl?.isNotEmpty ?? false)
-                            ? AnymeXImage(
-                                imageUrl: widget.source.iconUrl!,
-                                width: 26,
-                                height: 26,
-                                fit: BoxFit.cover,
-                              )
-                            : Container(
-                                width: 26,
-                                height: 26,
-                                color: colors.surfaceContainerHighest,
-                                child: Icon(
-                                  Icons.extension_rounded,
-                                  size: 15,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(7),
+                    child: (widget.source.iconUrl?.isNotEmpty ?? false)
+                        ? AnymeXImage(
+                            imageUrl: widget.source.iconUrl!,
+                            width: 26,
+                            height: 26,
+                            fit: BoxFit.cover,
+                          )
+                        : Container(
+                            width: 26,
+                            height: 26,
+                            color: colors.surfaceContainerHighest,
+                            child: Icon(
+                              Icons.extension_rounded,
+                              size: 15,
+                              color: colors.onSurfaceVariant,
+                            ),
+                          ),
+                  ),
+                  if (widget.source.managerIcon.isNotEmpty)
+                    Positioned(
+                      bottom: -3,
+                      right: -3,
+                      child: Container(
+                        padding: const EdgeInsets.all(1.5),
+                        decoration: BoxDecoration(
+                          color: colors.surface,
+                          shape: BoxShape.circle,
+                        ),
+                        child: ClipOval(
+                          child: AnymeXImage(
+                            imageUrl: widget.source.managerIcon,
+                            width: 11,
+                            height: 11,
+                            radius: 5.5,
+                          ),
+                        ),
                       ),
-                      if (widget.source.managerIcon.isNotEmpty)
-                        Positioned(
-                          bottom: -3,
-                          right: -3,
-                          child: Container(
-                            padding: const EdgeInsets.all(1.5),
-                            decoration: BoxDecoration(
-                              color: colors.surface,
-                              shape: BoxShape.circle,
-                            ),
-                            child: ClipOval(
-                              child: AnymeXImage(
-                                imageUrl: widget.source.managerIcon,
-                                width: 11,
-                                height: 11,
-                                radius: 5.5,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: AnymeXText.bold(
-                      widget.source.name ?? 'Unknown',
-                      size: 15.5,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  if (isWaiting)
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox(
-                          width: 11,
-                          height: 11,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.8,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        AnymeXText.regular(
-                          'Searching...',
-                          size: 11.5,
-                          color: colors.onSurfaceVariant,
-                        ),
-                      ],
-                    )
-                  else if (hasError)
-                    AnymeXText.semiBold(
-                      'Failed',
-                      size: 11.5,
-                      color: colors.error,
-                    )
-                  else
-                    AnymeXText.regular(
-                      '${data.length} results',
-                      size: 11.5,
-                      color: colors.onSurfaceVariant,
                     ),
                 ],
               ),
-            ),
-            if (isWaiting)
-              SizedBox(
-                height: 188,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  physics: const NeverScrollableScrollPhysics(),
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: 4,
-                  separatorBuilder: (_, __) => const SizedBox(width: 10),
-                  itemBuilder: (context, _) => SizedBox(
-                    width: 112,
-                    child: buildSearchCardSkeleton(context),
-                  ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: AnymeXText.bold(
+                  widget.source.name ?? 'Unknown',
+                  size: 15.5,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-              )
-            else if (hasError)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
-                child: Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color:
-                        colors.errorContainer.opaque(0.22, iReallyMeanIt: true),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: colors.error.opaque(0.3, iReallyMeanIt: true),
-                      width: 0.6,
+              ),
+              const SizedBox(width: 10),
+              if (isWaiting)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 11,
+                      height: 11,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.error_outline_rounded,
-                        size: 18,
-                        color: colors.error,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: AnymeXText.regular(
-                          '${snapshot.error}',
-                          size: 12,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          color: colors.onSurface
-                              .opaque(0.82, iReallyMeanIt: true),
-                        ),
-                      ),
-                      if (widget.onRetry != null) ...[
-                        const SizedBox(width: 8),
-                        GestureDetector(
-                          onTap: () {
-                            setState(() {
-                              _future = widget.onRetry!();
-                            });
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: colors.error
-                                  .opaque(0.16, iReallyMeanIt: true),
-                              borderRadius: BorderRadius.circular(50),
-                            ),
-                            child: AnymeXText.semiBold(
-                              'Retry',
-                              size: 11,
-                              color: colors.error,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              )
-            else if (data.isEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
-                child: AnymeXText.regular(
-                  'No results found',
-                  size: 12,
+                    const SizedBox(width: 6),
+                    AnymeXText.regular(
+                      'Searching...',
+                      size: 11.5,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ],
+                )
+              else if (hasError)
+                AnymeXText.semiBold(
+                  'Failed',
+                  size: 11.5,
+                  color: colors.error,
+                )
+              else
+                AnymeXText.regular(
+                  '${data.length} results',
+                  size: 11.5,
                   color: colors.onSurfaceVariant,
                 ),
-              )
-            else
-              ReusableCarousel(
-                data: data,
-                title: '',
-                type: widget.type,
-                variant: DataVariant.extension,
-                isLoading: false,
-                source: widget.source,
+            ],
+          ),
+        ),
+        if (isWaiting)
+          SizedBox(
+            height: 188,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const NeverScrollableScrollPhysics(),
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              itemCount: 4,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (context, _) => SizedBox(
+                width: 112,
+                child: buildSearchCardSkeleton(context),
               ),
-          ],
-        );
-      },
+            ),
+          )
+        else if (hasError)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: colors.errorContainer.opaque(0.22, iReallyMeanIt: true),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: colors.error.opaque(0.3, iReallyMeanIt: true),
+                  width: 0.6,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.error_outline_rounded,
+                    size: 18,
+                    color: colors.error,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: AnymeXText.regular(
+                      '$_error',
+                      size: 12,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      color: colors.onSurface.opaque(0.82, iReallyMeanIt: true),
+                    ),
+                  ),
+                  if (widget.onRetry != null) ...[
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: () {
+                        final nextFuture = widget.onRetry!();
+                        if (widget.item != null &&
+                            !identical(widget.item!.future, nextFuture)) {
+                          widget.item!.retry(nextFuture);
+                        }
+                        setState(() {
+                          _bindFuture(nextFuture, item: widget.item);
+                        });
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.error.opaque(0.16, iReallyMeanIt: true),
+                          borderRadius: BorderRadius.circular(50),
+                        ),
+                        child: AnymeXText.semiBold(
+                          'Retry',
+                          size: 11,
+                          color: colors.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          )
+        else if (data.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 2, 16, 10),
+            child: AnymeXText.regular(
+              'No results found',
+              size: 12,
+              color: colors.onSurfaceVariant,
+            ),
+          )
+        else
+          ReusableCarousel(
+            data: data,
+            title: '',
+            type: widget.type,
+            variant: DataVariant.extension,
+            isLoading: false,
+            source: widget.source,
+          ),
+      ],
     );
   }
 }

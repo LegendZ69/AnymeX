@@ -119,6 +119,16 @@ class _ReusableCarouselState extends State<ReusableCarousel> {
     );
   }
 
+  String get _carouselKeyId {
+    final trimmedTitle = widget.title.trim();
+    if (trimmedTitle.isNotEmpty) return trimmedTitle;
+    final sourceId = widget.source?.id?.trim();
+    if (sourceId != null && sourceId.isNotEmpty) return sourceId;
+    final sourceName = widget.source?.name?.trim();
+    if (sourceName != null && sourceName.isNotEmpty) return sourceName;
+    return '${widget.type.name}-${widget.variant.name}';
+  }
+
   Widget _buildCarouselList() {
     return Obx(() {
       final List<CarouselData> processedData =
@@ -130,7 +140,7 @@ class _ReusableCarouselState extends State<ReusableCarousel> {
       return SizedBox(
         height: getCardHeight(cardStyleIndex, getPlatform(context)) + 15,
         child: ListView.builder(
-          key: PageStorageKey<String>('carousel-${widget.title}'),
+          key: PageStorageKey<String>('carousel-$_carouselKeyId'),
           itemCount: processedData.length,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.only(left: 15, top: 5, bottom: 10),
@@ -142,7 +152,7 @@ class _ReusableCarouselState extends State<ReusableCarousel> {
   }
 
   Widget _buildCarouselItem(CarouselData itemData, bool enableAnimation, int index) {
-    final tag = '${widget.title}-${itemData.id}-$index';
+    final tag = '$_carouselKeyId-${itemData.id}-$index';
 
     final card = enableAnimation
         ? SlideAndScaleAnimation(

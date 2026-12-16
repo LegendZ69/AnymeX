@@ -32,7 +32,7 @@ import 'package:anymex/widgets/helper/platform_builder.dart';
 import 'package:anymex/widgets/media_items/media_item.dart';
 import 'package:anymex/widgets/media_items/media_peek_popup.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
-import 'package:expressive_loading_indicator/expressive_loading_indicator.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:anymex/widgets/common/cards/card_gate.dart';
 import 'package:flutter_staggered_animations/flutter_staggered_animations.dart';
@@ -51,7 +51,10 @@ enum _ExtensionBrowseMode { search, popular, latest }
 
 class ExtensionSearchItem {
   final Source source;
-  final Future<List<dynamic>> future;
+  Future<List<dynamic>> future;
+  List<dynamic>? resolvedData;
+  Object? error;
+  bool isCompleted = false;
   int status;
   String errorMessage;
 
@@ -60,7 +63,36 @@ class ExtensionSearchItem {
     required this.future,
     this.status = 1,
     this.errorMessage = '',
-  });
+  }) {
+    _attachFuture(future);
+  }
+
+  void retry(Future<List<dynamic>> nextFuture) {
+    future = nextFuture;
+    resolvedData = null;
+    error = null;
+    isCompleted = false;
+    status = 1;
+    errorMessage = '';
+    _attachFuture(nextFuture);
+  }
+
+  void _attachFuture(Future<List<dynamic>> target) {
+    target.then((data) {
+      if (!identical(future, target)) return;
+      resolvedData = data;
+      error = null;
+      isCompleted = true;
+      status = 2;
+    }).catchError((Object e) {
+      if (!identical(future, target)) return;
+      resolvedData = null;
+      error = e;
+      isCompleted = true;
+      status = -1;
+      errorMessage = e.toString();
+    });
+  }
 }
 
 class SearchPage extends StatefulWidget {
@@ -104,15 +136,25 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   bool _isFilterPaneOpen = false;
   bool _isExtensionFilterPane = false;
   bool _isBestMatch = false;
-  bool _showScrollToTop = false;
+  final ValueNotifier<bool> _showScrollToTopNotifier =
+      ValueNotifier<bool>(false);
   ItemType? _selectedTypeOverride;
   late ServicesType _searchServiceType;
   ServicesType? _previousNonNovelService;
   int _currentPage = 1;
   bool _isLoadingMore = false;
   bool _hasMoreResults = false;
+  bool _canAutoFillViewport = false;
+  int _autoFillCount = 0;
+  int _searchGeneration = 0;
+  static const int _maxAutoFillPages = 2;
   String _lastSearchQuery = '';
   Map<String, dynamic> _lastApiFilters = {};
+  List<Media>? _cachedSourceResults;
+  int _cachedSourceLength = -1;
+  bool _cachedBestMatch = false;
+  String _cachedBestMatchQuery = '';
+  List<Media> _cachedDisplayedResults = const [];
 
   _ExtensionBrowseMode _extensionBrowseMode = _ExtensionBrowseMode.search;
   List<dynamic> _extensionFilterList = [];
@@ -237,13 +279,112 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     );
   }
 
-  void _onResultsScroll() {
-    if (!_resultsScrollController.hasClients) return;
-
-    final shouldShowTop = _resultsScrollController.offset > 220;
-    if (shouldShowTop != _showScrollToTop) {
-      setState(() => _showScrollToTop = shouldShowTop);
+  void _setShowScrollToTop(bool value) {
+    if (_showScrollToTopNotifier.value != value) {
+      _showScrollToTopNotifier.value = value;
     }
+  }
+
+  void _syncScrollToTopVisibility() {
+    if (_resultsScrollController.positions.length != 1) {
+      _setShowScrollToTop(false);
+      return;
+    }
+    _setShowScrollToTop(_resultsScrollController.position.pixels > 220);
+  }
+
+  void _resetScrollToTop() {
+    _setShowScrollToTop(false);
+    if (_resultsScrollController.positions.length == 1) {
+      if (_resultsScrollController.position.pixels != 0) {
+        _resultsScrollController.jumpTo(0);
+      }
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _resultsScrollController.positions.length != 1) return;
+      if (_resultsScrollController.position.pixels != 0) {
+        _resultsScrollController.jumpTo(0);
+      }
+      _setShowScrollToTop(false);
+    });
+  }
+
+  void _scrollToTopAnimated() {
+    if (_resultsScrollController.positions.length != 1) return;
+    _resultsScrollController.animateTo(
+      0,
+      duration: const Duration(milliseconds: 350),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  void _scheduleViewportFillCheck() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _maybeLoadMoreToFillViewport();
+    });
+  }
+
+  void _maybeLoadMoreToFillViewport() {
+    if (!_canAutoFillViewport ||
+        _autoFillCount >= _maxAutoFillPages ||
+        _searchState != SearchState.success ||
+        _searchResults == null ||
+        _searchResults!.isEmpty ||
+        _isLoadingMore ||
+        !_hasMoreResults ||
+        _resultsScrollController.positions.length != 1) {
+      return;
+    }
+
+    final position = _resultsScrollController.position;
+    if (position.maxScrollExtent <= 0) {
+      _autoFillCount++;
+      _loadMoreResults();
+    }
+  }
+
+  void _maybeLoadMoreOnWheelScroll() {
+    if (_searchState != SearchState.success ||
+        _searchResults == null ||
+        _searchResults!.isEmpty ||
+        _isLoadingMore ||
+        !_hasMoreResults ||
+        _resultsScrollController.positions.length != 1) {
+      return;
+    }
+
+    final position = _resultsScrollController.position;
+    if (position.pixels >= position.maxScrollExtent - 250) {
+      _loadMoreResults();
+    }
+  }
+
+  bool _serviceCanAutoFill(int count) {
+    return switch (_searchServiceType) {
+      ServicesType.anilist => count >= 25,
+      ServicesType.mal => count >= 20,
+      ServicesType.simkl => count >= 15,
+      ServicesType.extensions => false,
+    };
+  }
+
+  void _onViewModeChanged(ViewMode mode) {
+    if (_currentViewMode == mode) return;
+    setState(() => _currentViewMode = mode);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _syncScrollToTopVisibility();
+      _maybeLoadMoreToFillViewport();
+    });
+  }
+
+  void _onResultsScroll() {
+    if (_resultsScrollController.positions.length != 1) return;
+
+    final position = _resultsScrollController.position;
+    _setShowScrollToTop(position.pixels > 220);
 
     if (_searchState != SearchState.success ||
         _searchResults == null ||
@@ -253,7 +394,6 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       return;
     }
 
-    final position = _resultsScrollController.position;
     if (position.pixels >= position.maxScrollExtent - 250) {
       _loadMoreResults();
     }
@@ -269,13 +409,25 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         .toLowerCase();
     if (!_isBestMatch || query.isEmpty) return results;
 
+    if (identical(_cachedSourceResults, results) &&
+        _cachedSourceLength == results.length &&
+        _cachedBestMatch == _isBestMatch &&
+        _cachedBestMatchQuery == query) {
+      return _cachedDisplayedResults;
+    }
+
     final indexed = results.asMap().entries.toList();
     indexed.sort((a, b) {
       final scoreCmp = _bestMatchScore(b.value, query)
           .compareTo(_bestMatchScore(a.value, query));
       return scoreCmp != 0 ? scoreCmp : a.key.compareTo(b.key);
     });
-    return indexed.map((e) => e.value).toList();
+    _cachedSourceResults = results;
+    _cachedSourceLength = results.length;
+    _cachedBestMatch = _isBestMatch;
+    _cachedBestMatchQuery = query;
+    _cachedDisplayedResults = indexed.map((e) => e.value).toList();
+    return _cachedDisplayedResults;
   }
 
   int _bestMatchScore(Media media, String query) {
@@ -341,6 +493,11 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     String? query,
     Map<String, dynamic>? filters,
   }) async {
+    final requestId = ++_searchGeneration;
+    _autoFillCount = 0;
+    _canAutoFillViewport = false;
+    _setShowScrollToTop(false);
+
     if (filters != null) {
       filters = Map<String, dynamic>.from(filters)
         ..removeWhere((key, value) => value == null);
@@ -404,11 +561,11 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     if (isExtensionMode) {
       if (_selectedSource != null) {
         if (_extensionBrowseMode == _ExtensionBrowseMode.popular) {
-          await _performPopularBrowse();
+          await _performPopularBrowse(requestId);
         } else if (_extensionBrowseMode == _ExtensionBrowseMode.latest) {
-          await _performLatestBrowse();
+          await _performLatestBrowse(requestId);
         } else {
-          await _performSingleSourceSearch(searchQuery);
+          await _performSingleSourceSearch(searchQuery, requestId);
         }
       } else {
         _performAllSourcesSearch(searchQuery);
@@ -420,6 +577,8 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     final cacheKey = _buildSearchCacheKey(searchQuery, apiFilters);
     final cached = _serviceSearchCache[cacheKey];
     if (cached != null) {
+      _canAutoFillViewport =
+          cached.hasMore && _serviceCanAutoFill(cached.results.length);
       setState(() {
         _searchResults = List<Media>.from(cached.results);
         _currentPage = cached.page;
@@ -430,25 +589,23 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         _searchState =
             cached.results.isEmpty ? SearchState.empty : SearchState.success;
       });
-      if (_resultsScrollController.hasClients) {
-        _resultsScrollController.jumpTo(0);
-      }
+      _resetScrollToTop();
+      _scheduleViewportFillCheck();
       return;
     }
 
     await Future.delayed(const Duration(milliseconds: 300));
-    if (!mounted) return;
+    if (!mounted || requestId != _searchGeneration) return;
 
     try {
-      final results = (await _searchServiceType.service.search(SearchParams(
-            query: searchQuery,
-            isManga: isManga,
-            filters: apiFilters.isNotEmpty ? apiFilters : null,
-            args: isAdult,
-            page: 1,
-          ))) ??
-          [];
-      if (!mounted) return;
+      final results = await _searchServiceType.service.search(SearchParams(
+        query: searchQuery,
+        isManga: isManga,
+        filters: apiFilters.isNotEmpty ? apiFilters : null,
+        args: isAdult,
+        page: 1,
+      ));
+      if (!mounted || requestId != _searchGeneration) return;
 
       final uniqueResults = <Media>[];
       final seen = <String>{};
@@ -465,6 +622,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         page: 1,
       );
 
+      _canAutoFillViewport = _serviceCanAutoFill(uniqueResults.length);
       setState(() {
         _searchResults = uniqueResults;
         _currentPage = 1;
@@ -475,11 +633,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
             uniqueResults.isEmpty ? SearchState.empty : SearchState.success;
       });
 
-      if (_resultsScrollController.hasClients) {
-        _resultsScrollController.jumpTo(0);
-      }
+      _resetScrollToTop();
+      _scheduleViewportFillCheck();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestId != _searchGeneration) return;
       setState(() {
         _searchState = SearchState.error;
         _errorMessage = _getErrorMessage(e);
@@ -490,10 +647,15 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _performSingleSourceSearch(String searchQuery) async {
+  Future<void> _performSingleSourceSearch(
+    String searchQuery,
+    int requestId,
+  ) async {
+    final source = _selectedSource;
+    if (source == null) return;
     final queryKey = searchQuery.toLowerCase().trim();
     final filterKey = _extensionActiveFilters.hashCode.toString();
-    final cacheKey = '${_selectedSource!.id}|$queryKey|$filterKey';
+    final cacheKey = '${source.id}|$queryKey|$filterKey';
 
     if (_singleSourceCache.containsKey(cacheKey)) {
       final cachedList = _singleSourceCache[cacheKey]!;
@@ -505,24 +667,25 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         _searchState =
             cachedList.isEmpty ? SearchState.empty : SearchState.success;
       });
-      if (_resultsScrollController.hasClients) {
-        _resultsScrollController.jumpTo(0);
-      }
+      _resetScrollToTop();
       return;
     }
 
+    final allSourcesKey = '${effectiveType.name}|$queryKey';
     if (_extensionActiveFilters.isEmpty &&
-        _allSourcesCache.containsKey(queryKey)) {
-      final allItems = _allSourcesCache[queryKey]!;
-      final match =
-          allItems.firstWhereOrNull((e) => e.source.id == _selectedSource!.id);
+        _allSourcesCache.containsKey(allSourcesKey)) {
+      final allItems = _allSourcesCache[allSourcesKey]!;
+      final match = allItems.firstWhereOrNull((e) => e.source.id == source.id);
       if (match != null) {
         try {
-          final rawList = await match.future;
+          final rawList = match.isCompleted && match.resolvedData != null
+              ? match.resolvedData!
+              : await match.future;
+          if (!mounted || requestId != _searchGeneration) return;
           final mediaList = rawList
               .map((e) => Media.froDMedia(e, effectiveType)
-                ..sourceId = _selectedSource!.id
-                ..sourceName = _selectedSource!.name)
+                ..sourceId = source.id
+                ..sourceName = source.name)
               .toList();
           _singleSourceCache[cacheKey] = mediaList;
           setState(() {
@@ -533,26 +696,25 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
             _searchState =
                 mediaList.isEmpty ? SearchState.empty : SearchState.success;
           });
-          if (_resultsScrollController.hasClients) {
-            _resultsScrollController.jumpTo(0);
-          }
+          _resetScrollToTop();
           return;
         } catch (_) {}
       }
     }
 
     try {
-      final res = await _selectedSource!.methods
+      final res = await source.methods
           .search(searchQuery, 1, _extensionActiveFilters);
       final rawList = res.list;
-      if (!mounted) return;
+      if (!mounted || requestId != _searchGeneration) return;
 
       final mediaList = rawList
           .map((e) => Media.froDMedia(e, effectiveType)
-            ..sourceId = _selectedSource!.id
-            ..sourceName = _selectedSource!.name)
+            ..sourceId = source.id
+            ..sourceName = source.name)
           .toList();
       _singleSourceCache[cacheKey] = mediaList;
+      _canAutoFillViewport = res.hasNextPage;
 
       setState(() {
         _searchResults = mediaList;
@@ -563,11 +725,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
             mediaList.isEmpty ? SearchState.empty : SearchState.success;
       });
 
-      if (_resultsScrollController.hasClients) {
-        _resultsScrollController.jumpTo(0);
-      }
+      _resetScrollToTop();
+      _scheduleViewportFillCheck();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestId != _searchGeneration) return;
       setState(() {
         _searchState = SearchState.error;
         _errorMessage = e.toString();
@@ -576,15 +737,18 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _performPopularBrowse() async {
+  Future<void> _performPopularBrowse(int requestId) async {
+    final source = _selectedSource;
+    if (source == null) return;
     try {
-      final pages = await _selectedSource!.methods.getPopular(1);
-      if (!mounted) return;
+      final pages = await source.methods.getPopular(1);
+      if (!mounted || requestId != _searchGeneration) return;
       final mediaList = pages.list
           .map((e) => Media.froDMedia(e, effectiveType)
-            ..sourceId = _selectedSource!.id
-            ..sourceName = _selectedSource!.name)
+            ..sourceId = source.id
+            ..sourceName = source.name)
           .toList();
+      _canAutoFillViewport = pages.hasNextPage;
       setState(() {
         _searchResults = mediaList;
         _currentPage = 1;
@@ -593,11 +757,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         _searchState =
             mediaList.isEmpty ? SearchState.empty : SearchState.success;
       });
-      if (_resultsScrollController.hasClients) {
-        _resultsScrollController.jumpTo(0);
-      }
+      _resetScrollToTop();
+      _scheduleViewportFillCheck();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestId != _searchGeneration) return;
       setState(() {
         _searchState = SearchState.error;
         _errorMessage = e.toString();
@@ -606,15 +769,18 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _performLatestBrowse() async {
+  Future<void> _performLatestBrowse(int requestId) async {
+    final source = _selectedSource;
+    if (source == null) return;
     try {
-      final pages = await _selectedSource!.methods.getLatestUpdates(1);
-      if (!mounted) return;
+      final pages = await source.methods.getLatestUpdates(1);
+      if (!mounted || requestId != _searchGeneration) return;
       final mediaList = pages.list
           .map((e) => Media.froDMedia(e, effectiveType)
-            ..sourceId = _selectedSource!.id
-            ..sourceName = _selectedSource!.name)
+            ..sourceId = source.id
+            ..sourceName = source.name)
           .toList();
+      _canAutoFillViewport = pages.hasNextPage;
       setState(() {
         _searchResults = mediaList;
         _currentPage = 1;
@@ -623,11 +789,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         _searchState =
             mediaList.isEmpty ? SearchState.empty : SearchState.success;
       });
-      if (_resultsScrollController.hasClients) {
-        _resultsScrollController.jumpTo(0);
-      }
+      _resetScrollToTop();
+      _scheduleViewportFillCheck();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || requestId != _searchGeneration) return;
       setState(() {
         _searchState = SearchState.error;
         _errorMessage = e.toString();
@@ -713,6 +878,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
             ? SearchState.empty
             : SearchState.success;
       });
+      _resetScrollToTop();
       return;
     }
 
@@ -732,6 +898,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _lastSearchQuery = searchQuery;
       _searchState = items.isEmpty ? SearchState.empty : SearchState.success;
     });
+    _resetScrollToTop();
   }
 
   Future<void> _loadMoreResults() async {
@@ -742,55 +909,63 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       return;
     }
 
+    final requestId = _searchGeneration;
     setState(() {
       _isLoadingMore = true;
     });
 
     final nextPage = _currentPage + 1;
+    final selectedSource = _selectedSource;
+    bool? extensionHasNextPage;
 
     try {
       List<Media> results = [];
-      if (_selectedSource != null) {
+      if (selectedSource != null) {
         if (_extensionBrowseMode == _ExtensionBrowseMode.popular) {
-          final pages = await _selectedSource!.methods.getPopular(nextPage);
+          final pages = await selectedSource.methods.getPopular(nextPage);
+          extensionHasNextPage = pages.hasNextPage;
           results = pages.list
               .map((e) => Media.froDMedia(e, effectiveType)
-                ..sourceId = _selectedSource!.id
-                ..sourceName = _selectedSource!.name)
+                ..sourceId = selectedSource.id
+                ..sourceName = selectedSource.name)
               .toList();
         } else if (_extensionBrowseMode == _ExtensionBrowseMode.latest) {
           final pages =
-              await _selectedSource!.methods.getLatestUpdates(nextPage);
+              await selectedSource.methods.getLatestUpdates(nextPage);
+          extensionHasNextPage = pages.hasNextPage;
           results = pages.list
               .map((e) => Media.froDMedia(e, effectiveType)
-                ..sourceId = _selectedSource!.id
-                ..sourceName = _selectedSource!.name)
+                ..sourceId = selectedSource.id
+                ..sourceName = selectedSource.name)
               .toList();
         } else {
-          final res = await _selectedSource!.methods
+          final res = await selectedSource.methods
               .search(_lastSearchQuery, nextPage, _extensionActiveFilters);
+          extensionHasNextPage = res.hasNextPage;
           results = res.list
               .map((e) => Media.froDMedia(e, effectiveType)
-                ..sourceId = _selectedSource!.id
-                ..sourceName = _selectedSource!.name)
+                ..sourceId = selectedSource.id
+                ..sourceName = selectedSource.name)
               .toList();
         }
       } else {
-        results = (await _searchServiceType.service.search(SearchParams(
-              query: _lastSearchQuery,
-              isManga: isManga,
-              filters: _lastApiFilters.isNotEmpty
-                  ? Map<String, dynamic>.from(_lastApiFilters)
-                  : null,
-              args: isAdult,
-              page: nextPage,
-            ))) ??
-            [];
+        results = await _searchServiceType.service.search(SearchParams(
+          query: _lastSearchQuery,
+          isManga: isManga,
+          filters: _lastApiFilters.isNotEmpty
+              ? Map<String, dynamic>.from(_lastApiFilters)
+              : null,
+          args: isAdult,
+          page: nextPage,
+        ));
       }
 
-      if (!mounted) return;
+      if (!mounted || requestId != _searchGeneration || _searchResults == null) {
+        return;
+      }
 
       if (results.isEmpty) {
+        _canAutoFillViewport = false;
         setState(() {
           _hasMoreResults = false;
         });
@@ -805,6 +980,14 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         if (existingKeys.add(key)) {
           newItems.add(item);
         }
+      }
+
+      if (newItems.isEmpty) {
+        _canAutoFillViewport = false;
+      } else if (selectedSource != null) {
+        _canAutoFillViewport = extensionHasNextPage ?? false;
+      } else {
+        _canAutoFillViewport = _serviceCanAutoFill(results.length);
       }
 
       setState(() {
@@ -824,14 +1007,18 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
           page: _currentPage,
         );
       }
+      if (newItems.isNotEmpty) {
+        _scheduleViewportFillCheck();
+      }
     } catch (e) {
       Logger.i('Failed to load more search results: $e');
-      if (!mounted) return;
+      if (!mounted || requestId != _searchGeneration) return;
+      _canAutoFillViewport = false;
       setState(() {
         _hasMoreResults = false;
       });
     } finally {
-      if (mounted) {
+      if (mounted && requestId == _searchGeneration) {
         setState(() {
           _isLoadingMore = false;
         });
@@ -858,6 +1045,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _resultsScrollController
       ..removeListener(_onResultsScroll)
       ..dispose();
+    _showScrollToTopNotifier.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
     _shortcutFocusNode.dispose();
@@ -924,23 +1112,17 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
               ),
             ),
             if (!_isFilterPaneOpen)
-              SearchFloatingBar(
-                itemType: effectiveType,
-                serviceType: _searchServiceType,
-                onServiceChanged: _switchSearchService,
-                viewMode: _currentViewMode,
-                onViewModeChanged: (mode) =>
-                    setState(() => _currentViewMode = mode),
-                showScrollToTop: _showScrollToTop,
-                onScrollToTop: () {
-                  if (_resultsScrollController.hasClients) {
-                    _resultsScrollController.animateTo(
-                      0,
-                      duration: const Duration(milliseconds: 350),
-                      curve: Curves.easeOutCubic,
-                    );
-                  }
-                },
+              ValueListenableBuilder<bool>(
+                valueListenable: _showScrollToTopNotifier,
+                builder: (context, showScrollToTop, _) => SearchFloatingBar(
+                  itemType: effectiveType,
+                  serviceType: _searchServiceType,
+                  onServiceChanged: _switchSearchService,
+                  viewMode: _currentViewMode,
+                  onViewModeChanged: _onViewModeChanged,
+                  showScrollToTop: showScrollToTop,
+                  onScrollToTop: _scrollToTopAnimated,
+                ),
               ),
             FilterSidePane(
               isOpen: _isFilterPaneOpen,
@@ -986,6 +1168,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   void _switchMediaType(ItemType nextType) {
     if (effectiveType == nextType) return;
+    ++_searchGeneration;
+    _autoFillCount = 0;
+    _canAutoFillViewport = false;
+    _setShowScrollToTop(false);
     setState(() {
       _selectedTypeOverride = nextType;
       if (nextType == ItemType.novel) {
@@ -1012,7 +1198,6 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _extensionActiveFilters.clear();
       _extensionFilterList.clear();
       _extensionFiltersLoaded = false;
-      _showScrollToTop = false;
       _searchedTerms.value = DynamicKeys.searchHistory.get<List<String>>(
         '${nextType.name}_${_searchServiceType.name}',
         <String>[],
@@ -1025,6 +1210,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   void _switchSearchService(ServicesType nextService) {
     if (_searchServiceType == nextService) return;
+    ++_searchGeneration;
+    _autoFillCount = 0;
+    _canAutoFillViewport = false;
+    _setShowScrollToTop(false);
     setState(() {
       _searchServiceType = nextService;
       if (nextService != ServicesType.extensions) {
@@ -1047,7 +1236,6 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _extensionActiveFilters.clear();
       _extensionFilterList.clear();
       _extensionFiltersLoaded = false;
-      _showScrollToTop = false;
       _searchedTerms.value = DynamicKeys.searchHistory.get<List<String>>(
         '${effectiveType.name}_${_searchServiceType.name}',
         <String>[],
@@ -1103,13 +1291,16 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       hintText: hintText,
       onSubmitted: (query) => _performSearch(query: query),
       onClear: () {
+        ++_searchGeneration;
+        _autoFillCount = 0;
+        _canAutoFillViewport = false;
+        _setShowScrollToTop(false);
         setState(() {
           _searchState = SearchState.initial;
           _searchResults = null;
           _currentPage = 1;
           _isLoadingMore = false;
           _hasMoreResults = false;
-          _showScrollToTop = false;
           _lastSearchQuery = '';
           _lastApiFilters = {};
           _extensionSearchItems.clear();
@@ -1289,6 +1480,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
           label: context.l10n.all2,
           isSelected: false,
           onTap: () {
+            ++_searchGeneration;
+            _autoFillCount = 0;
+            _canAutoFillViewport = false;
+            _setShowScrollToTop(false);
             setState(() {
               _selectedSource = null;
               _extensionBrowseMode = _ExtensionBrowseMode.search;
@@ -1297,6 +1492,8 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
               _extensionFiltersLoaded = false;
               _searchResults = null;
               _searchState = SearchState.initial;
+              _isLoadingMore = false;
+              _hasMoreResults = false;
             });
           },
         ),
@@ -1518,11 +1715,19 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         final item = _extensionSearchItems[index];
         return SourceSearchCarousel(
           key: ObjectKey(item),
+          item: item,
           source: item.source,
           future: item.future,
           type: effectiveType,
-          onRetry: () => item.source.methods.search(
-              _lastSearchQuery, 1, []).then<List<dynamic>>((res) => res.list),
+          onRetry: () {
+            final retryFuture = item.source.methods.search(
+              _lastSearchQuery,
+              1,
+              [],
+            ).then<List<dynamic>>((res) => res.list);
+            item.retry(retryFuture);
+            return retryFuture;
+          },
         );
       },
     );
@@ -1594,7 +1799,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
                 context: context,
                 crossAxisCount: crossAxisCount,
                 spacing: 6.0,
-                padding: 28.0,
+                padding: 32.0,
               ),
             ),
       itemCount: isList ? 6 : crossAxisCount * 3,
@@ -1712,93 +1917,99 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
             : _searchController.text)
         .trim();
 
-    return CustomScrollView(
-      controller: _resultsScrollController,
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      physics: const BouncingScrollPhysics(),
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+    final enableAnimation = !Get.isRegistered<Settings>() ||
+        Get.find<Settings>().enableAnimation;
+
+    return Listener(
+      onPointerSignal: (event) {
+        if (event is PointerScrollEvent && event.scrollDelta.dy > 0) {
+          _maybeLoadMoreOnWheelScroll();
+        }
+      },
+      child: AnimationLimiter(
+        child: CustomScrollView(
+          controller: _resultsScrollController,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          physics: const BouncingScrollPhysics(),
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: AnymeXText.bold(
-                        displayQuery.isNotEmpty ? displayQuery : 'Explore',
-                        size: 26,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: AnymeXText.bold(
+                            displayQuery.isNotEmpty ? displayQuery : 'Explore',
+                            size: 26,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: colors.primary
+                                .opaque(0.18, iReallyMeanIt: true),
+                            borderRadius: BorderRadius.circular(50),
+                          ),
+                          child: AnymeXText.semiBold(
+                            '${results.length} results',
+                            size: 12,
+                            color: colors.primary,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colors.primary.opaque(0.18, iReallyMeanIt: true),
-                        borderRadius: BorderRadius.circular(50),
-                      ),
-                      child: AnymeXText.semiBold(
-                        '${results.length} results',
-                        size: 12,
-                        color: colors.primary,
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      physics: const BouncingScrollPhysics(),
+                      child: Row(
+                        children: [
+                          _buildSortChip(colors),
+                          ..._buildFilterChips(),
+                        ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  physics: const BouncingScrollPhysics(),
-                  child: Row(
-                    children: [
-                      _buildSortChip(colors),
-                      ..._buildFilterChips(),
-                    ],
-                  ),
-                ),
-              ],
+              ),
             ),
-          ),
-        ),
-        SliverPadding(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPadding),
-          sliver: SliverGrid(
-            gridDelegate: isList
-                ? const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 1,
-                    mainAxisExtent: 120,
-                    mainAxisSpacing: 2,
-                  )
-                : SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: crossAxisCount,
-                    crossAxisSpacing: 6.0,
-                    mainAxisSpacing: 10.0,
-                    childAspectRatio: getGridCardAspectRatio(
-                      context: context,
-                      crossAxisCount: crossAxisCount,
-                      spacing: 6.0,
-                      padding: 28.0,
-                    ),
-                  ),
-            delegate: SliverChildBuilderDelegate(
-              (context, index) {
-                if (index >= results.length) {
-                  return buildSearchCardSkeleton(context, isList: isList);
-                }
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(16, 8, 16, bottomPadding),
+              sliver: SliverGrid(
+                gridDelegate: isList
+                    ? const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 1,
+                        mainAxisExtent: 120,
+                        mainAxisSpacing: 2,
+                      )
+                    : SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: crossAxisCount,
+                        crossAxisSpacing: 6.0,
+                        mainAxisSpacing: 10.0,
+                        childAspectRatio: getGridCardAspectRatio(
+                          context: context,
+                          crossAxisCount: crossAxisCount,
+                          spacing: 6.0,
+                          padding: 32.0,
+                        ),
+                      ),
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) {
+                    if (index >= results.length) {
+                      return buildSearchCardSkeleton(context, isList: isList);
+                    }
 
-                final media = results[index];
-                return AnimationConfiguration.staggeredGrid(
-                  position: index,
-                  columnCount: isList ? 1 : 3,
-                  child: ScaleAnimation(
-                    duration: const Duration(milliseconds: 100),
-                    child: isList
+                    final media = results[index];
+                    final card = isList
                         ? _buildListItem(
                             media,
                             index == 0,
@@ -1809,15 +2020,34 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
                             isManga: isManga,
                             type: effectiveType,
                             variant: CardVariant.search,
-                          ),
-                  ),
-                );
-              },
-              childCount: itemCount.toInt(),
+                          );
+
+                    if (!enableAnimation) {
+                      return card;
+                    }
+
+                    final int effectiveColumns =
+                        isList ? 1 : (crossAxisCount as num).toInt();
+                    final int maxInitialPosition =
+                        isList ? 12 : effectiveColumns * 4;
+                    return AnimationConfiguration.staggeredGrid(
+                      position: index > maxInitialPosition
+                          ? maxInitialPosition
+                          : index,
+                      columnCount: effectiveColumns,
+                      child: ScaleAnimation(
+                        duration: const Duration(milliseconds: 100),
+                        child: card,
+                      ),
+                    );
+                  },
+                  childCount: itemCount.toInt(),
+                ),
+              ),
             ),
-          ),
+          ],
         ),
-      ],
+      ),
     );
   }
 
