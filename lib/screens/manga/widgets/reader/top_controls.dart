@@ -1,7 +1,7 @@
 import 'package:anymex/l10n/l10n_extension.dart';
-import 'dart:io';
 
 import 'package:anymex/database/isar_models/chapter.dart';
+import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/manga/controller/reader_controller.dart';
 import 'package:anymex/screens/manga/widgets/reader/tabbed_reader_settings.dart';
 import 'package:anymex/utils/theme_extensions.dart';
@@ -53,6 +53,12 @@ class ReaderTopControls extends StatelessWidget {
                   const SizedBox(width: 6),
                   _buildChapterInfo(context),
                   const SizedBox(width: 6),
+                  if (controller.isKoharuChapter) ...[
+                    _buildKoharuOriginalToggle(context),
+                    const SizedBox(width: 6),
+                  ],
+                  _buildKoharuButton(context),
+                  const SizedBox(width: 6),
                   _buildSettingsButton(context),
                 ],
               ),
@@ -73,6 +79,61 @@ class ReaderTopControls extends StatelessWidget {
         ],
       );
     });
+  }
+
+  Widget _buildKoharuButton(BuildContext context) {
+    return Container(
+      width: 50,
+      height: 50,
+      decoration: BoxDecoration(
+        color: context.colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(50),
+        border: Border.all(
+          color: controller.isKoharuChapter
+              ? context.colors.primary.opaque(0.7)
+              : context.colors.onSurface.opaque(0.2),
+        ),
+      ),
+      child: IconButton(
+        tooltip: 'Better Koharu',
+        onPressed: () => showReaderKoharuActionSheet(context, controller),
+        icon: Icon(
+          Icons.translate_rounded,
+          color: controller.isKoharuChapter
+              ? context.colors.primary
+              : context.colors.onSurface,
+          size: 20,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildKoharuOriginalToggle(BuildContext context) {
+    final isOrig = controller.koharuShowOriginal.value;
+    return GestureDetector(
+      onTap: () => controller.toggleKoharuOriginal(),
+      child: Container(
+        height: 50,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: isOrig
+              ? context.colors.secondaryContainer
+              : context.colors.primaryContainer,
+          borderRadius: BorderRadius.circular(25),
+          border: Border.all(color: context.colors.primary.opaque(0.4)),
+        ),
+        child: Center(
+          child: AnymeXText(
+            isOrig ? 'Original' : 'Translated',
+            size: 12,
+            variant: TextVariant.bold,
+            color: isOrig
+                ? context.colors.onSecondaryContainer
+                : context.colors.onPrimaryContainer,
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _buildBackButton(BuildContext context) {

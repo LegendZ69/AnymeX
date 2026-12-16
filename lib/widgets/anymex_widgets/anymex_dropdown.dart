@@ -2,6 +2,7 @@ import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:flutter/material.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 
 class AnymeXDropdown extends StatefulWidget {
   final List<DropdownItem> items;
@@ -181,31 +182,51 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
                     ? Alignment.bottomCenter
                     : Alignment.topCenter,
                 child: Material(
-                  elevation: 12,
+                  elevation: 0,
                   borderRadius: BorderRadius.circular(20),
-                  color: context.colors.surface,
-                  shadowColor: Theme.of(context)
-                      .shadowColor
-                      .opaque(0.15, iReallyMeanIt: true),
-                  child: SizedBox(
-                    width: size.width,
-                    child: Container(
+                  color: Colors.transparent,
+                  child: AnimatedBuilder(
+                    animation: _animationController,
+                    builder: (ctx, child) => LiquidGlassSurface(
+                      width: size.width,
                       constraints: const BoxConstraints(
                         maxHeight: _dropdownMaxHeight,
                       ),
-                      decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      tier: LiquidGlassTier.native,
+                      suspendNative: _animationController.isAnimating,
+                      nonGlassBuilder: (c, inner) => Material(
+                        elevation: 12,
                         borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: Theme.of(context)
-                              .colorScheme
-                              .outline
-                              .opaque(0.15, iReallyMeanIt: true),
-                          width: 1,
+                        color: c.colors.surface,
+                        shadowColor: Theme.of(c)
+                            .shadowColor
+                            .opaque(0.15, iReallyMeanIt: true),
+                        child: SizedBox(
+                          width: size.width,
+                          child: Container(
+                            constraints: const BoxConstraints(
+                              maxHeight: _dropdownMaxHeight,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: Theme.of(c)
+                                    .colorScheme
+                                    .outline
+                                    .opaque(0.15, iReallyMeanIt: true),
+                                width: 1,
+                              ),
+                            ),
+                            child: inner,
+                          ),
                         ),
                       ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(20),
-                        child: ListView.separated(
+                      child: child!,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(20),
+                      child: ListView.separated(
                           padding: EdgeInsets.zero,
                           shrinkWrap: true,
                           itemCount: widget.items.length,
@@ -355,7 +376,6 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
                 ),
               ),
           ),
-        ),
         ]
       ),
     );
@@ -363,6 +383,7 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
 
   @override
   Widget build(BuildContext context) {
+    final isGlass = isLiquidGlassEnabled();
     return CompositedTransformTarget(
       link: _layerLink,
       child: GestureDetector(
@@ -370,25 +391,39 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: Theme.of(context).colorScheme.surfaceContainer.opaque(0.3),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: _isOpen
-                  ? context.colors.primary
-                  : context.colors.outline.opaque(0.3, iReallyMeanIt: true),
-              width: _isOpen ? 2 : 1,
-            ),
-            boxShadow: _isOpen
-                ? [
-                    BoxShadow(
-                      color: Theme.of(context).colorScheme.primary.opaque(0.1),
-                      blurRadius: 8,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
+          decoration: isGlass
+              ? LiquidGlassDecoration.surface(
+                  context,
+                  borderRadius: BorderRadius.circular(18),
+                  highlighted: _isOpen,
+                  borderWidth: _isOpen ? 1.2 : 0.8,
+                )
+              : BoxDecoration(
+                  color: Theme.of(context)
+                      .colorScheme
+                      .surfaceContainer
+                      .opaque(0.3),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: _isOpen
+                        ? context.colors.primary
+                        : context.colors.outline
+                            .opaque(0.3, iReallyMeanIt: true),
+                    width: _isOpen ? 2 : 1,
+                  ),
+                  boxShadow: _isOpen
+                      ? [
+                          BoxShadow(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .primary
+                                .opaque(0.1),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
+                          ),
+                        ]
+                      : null,
+                ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

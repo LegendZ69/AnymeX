@@ -1,11 +1,18 @@
+import 'dart:io';
+
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/screens/other_features.dart';
 import 'package:anymex/screens/settings/sub_settings/contributors/contributors.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_donation.dart';
+import 'package:anymex/screens/settings/sub_settings/version_history_page.dart';
 import 'package:anymex/screens/settings/sub_settings/widgets/about_deps.dart';
+import 'package:anymex/services/app_update/desktop_source_updater.dart';
+import 'package:anymex/services/app_update/github_update_service.dart';
+import 'package:anymex/utils/app_build_info.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/utils/updater.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
 import 'package:anymex/widgets/common/policy_sheet.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_animated_logo.dart';
@@ -110,13 +117,33 @@ class _AboutPageState extends State<AboutPage> {
                                   FutureBuilder<PackageInfo>(
                                     future: PackageInfo.fromPlatform(),
                                     builder: (context, snapshot) {
+                                      final settings = Get.find<Settings>();
+                                      final rawVer = snapshot.hasData
+                                          ? snapshot.data!.version
+                                          : '';
                                       final version = snapshot.hasData
                                           ? '${snapshot.data!.version}+${snapshot.data!.buildNumber}'
                                           : '';
+                                      final commit = snapshot.hasData
+                                          ? AppBuildInfo.effectiveInstalledCommit(
+                                              appVersion: rawVer,
+                                              settingsCommitSha: settings
+                                                  .installedCommitSha.value,
+                                              settingsCommitVersion: settings
+                                                  .installedCommitVersion.value,
+                                            )
+                                          : null;
+                                      final branch =
+                                          AppBuildInfo.resolveLocalGitBranch();
+                                      final subParts = <String>[
+                                        if (commit != null)
+                                          AppBuildInfo.shortSha(commit),
+                                        if (branch != null) branch,
+                                      ];
                                       return ProfileInfo(
-                                        username: "AnymeX",
+                                        username: "Better AnymeX",
                                         version: "v$version",
-                                        subtitle: "",
+                                        subtitle: subParts.join(' · '),
                                       );
                                     },
                                   ),
@@ -315,11 +342,58 @@ class _AboutPageState extends State<AboutPage> {
                           CustomListTile(
                             onTap: () async {
                               snackBar(context.l10n.checkingForUpdates);
-                              Get.find<Settings>().checkForUpdates(context, manualCheck: true);
+                              Get.find<Settings>()
+                                  .checkForUpdates(context, manualCheck: true);
                             },
                             leading: const Icon(Icons.system_update),
                             title: context.l10n.checkForUpdates,
+                            subtitle:
+                                'Download & install updates in-app with automatic restart',
                           ),
+                          CustomListTile(
+                            onTap: () {
+                              navigate(() => const VersionHistoryPage());
+                            },
+                            leading: const Icon(Icons.history_rounded),
+                            title: 'Version History',
+                            subtitle:
+                                'Browse releases, commits, changelogs, and roll back versions',
+                          ),
+                          Obx(() {
+                            final settings = Get.find<Settings>();
+                            final channel = settings.updateChannel.value;
+                            return CustomListTile(
+                              onTap: () => _pickUpdateChannel(context, settings),
+                              leading: const Icon(Icons.tune_rounded),
+                              title: 'Update Channel',
+                              subtitle: '${channel.label} — ${channel.description}',
+                            );
+                          }),
+                          Obx(() {
+                            final settings = Get.find<Settings>();
+                            final repo = settings.effectiveUpdateRepo;
+                            return CustomListTile(
+                              onTap: () => _pickUpdateRepo(context, settings),
+                              leading: const Icon(Icons.source_rounded),
+                              title: 'Update Repository & Branch',
+                              subtitle: '${repo.slug} (${repo.branch})',
+                            );
+                          }),
+                          if (DesktopSourceUpdater.canBuildLocally() &&
+                              AppBuildInfo.resolveWorkspaceDir() != null)
+                            CustomListTile(
+                              onTap: () {
+                                final ws = AppBuildInfo.resolveWorkspaceDir();
+                                if (ws == null) return;
+                                UpdateManager().showSourceBuildDialog(
+                                  context,
+                                  localWorkspaceDir: Directory(ws),
+                                );
+                              },
+                              leading: const Icon(Icons.build_circle_outlined),
+                              title: 'Rebuild & Install from Local Source',
+                              subtitle: AppBuildInfo.resolveWorkspaceDir() ?? '',
+                            ),
                           CustomListTile(
                             leading: const Icon(Iconsax.toggle_on),
                             title: context.l10n.enableBetaUpdates,
@@ -344,6 +418,137 @@ class _AboutPageState extends State<AboutPage> {
                 )
       ),
     );
+  }
+
+  Future<void> _pickUpdateChannel(
+    BuildContext context,
+    Settings settings,
+  ) async {
+    final selected = await showModalBottomSheet<AppUpdateChannel>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Update Channel',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+            for (final ch in AppUpdateChannel.values)
+              RadioListTile<AppUpdateChannel>(
+                value: ch,
+                groupValue: settings.updateChannel.value,
+                title: Text(ch.label),
+                subtitle: Text(ch.description),
+                onChanged: (v) => Navigator.of(ctx).pop(v),
+              ),
+            const SizedBox(height: 12),
+          ],
+        ),
+      ),
+    );
+    if (selected != null) {
+      settings.saveUpdateChannel(selected);
+    }
+  }
+
+  Future<void> _pickUpdateRepo(
+    BuildContext context,
+    Settings settings,
+  ) async {
+    final current = settings.effectiveUpdateRepo;
+    final repoController = TextEditingController(text: current.slug);
+    final branchController = TextEditingController(text: current.branch);
+    final presets = UpdateRepoPreset.effectivePresets();
+    final chosen = await showModalBottomSheet<GitHubRepoSpec>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          16,
+          20,
+          MediaQuery.of(ctx).viewInsets.bottom + 24,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Update Repository & Branch',
+              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 12),
+            for (final preset in presets)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: Icon(
+                  preset.isOfficial
+                      ? Icons.verified_rounded
+                      : Icons.call_split_rounded,
+                ),
+                title: Text(preset.label),
+                subtitle: Text('${preset.slug} (${preset.defaultBranch})'),
+                trailing: current.slug.toLowerCase() ==
+                        preset.slug.toLowerCase()
+                    ? const Icon(Icons.check_circle_rounded)
+                    : null,
+                onTap: () => Navigator.of(ctx).pop(
+                  GitHubRepoSpec.tryParse(
+                    preset.slug,
+                    branch: preset.defaultBranch,
+                  ),
+                ),
+              ),
+            const Divider(height: 20),
+            TextField(
+              controller: repoController,
+              decoration: const InputDecoration(
+                labelText: 'Repository (owner/repo or URL)',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: branchController,
+              decoration: const InputDecoration(
+                labelText: 'Branch',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () {
+                  final spec = GitHubRepoSpec.tryParse(
+                    repoController.text,
+                    branch: branchController.text,
+                  );
+                  if (spec == null) {
+                    errorSnackBar('Invalid repository or branch');
+                    return;
+                  }
+                  Navigator.of(ctx).pop(spec);
+                },
+                child: const Text('Save Custom Repository'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    repoController.dispose();
+    branchController.dispose();
+    if (chosen != null) {
+      settings.saveUpdateRepository(chosen.slug, branch: chosen.branch);
+    }
   }
 }
 

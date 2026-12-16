@@ -1,6 +1,5 @@
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:anymex/screens/anime/watch/controls/widgets/progress_slider.dart';
 import 'package:anymex/screens/manga/controller/reader_controller.dart';
@@ -9,6 +8,7 @@ import 'package:anymex/screens/manga/widgets/reader/tabbed_reader_settings.dart'
 import 'package:anymex/screens/manga/widgets/reader/themes/setup/reader_control_theme.dart';
 import 'package:anymex/screens/manga/widgets/reader/top_controls.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_bottomsheet.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -367,50 +367,25 @@ Widget _buildLiquidSurface({
   EdgeInsetsGeometry? padding,
   double radius = 20,
 }) {
-  const double blurSigma = 24;
-  const double tintAlpha = 0.28;
-  const double edgeAlpha = 0.34;
-
-  return ClipRRect(
+  return LiquidGlassSurface(
+    width: width,
+    height: height,
+    padding: padding,
     borderRadius: BorderRadius.circular(radius),
-    child: BackdropFilter(
-      filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-      child: Container(
-        width: width,
-        height: height,
-        padding: padding,
-        decoration: BoxDecoration(
-          color: const Color(0x66181818),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              Colors.white.withValues(alpha: tintAlpha + 0.08),
-              Colors.white.withValues(alpha: tintAlpha),
-            ],
-          ),
-          borderRadius: BorderRadius.circular(radius),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: edgeAlpha),
-            width: 0.75,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.35),
-              blurRadius: 25,
-              spreadRadius: -4,
-              offset: const Offset(0, 8),
-            ),
-            BoxShadow(
-              color: Colors.white.withValues(alpha: 0.08),
-              blurRadius: 1,
-              offset: const Offset(0, -1),
-            ),
-          ],
-        ),
-        child: child,
+    tier: LiquidGlassTier.native,
+    forceGlass: true,
+    tintColor: const Color(0x55181818),
+    specularColor: Colors.white.withValues(alpha: 0.42),
+    fallbackBlurSigma: 24,
+    boxShadow: [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: 0.35),
+        blurRadius: 25,
+        spreadRadius: -4,
+        offset: const Offset(0, 8),
       ),
-    ),
+    ],
+    child: child,
   );
 }
 
@@ -421,38 +396,23 @@ Widget _buildLiquidBubble({
 }) {
   return GestureDetector(
     onTap: onTap,
-    child: ClipOval(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: RadialGradient(
-              center: const Alignment(-0.3, -0.4),
-              radius: 1.1,
-              colors: [
-                Colors.white.withValues(alpha: 0.28),
-                Colors.white.withValues(alpha: 0.12),
-              ],
-            ),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.34),
-              width: 0.75,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.22),
-                blurRadius: 20,
-                spreadRadius: -2,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: child,
+    child: LiquidGlassCircle(
+      size: size,
+      tier: LiquidGlassTier.native,
+      forceGlass: true,
+      isInteractive: onTap != null,
+      tintColor: const Color(0x4D181818),
+      specularColor: Colors.white.withValues(alpha: 0.42),
+      fallbackBlurSigma: 24,
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.24),
+          blurRadius: 20,
+          spreadRadius: -2,
+          offset: const Offset(0, 8),
         ),
-      ),
+      ],
+      child: child,
     ),
   );
 }

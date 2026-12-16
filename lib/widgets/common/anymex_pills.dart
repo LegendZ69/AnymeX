@@ -1,6 +1,8 @@
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 
 enum PillStyle { connective, standalone, expressive }
@@ -212,19 +214,37 @@ class AnymeXPills extends StatelessWidget {
               curve: curve,
               alignment: isExpanded ? Alignment.center : null,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: item.isSelected
-                    ? colors.primary
-                    : colors.surfaceContainerHighest
-                        .opaque(0.3, iReallyMeanIt: true),
-                borderRadius: targetRadius,
-                border: Border.all(
-                  color: item.isSelected
-                      ? colors.primary
-                      : colors.onSurface.opaque(0.08, iReallyMeanIt: true),
-                  width: 0.5,
-                ),
-              ),
+              decoration: isLiquidGlassEnabled()
+                  ? (item.isSelected
+                      ? BoxDecoration(
+                          color: colors.primary,
+                          borderRadius: targetRadius,
+                          border: AnymeXBorder.boxBorder(
+                            context,
+                            width: 0.8,
+                            specularColor:
+                                Colors.white.withValues(alpha: 0.55),
+                          ),
+                        )
+                      : LiquidGlassDecoration.surface(
+                          context,
+                          borderRadius: targetRadius,
+                          borderWidth: 0.7,
+                        ))
+                  : BoxDecoration(
+                      color: item.isSelected
+                          ? colors.primary
+                          : colors.surfaceContainerHighest
+                              .opaque(0.3, iReallyMeanIt: true),
+                      borderRadius: targetRadius,
+                      border: Border.all(
+                        color: item.isSelected
+                            ? colors.primary
+                            : colors.onSurface
+                                .opaque(0.08, iReallyMeanIt: true),
+                        width: 0.5,
+                      ),
+                    ),
               child: item.child ?? _buildDefaultPillContent(item, colors),
             ),
           ),

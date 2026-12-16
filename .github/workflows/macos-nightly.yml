@@ -1,0 +1,95 @@
+name: Build macOS Nightly
+
+on:
+  push:
+    branches:
+      - better-anymex
+  workflow_dispatch:
+
+concurrency:
+  group: macos-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-nightly:
+    name: Build macOS (.app.tar.gz)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build native Koharu bridge
+        if: hashFiles('rust/koharu_bridge/Cargo.toml') != ''
+        run: cargo build --release --manifest-path rust/koharu_bridge/Cargo.toml
+
+      - name: Ensure .env exists
+        run: touch .env
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Build macOS release bundle
+        run: |
+          flutter build macos --release \
+            --dart-define=GIT_COMMIT=${{ github.sha }} \
+            --dart-define=GIT_BRANCH=${{ github.ref_name }} \
+            --dart-define=BUILD_REPO=${{ github.repository }}
+
+      - name: Package Better_AnymeX_macos.app.tar.gz
+        run: |
+          RELEASE_DIR="build/macos/Build/Products/Release"
+          APP_PATH="$(find "$RELEASE_DIR" -maxdepth 1 -name '*.app' | head -n 1)"
+          [ -z "$APP_PATH" ] && echo "No .app found" >&2 && exit 1
+          if [ -f "rust/koharu_bridge/target/release/libkoharu_bridge.dylib" ]; then
+            mkdir -p "$APP_PATH/Contents/Frameworks"
+            cp -f "rust/koharu_bridge/target/release/libkoharu_bridge.dylib" "$APP_PATH/Contents/Frameworks/"
+          fi
+          APP_NAME="$(basename "$APP_PATH")"
+          mkdir -p dist
+          COPYFILE_DISABLE=1 tar -czf "dist/Better_AnymeX_macos.app.tar.gz" -C "$RELEASE_DIR" "$APP_NAME"
+          shasum -a 256 "dist/Better_AnymeX_macos.app.tar.gz" > "dist/Better_AnymeX_macos.app.tar.gz.sha256"
+
+      - name: Publish rolling nightly release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          VERSION="$(grep '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//; s/+.*//')"
+          BODY="$(cat <<EOF
+          Automated macOS release build for \`${GITHUB_REF_NAME}\`.
+
+          commit: ${GITHUB_SHA}
+          version: ${VERSION}
+          EOF
+          )"
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly \
+              --title "Nightly (${VERSION} · ${SHORT_SHA})" \
+              --notes "$BODY" \
+              --target "$GITHUB_SHA" \
+              --prerelease
+            gh release upload nightly \
+              dist/Better_AnymeX_macos.app.tar.gz \
+              dist/Better_AnymeX_macos.app.tar.gz.sha256 \
+              --clobber
+          else
+            gh release create nightly \
+              dist/Better_AnymeX_macos.app.tar.gz \
+              dist/Better_AnymeX_macos.app.tar.gz.sha256 \
+              --title "Nightly (${VERSION} · ${SHORT_SHA})" \
+              --notes "$BODY" \
+              --target "$GITHUB_SHA" \
+              --prerelease
+          fi

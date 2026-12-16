@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:anymex/widgets/helper/platform_builder.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -323,8 +324,24 @@ class _SnackBarWidgetState extends State<_SnackBarWidget>
       },
       child: Material(
         color: Colors.transparent,
-        child: Container(
-          decoration: BoxDecoration(
+        child: LiquidGlassSurface(
+          borderRadius: BorderRadius.circular(22),
+          tier: LiquidGlassTier.native,
+          tintColor: widget.backgroundColor,
+          suspendNative: _entryController.isAnimating || _isDragging,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.16),
+              blurRadius: 26,
+              offset: const Offset(0, 8),
+            ),
+            BoxShadow(
+              color: _accentColor.withValues(alpha: 0.08),
+              blurRadius: 14,
+              offset: const Offset(0, 4),
+            ),
+          ],
+          nonGlassDecoration: BoxDecoration(
             color: _bgColor,
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
@@ -345,7 +362,7 @@ class _SnackBarWidgetState extends State<_SnackBarWidget>
             ],
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [

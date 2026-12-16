@@ -1,3 +1,5 @@
+import 'package:anymex/screens/koharu/koharu_actions.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/controllers/local_library/local_library_controller.dart';
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
@@ -232,6 +234,13 @@ class ChapterSection extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           sliver: SliverToBoxAdapter(child: _buildHeader(context)),
         ),
+        if (!isNovel && anilistData is Media)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            sliver: SliverToBoxAdapter(
+              child: _buildKoharuBanner(context, anilistData as Media),
+            ),
+          ),
         if (installed.isNotEmpty || _isLocalMedia)
           SliverPadding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -239,6 +248,175 @@ class ChapterSection extends StatelessWidget {
           ),
       ],
     );
+  }
+
+  Widget _buildKoharuBanner(BuildContext context, Media media) {
+    if (!Get.isRegistered<KoharuController>()) return const SizedBox.shrink();
+    final koharu = KoharuController.to;
+    final detailsController = Get.isRegistered<MediaDetailsController>(tag: tag)
+        ? Get.find<MediaDetailsController>(tag: tag)
+        : null;
+
+    return Obx(() {
+      if (!koharu.settings.value.enabled) return const SizedBox.shrink();
+      final linked = koharu.matchForMedia(media);
+      final cs = Theme.of(context).colorScheme;
+      final chapters = chapterList?.toList() ??
+          detailsController?.chapterList.toList() ??
+          const <Chapter>[];
+
+      if (linked == null) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainer.opaque(0.45),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: cs.outlineVariant.opaque(0.25)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.translate_rounded, size: 18, color: cs.primary),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: AnymeXText(
+                  'Better Koharu',
+                  size: 13,
+                  variant: TextVariant.semiBold,
+                ),
+              ),
+              if (chapters.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () => sendChaptersToKoharuWithUi(
+                    context: context,
+                    mangaTitle: media.title,
+                    mediaId: media.id,
+                    chapters: [chapters.first],
+                    remoteSource: detailsController?.activeSource.value,
+                  ),
+                  icon: const Icon(Icons.send_rounded, size: 15),
+                  label: const Text('Send'),
+                ),
+              TextButton.icon(
+                onPressed: () => showLinkKoharuProjectPicker(
+                  context: context,
+                  mediaId: media.id,
+                  mangaTitle: media.title,
+                ),
+                icon: const Icon(Icons.link_rounded, size: 15),
+                label: const Text('Link'),
+              ),
+            ],
+          ),
+        );
+      }
+
+      final pct = linked.pageCount > 0
+          ? (linked.translatedPageCount / linked.pageCount).clamp(0.0, 1.0)
+          : 0.0;
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: cs.primaryContainer.opaque(0.22),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: cs.primary.opaque(0.35)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.translate_rounded, size: 18, color: cs.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: AnymeXText(
+                    'Koharu: ${linked.name}',
+                    size: 13,
+                    variant: TextVariant.bold,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (linked.isOpenInKoharu)
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withOpacity(0.2),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: const Text(
+                      'OPEN',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.amber,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${linked.translatedPageCount}/${linked.pageCount} pages translated · '
+              '${linked.translatedTextBlocks}/${linked.totalTextBlocks} bubbles',
+              style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(value: pct, minHeight: 4),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                FilledButton.tonalIcon(
+                  onPressed: () => koharu.openProjectInNativeReader(linked),
+                  icon: const Icon(Icons.menu_book_rounded, size: 15),
+                  label: const Text('Read Translation'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () =>
+                      syncProjectToLocalLibraryWithUi(context, linked),
+                  icon: const Icon(Icons.download_done_rounded, size: 15),
+                  label: const Text('Sync'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => koharu.bridge.launchKoharu(
+                    koharu.settings.value,
+                    projectPath: linked.path,
+                  ),
+                  icon: const Icon(Icons.open_in_new_rounded, size: 15),
+                  label: const Text('Koharu'),
+                ),
+                if (chapters.isNotEmpty)
+                  OutlinedButton.icon(
+                    onPressed: () => sendChaptersToKoharuWithUi(
+                      context: context,
+                      mangaTitle: media.title,
+                      mediaId: media.id,
+                      chapters: [chapters.first],
+                      remoteSource: detailsController?.activeSource.value,
+                    ),
+                    icon: const Icon(Icons.send_rounded, size: 15),
+                    label: const Text('Send Ch'),
+                  ),
+                IconButton(
+                  tooltip: 'Change Linked Project',
+                  icon: const Icon(Icons.link_rounded, size: 18),
+                  onPressed: () => showLinkKoharuProjectPicker(
+                    context: context,
+                    mediaId: media.id,
+                    mangaTitle: media.title,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    });
   }
 
   void _showChapterSettingsDialog(BuildContext context) {

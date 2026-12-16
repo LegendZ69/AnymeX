@@ -60,11 +60,9 @@ packages:
   anymex_extension_runtime_bridge:
     dependency: "direct main"
     description:
-      path: "."
-      ref: main
-      resolved-ref: f6bc2cd210f004dec1ae728c1cfbf67763bf63fc
-      url: "https://github.com/RyanYuuki/AnymeXExtensionRuntimeBridge.git"
-    source: git
+      path: "packages/anymex_extension_runtime_bridge"
+      relative: true
+    source: path
     version: "1.6.1"
   anymex_unrar:
     dependency: "direct main"
@@ -602,12 +600,11 @@ packages:
     source: hosted
     version: "10.1.0"
   extended_image_library:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: extended_image_library
-      sha256: "1f9a24d3a00c2633891c6a7b5cab2807999eb2d5b597e5133b63f49d113811fe"
-      url: "https://pub.dev"
-    source: hosted
+      path: "packages/extended_image_library"
+      relative: true
+    source: path
     version: "5.0.1"
   fading_edge_scrollview:
     dependency: transitive
@@ -2253,10 +2250,10 @@ packages:
     dependency: transitive
     description:
       name: test_api
-      sha256: "0a10344e901e5b2e63819567951cb6a06673ed6b84f40462188ff5a0c41f371f"
+      sha256: "66fba8bafcac29831bcc317f93836447cdf6dc24da57d773d0be5665f5d8d544"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.14"
+    version: "0.7.16"
   time:
     dependency: transitive
     description:
@@ -2802,5 +2799,5 @@ packages:
     source: hosted
     version: "3.1.0"
 sdks:
-  dart: ">=3.13.0 <4.0.0"
+  dart: ">=3.14.0-0 <4.0.0"
   flutter: ">=3.47.0"

@@ -2,6 +2,7 @@ import 'package:anymex/controllers/settings/methods.dart';
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:blur/blur.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -203,15 +204,22 @@ class AnymeXButton2 extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isGlass = isLiquidGlassEnabled();
     return Container(
       height: 50,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: context.colors.outline.opaque(0.2, iReallyMeanIt: true),
-        ),
-        color: context.colors.surfaceContainer.opaque(0.5, iReallyMeanIt: true),
-      ),
+      decoration: isGlass
+          ? LiquidGlassDecoration.surface(
+              context,
+              borderRadius: BorderRadius.circular(16),
+            )
+          : BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: context.colors.outline.opaque(0.2, iReallyMeanIt: true),
+              ),
+              color: context.colors.surfaceContainer
+                  .opaque(0.5, iReallyMeanIt: true),
+            ),
       child: Material(
         color: Colors.transparent,
         child: InkWell(

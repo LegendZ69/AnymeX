@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 
 class AnymeXSegmentedButton extends StatelessWidget {
@@ -43,6 +45,8 @@ class AnymeXSegmentedButton extends StatelessWidget {
     final activeText = selectedTextColor ?? colors.onPrimary;
     final inactiveText = unselectedTextColor ?? colors.onSurface;
 
+    final isGlass = isLiquidGlassEnabled();
+
     return Expanded(
       child: InkWell(
         onTap: onTap,
@@ -50,10 +54,26 @@ class AnymeXSegmentedButton extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           height: height,
-          decoration: BoxDecoration(
-            color: isSelected ? activeBg : inactiveBg,
-            borderRadius: BorderRadius.circular(effectiveRadius),
-          ),
+          decoration: isGlass
+              ? (isSelected
+                  ? BoxDecoration(
+                      color: activeBg,
+                      borderRadius: BorderRadius.circular(effectiveRadius),
+                      border: AnymeXBorder.boxBorder(
+                        context,
+                        width: 0.85,
+                        specularColor: Colors.white.withValues(alpha: 0.55),
+                      ),
+                    )
+                  : LiquidGlassDecoration.surface(
+                      context,
+                      borderRadius: BorderRadius.circular(effectiveRadius),
+                      tintColor: unselectedColor,
+                    ))
+              : BoxDecoration(
+                  color: isSelected ? activeBg : inactiveBg,
+                  borderRadius: BorderRadius.circular(effectiveRadius),
+                ),
           padding: const EdgeInsets.symmetric(horizontal: 8),
           alignment: Alignment.center,
           child: titleWidget ??

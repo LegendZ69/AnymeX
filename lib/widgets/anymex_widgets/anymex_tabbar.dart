@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -76,15 +78,22 @@ class AnymeXTabBar extends StatelessWidget {
 
     Widget buildBar(double width) {
       final gap = (_isMorph ? 5.0 : 6.0) * _scale;
+      final isGlass = isLiquidGlassEnabled();
       return Container(
         height: height ?? (_isMorph ? 52 : 46) * _scale,
         width: width,
         padding: _isMorph ? EdgeInsets.all(5 * _scale) : EdgeInsets.zero,
         decoration: _isMorph
-            ? BoxDecoration(
-                color: palette.inactive,
-                borderRadius: BorderRadius.circular(32 * _scale),
-              )
+            ? (isGlass
+                ? LiquidGlassDecoration.surface(
+                    context,
+                    borderRadius: BorderRadius.circular(32 * _scale),
+                    tintColor: inactiveColor,
+                  )
+                : BoxDecoration(
+                    color: palette.inactive,
+                    borderRadius: BorderRadius.circular(32 * _scale),
+                  ))
             : null,
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -345,13 +354,34 @@ class AnymeXTabBar extends StatelessWidget {
         tween: ColorTween(end: background),
         duration: const Duration(milliseconds: 250),
         curve: Curves.ease,
-        builder: (context, color, child) => DecoratedBox(
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(radius),
-          ),
-          child: child,
-        ),
+        builder: (context, color, child) {
+          final isGlass = isLiquidGlassEnabled();
+          return DecoratedBox(
+            decoration: isGlass
+                ? (selected
+                    ? BoxDecoration(
+                        color: color,
+                        borderRadius: BorderRadius.circular(radius),
+                        border: AnymeXBorder.boxBorder(
+                          context,
+                          width: 0.8,
+                          specularColor:
+                              Colors.white.withValues(alpha: 0.55),
+                        ),
+                      )
+                    : LiquidGlassDecoration.surface(
+                        context,
+                        borderRadius: BorderRadius.circular(radius),
+                        tintColor: inactiveColor,
+                        borderWidth: 0.75,
+                      ))
+                : BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(radius),
+                  ),
+            child: child,
+          );
+        },
         child: _content(
           radius: radius,
           children: [

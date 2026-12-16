@@ -10,10 +10,12 @@ import 'package:anymex/screens/anime/watch/controls/themes/setup/player_control_
 import 'package:anymex/screens/manga/details_page.dart';
 import 'package:anymex/screens/profile/compatibility/compatibility_result_page.dart';
 import 'package:anymex/screens/watchium/watchium_page.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex/widgets/watchium/watchium_server_sheet.dart';
+import 'package:anymex_extension_runtime_bridge/AnymeXBridge.dart';
 import 'package:anymex_extension_runtime_bridge/ExtensionManager.dart';
 import 'package:anymex_extension_runtime_bridge/Models/Source.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -44,6 +46,11 @@ class Deeplink {
     final illegalSchemes =
         extensionManager?.supportedSchemes ?? ExtensionManager.allSupportedSchemes;
 
+    if (_isKoharuDeepLink(uri)) {
+      await KoharuController.to.handleDeepLink(uri);
+      return;
+    }
+
     if (_isThemeDeepLink(uri)) {
       _handleThemeDeepLink(uri);
       return;
@@ -70,8 +77,49 @@ class Deeplink {
       return;
     }
 
+    final schemeLower = uri.scheme.toLowerCase();
+    final repoUrlParam = (uri.queryParameters['url'] ?? '').trim();
+    final isMihonStyleRepoUrl = _isMihonStyleRepoUrl(repoUrlParam);
+    final wantsAniyomiManager =
+        schemeLower == 'mihon' ||
+        schemeLower == 'tachiyomi' ||
+        schemeLower == 'aniyomi' ||
+        schemeLower == 'anizen' ||
+        ((schemeLower == 'anymex' ||
+                schemeLower == 'dar' ||
+                schemeLower == 'sugoireads') &&
+            isMihonStyleRepoUrl);
+
+    if (wantsAniyomiManager) {
+      if (!await AnymeXRuntimeBridge.isLoaded()) {
+        await AnymeXRuntimeBridge.checkAndInitialize();
+      }
+      if (await AnymeXRuntimeBridge.isLoaded() &&
+          extensionManager.findById('aniyomi-desktop') == null &&
+          extensionManager.findById('aniyomi') == null) {
+        await extensionManager.onRuntimeBridgeInitialization();
+      }
+      final aniyomi = extensionManager.findById('aniyomi-desktop') ??
+          extensionManager.findById('aniyomi');
+      if (aniyomi != null && repoUrlParam.isNotEmpty) {
+        snackBar(Get.context!.l10n.addingRepoPleaseWait);
+        try {
+          final targetType =
+              (schemeLower == 'aniyomi' || schemeLower == 'anizen')
+                  ? ItemType.anime
+                  : ItemType.manga;
+          await aniyomi.addRepo(repoUrlParam, targetType);
+          snackBar(Get.context!.l10n.addedRepoLinksSuccessfully);
+        } catch (e) {
+          Logger.e('Failed to add Mihon/Aniyomi repo $repoUrlParam: $e');
+          errorSnackBar('Failed to add repo: $e');
+        }
+        return;
+      }
+    }
+
     bool isRepoAdded = false;
-    if (uri.scheme.toLowerCase() == 'kotatsu') {
+    if (schemeLower == 'kotatsu') {
       snackBar(
           Get.context!.l10n.addingKotatsuRepositoryThisWillTake);
     } else {
@@ -80,7 +128,7 @@ class Deeplink {
     final manager = extensionManager.managers;
     for (final handler in manager) {
       print('Matching ${uri.scheme} with ${handler.schemes.toString()}');
-      if (handler.schemes.contains(uri.scheme.toLowerCase())) {
+      if (handler.schemes.contains(schemeLower)) {
         handler.handleSchemes(uri);
         isRepoAdded = true;
         break;
@@ -93,9 +141,24 @@ class Deeplink {
     );
   }
 
+  static bool _isMihonStyleRepoUrl(String rawUrl) {
+    final lower = rawUrl.trim().toLowerCase();
+    if (lower.isEmpty) return false;
+    if (lower.endsWith('.pb') ||
+        lower.endsWith('.pb.gz') ||
+        lower.endsWith('/index.min.json') ||
+        lower.contains('tachiyomi') ||
+        lower.contains('mihon') ||
+        lower.contains('keiyoushi')) {
+      return true;
+    }
+    return false;
+  }
+
   static bool isDeepLink(Uri uri) {
     final scheme = uri.scheme.toLowerCase();
     if (scheme == 'anymex' || scheme == 'kotatsu') return true;
+    if (_isKoharuDeepLink(uri)) return true;
     if (_isThemeDeepLink(uri)) return true;
     if (_isWatchiumDeepLink(uri)) return true;
     if (_isAnimatchDeepLink(uri)) return true;
@@ -157,6 +220,12 @@ class Deeplink {
     } catch (e) {
       Logger.e('Failed to launch URL: $e');
     }
+  }
+
+  static bool _isKoharuDeepLink(Uri uri) {
+    if (uri.host.toLowerCase() == 'koharu') return true;
+    final segments = _compactSegments(uri.pathSegments);
+    return segments.isNotEmpty && segments.first.toLowerCase() == 'koharu';
   }
 
   static bool _isThemeDeepLink(Uri uri) {

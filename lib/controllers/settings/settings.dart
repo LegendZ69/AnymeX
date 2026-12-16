@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:anymex/services/liquid_glass_service.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
@@ -13,6 +14,8 @@ import 'package:anymex/models/player/player_adaptor.dart';
 import 'package:anymex/models/ui/ui_adaptor.dart';
 import 'package:anymex/screens/anime/watch/controller/player_controller.dart';
 import 'package:anymex/screens/onboarding/welcome_dialog.dart';
+import 'package:anymex/services/app_update/github_update_service.dart';
+import 'package:anymex/utils/app_build_info.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex/utils/shaders.dart';
@@ -142,6 +145,12 @@ class Settings extends GetxController {
   final RxList<CarouselItem> simklMovieCarousels = <CarouselItem>[].obs;
   final RxList<CarouselItem> simklSeriesCarousels = <CarouselItem>[].obs;
   RxBool enableBetaUpdates = false.obs;
+  final Rx<AppUpdateChannel> updateChannel = AppUpdateChannel.releases.obs;
+  final RxString updateRepository = ''.obs;
+  final RxString updateBranch = ''.obs;
+  final RxString installedCommitSha = ''.obs;
+  final RxString installedCommitVersion = ''.obs;
+  final RxString dismissedCommitSha = ''.obs;
   RxBool writeLogToFile = true.obs;
   RxBool showHomeContinueWatching = true.obs;
   RxBool hideWatchedContinueWatching = true.obs;
@@ -234,6 +243,19 @@ class Settings extends GetxController {
     }
     isIncognito.value = General.incognitoMode.get<bool>(false);
     enableBetaUpdates.value = General.enableBetaUpdates.get<bool>(false);
+    final savedChannelIdx = General.updateChannel.get<int>(-1);
+    if (savedChannelIdx >= 0 &&
+        savedChannelIdx < AppUpdateChannel.values.length) {
+      updateChannel.value = AppUpdateChannel.fromIndex(savedChannelIdx);
+    } else if (enableBetaUpdates.value) {
+      updateChannel.value = AppUpdateChannel.preReleases;
+    }
+    updateRepository.value = General.updateRepository.get<String>('');
+    updateBranch.value = General.updateBranch.get<String>('');
+    installedCommitSha.value = General.installedCommitSha.get<String>('');
+    installedCommitVersion.value =
+        General.installedCommitVersion.get<String>('');
+    dismissedCommitSha.value = General.dismissedCommitSha.get<String>('');
     writeLogToFile.value = General.writeLogToFile.get<bool>(true);
     showHomeContinueWatching.value =
         General.showHomeContinueWatching.get<bool>(true);
@@ -391,6 +413,62 @@ class Settings extends GetxController {
     }
   }
 
+  GitHubRepoSpec get effectiveUpdateRepo {
+    final configuredSlug = updateRepository.value.trim();
+    final configuredBranch = updateBranch.value.trim();
+    if (configuredSlug.isEmpty && enableBetaUpdates.value) {
+      return GitHubRepoSpec.resolve(
+        UpdateRepoPreset.preview.slug,
+        branch: configuredBranch.isNotEmpty
+            ? configuredBranch
+            : UpdateRepoPreset.preview.defaultBranch,
+      );
+    }
+    return GitHubRepoSpec.resolve(
+      configuredSlug,
+      branch: configuredBranch.isNotEmpty ? configuredBranch : null,
+    );
+  }
+
+  void saveUpdateChannel(AppUpdateChannel channel) {
+    updateChannel.value = channel;
+    General.updateChannel.set(channel.index);
+    enableBetaUpdates.value = channel != AppUpdateChannel.releases;
+    General.enableBetaUpdates.set(enableBetaUpdates.value);
+  }
+
+  void saveUpdateRepository(String slug, {String? branch}) {
+    final cleanSlug = slug.trim();
+    updateRepository.value = cleanSlug;
+    General.updateRepository.set(cleanSlug);
+    if (branch != null) {
+      final cleanBranch = branch.trim();
+      updateBranch.value = cleanBranch;
+      General.updateBranch.set(cleanBranch);
+    }
+  }
+
+  void saveUpdateBranch(String branch) {
+    final clean = branch.trim();
+    updateBranch.value = clean;
+    General.updateBranch.set(clean);
+  }
+
+  void recordInstalledCommit({required String sha, required String version}) {
+    final cleanSha = AppBuildInfo.normalizeSha(sha) ?? '';
+    if (cleanSha.isEmpty) return;
+    installedCommitSha.value = cleanSha;
+    installedCommitVersion.value = version;
+    General.installedCommitSha.set(cleanSha);
+    General.installedCommitVersion.set(version);
+  }
+
+  void dismissCommitUpdate(String sha) {
+    final clean = sha.trim();
+    dismissedCommitSha.value = clean;
+    General.dismissedCommitSha.set(clean);
+  }
+
   void checkForUpdates(BuildContext context, {bool manualCheck = false}) {
     UpdateManager().checkForUpdates(
       context,
@@ -403,6 +481,9 @@ class Settings extends GetxController {
   void saveBetaUpdateToggle(bool value) {
     enableBetaUpdates.value = value;
     General.enableBetaUpdates.set(value);
+    updateChannel.value =
+        value ? AppUpdateChannel.preReleases : AppUpdateChannel.releases;
+    General.updateChannel.set(updateChannel.value.index);
   }
 
   Future<void> saveWriteLogToFile(bool value) async {
@@ -681,6 +762,27 @@ class Settings extends GetxController {
   set liquidMode(bool value) {
     uiSettings.update((s) => s?.liquidMode = value);
     UISettingsKeys.liquidMode.set(value);
+  }
+
+  bool get liquidGlassEnabled => _getUISetting((s) => s.liquidGlassEnabled);
+  set liquidGlassEnabled(bool value) {
+    uiSettings.update((s) => s?.liquidGlassEnabled = value);
+    UISettingsKeys.liquidGlassEnabled.set(value);
+    unawaited(LiquidGlassService.syncFromControllers());
+  }
+
+  int get liquidGlassStyle => _getUISetting((s) => s.liquidGlassStyle);
+  set liquidGlassStyle(int value) {
+    uiSettings.update((s) => s?.liquidGlassStyle = value);
+    UISettingsKeys.liquidGlassStyle.set(value);
+  }
+
+  bool get liquidGlassWindowVibrancy =>
+      _getUISetting((s) => s.liquidGlassWindowVibrancy);
+  set liquidGlassWindowVibrancy(bool value) {
+    uiSettings.update((s) => s?.liquidGlassWindowVibrancy = value);
+    UISettingsKeys.liquidGlassWindowVibrancy.set(value);
+    unawaited(LiquidGlassService.syncFromControllers());
   }
 
   bool get retainOriginalColor => _getUISetting((s) => s.retainOriginalColor);

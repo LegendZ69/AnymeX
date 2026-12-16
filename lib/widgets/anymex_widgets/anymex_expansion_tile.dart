@@ -6,6 +6,7 @@ import 'package:anymex/widgets/common/tile_icon_shapes.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:anymex/widgets/common/custom_tiles.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 
 class AnymeXExpansionTile extends StatefulWidget {
@@ -429,33 +430,63 @@ class AnymeXCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final settings = Get.find<Settings>();
-    final cardColor = color ??
-        (settings.disableGradient
-            ? context.colors.surfaceContainerLow
-            : context.colors.surfaceContainerLow.opaque(0.35));
+    return Obx(() {
+      final isGlass = settings.liquidGlassEnabled;
+      settings.liquidGlassStyle;
 
-    return Card(
-      clipBehavior: clipBehavior ?? Clip.antiAlias,
-      color: cardColor,
-      elevation: 0,
-      shape: shape ??
-          RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(
-              color: context.colors.outline.opaque(0.08),
-            ),
+      if (isGlass && shape == null) {
+        final content = enableAnimation
+            ? AnimatedContainer(
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeInOut,
+                padding: padding ?? const EdgeInsets.all(0.0),
+                child: child,
+              )
+            : Padding(
+                padding: padding ?? const EdgeInsets.all(0.0),
+                child: child,
+              );
+
+        return Container(
+          margin: const EdgeInsets.all(4),
+          clipBehavior: clipBehavior ?? Clip.antiAlias,
+          decoration: LiquidGlassDecoration.surface(
+            context,
+            borderRadius: BorderRadius.circular(18),
+            tintColor: color,
           ),
-      child: enableAnimation
-          ? AnimatedContainer(
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeInOut,
-              padding: padding ?? const EdgeInsets.all(0.0),
-              child: child,
-            )
-          : Padding(
-              padding: padding ?? const EdgeInsets.all(0.0),
-              child: child,
+          child: content,
+        );
+      }
+
+      final cardColor = color ??
+          (settings.disableGradient
+              ? context.colors.surfaceContainerLow
+              : context.colors.surfaceContainerLow.opaque(0.35));
+
+      return Card(
+        clipBehavior: clipBehavior ?? Clip.antiAlias,
+        color: cardColor,
+        elevation: 0,
+        shape: shape ??
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+              side: BorderSide(
+                color: context.colors.outline.opaque(0.08),
+              ),
             ),
-    );
+        child: enableAnimation
+            ? AnimatedContainer(
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeInOut,
+                padding: padding ?? const EdgeInsets.all(0.0),
+                child: child,
+              )
+            : Padding(
+                padding: padding ?? const EdgeInsets.all(0.0),
+                child: child,
+              ),
+      );
+    });
   }
 }

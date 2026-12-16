@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:anymex/controllers/settings/methods.dart';
 import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/helper/platform_builder.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
 import 'package:flutter/material.dart';
@@ -311,7 +312,7 @@ class _AnymeXDialogState extends State<AnymeXDialog> {
           child: Center(
             child: GestureDetector(
               onTap: () {},
-              child: Container(
+              child: LiquidGlassSurface(
                 width: widget.width ??
                     getResponsiveValue(
                       context,
@@ -322,43 +323,70 @@ class _AnymeXDialogState extends State<AnymeXDialog> {
                   maxHeight: MediaQuery.sizeOf(context).height *
                       (isLandscape ? 0.95 : 0.85),
                 ),
-                decoration: BoxDecoration(
-                  color: widget.translucent
-                      ? context.colors.surfaceContainer
-                          .withOpacity(enableBlur ? 0.5 : 0.88)
-                      : context.colors.surfaceContainer,
-                  borderRadius: BorderRadius.circular(radius),
-                  border: Border.all(
-                    color: context.colors.onSurface.withOpacity(0.08),
-                    width: 1,
+                borderRadius: BorderRadius.circular(radius),
+                tier: widget.translucent
+                    ? LiquidGlassTier.native
+                    : LiquidGlassTier.surface,
+                suspendNative: !immediateBlur && _isMoving,
+                fallbackBlurSigma: dialogBlurEnabled ? dialogBlurAmount : 24.0,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    blurRadius: 32,
+                    spreadRadius: -4,
+                    offset: const Offset(0, 12),
                   ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.2),
-                      blurRadius: 25,
-                      offset: const Offset(0, 8),
+                ],
+                nonGlassBuilder: (ctx, inner) => Container(
+                  width: widget.width ??
+                      getResponsiveValue(
+                        ctx,
+                        mobileValue: Get.width * 0.9,
+                        desktopValue: 440.0,
+                      ),
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.sizeOf(ctx).height *
+                        (isLandscape ? 0.95 : 0.85),
+                  ),
+                  decoration: BoxDecoration(
+                    color: widget.translucent
+                        ? ctx.colors.surfaceContainer
+                            .withOpacity(enableBlur ? 0.5 : 0.88)
+                        : ctx.colors.surfaceContainer,
+                    borderRadius: BorderRadius.circular(radius),
+                    border: Border.all(
+                      color: ctx.colors.onSurface.withOpacity(0.08),
+                      width: 1,
                     ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(radius),
-                  child: Stack(
-                    fit: StackFit.passthrough,
-                    children: [
-                      if (enableBlur)
-                        Positioned.fill(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(
-                              sigmaX: dialogBlurAmount,
-                              sigmaY: dialogBlurAmount,
-                            ),
-                            child: const SizedBox.expand(),
-                          ),
-                        ),
-                      dialogBody,
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withOpacity(0.2),
+                        blurRadius: 25,
+                        offset: const Offset(0, 8),
+                      ),
                     ],
                   ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(radius),
+                    child: Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        if (enableBlur)
+                          Positioned.fill(
+                            child: BackdropFilter(
+                              filter: ImageFilter.blur(
+                                sigmaX: dialogBlurAmount,
+                                sigmaY: dialogBlurAmount,
+                              ),
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        inner,
+                      ],
+                    ),
+                  ),
                 ),
+                child: dialogBody,
               ),
             ),
           ),

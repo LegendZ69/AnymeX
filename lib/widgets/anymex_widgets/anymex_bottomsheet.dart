@@ -6,6 +6,7 @@ import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tile.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
 import 'package:flutter/material.dart';
 
@@ -441,44 +442,64 @@ class _AnymeXSheetState extends State<AnymeXSheet> {
             EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
         duration: const Duration(milliseconds: 200),
         curve: Curves.easeOut,
-        child: Container(
+        child: LiquidGlassSurface(
           margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
           constraints: BoxConstraints(
             maxHeight: MediaQuery.sizeOf(context).height * 0.88,
           ),
-          decoration: BoxDecoration(
-            color: sheetBg,
-            borderRadius: BorderRadius.circular(widget.borderRadius),
-            border: Border.all(
-              color: colors.outline.opaque(0.1, iReallyMeanIt: true),
-              width: 1,
+          borderRadius: BorderRadius.circular(widget.borderRadius),
+          tier: LiquidGlassTier.native,
+          tintColor: widget.backgroundColor,
+          suspendNative: !immediateBlur && _isMoving,
+          fallbackBlurSigma: sheetBlurEnabled ? sheetBlurAmount : 24.0,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.38 : 0.14),
+              blurRadius: 32,
+              offset: const Offset(0, 10),
+              spreadRadius: -2,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.12),
-                blurRadius: 30,
-                offset: const Offset(0, 10),
-                spreadRadius: -2,
+          ],
+          nonGlassBuilder: (ctx, inner) => Container(
+            margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.88,
+            ),
+            decoration: BoxDecoration(
+              color: sheetBg,
+              borderRadius: BorderRadius.circular(widget.borderRadius),
+              border: Border.all(
+                color: colors.outline.opaque(0.1, iReallyMeanIt: true),
+                width: 1,
               ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: Stack(
-            fit: StackFit.passthrough,
-            children: [
-              if (enableBlur)
-                Positioned.fill(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(
-                      sigmaX: sheetBlurAmount,
-                      sigmaY: sheetBlurAmount,
-                    ),
-                    child: const SizedBox.expand(),
-                  ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.12),
+                  blurRadius: 30,
+                  offset: const Offset(0, 10),
+                  spreadRadius: -2,
                 ),
-              sheetContent,
-            ],
+              ],
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(
+              fit: StackFit.passthrough,
+              children: [
+                if (enableBlur)
+                  Positioned.fill(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(
+                        sigmaX: sheetBlurAmount,
+                        sigmaY: sheetBlurAmount,
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                inner,
+              ],
+            ),
           ),
+          child: sheetContent,
         ),
       ),
     );

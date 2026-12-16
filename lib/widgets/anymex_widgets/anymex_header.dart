@@ -4,6 +4,7 @@ import 'package:anymex/controllers/settings/methods.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/helper/platform_builder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_iconly/flutter_iconly.dart';
@@ -68,37 +69,51 @@ class AnymeXHeaderState extends State<AnymeXHeader> {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final radius = BorderRadius.circular(30.multiplyRadius());
+    final resolvedPadding =
+        padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 4);
 
-    final pillContent = Container(
-      padding:
-          padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surfaceContainer
-            .withValues(alpha: isDark ? 0.55 : 0.80),
-        borderRadius: radius,
-        border: Border.all(
-          color: theme.colorScheme.onSurface
-              .withValues(alpha: isDark ? 0.08 : 0.12),
-          width: 0.5,
+    final Widget content = LiquidGlassSurface(
+      borderRadius: radius,
+      tier: LiquidGlassTier.native,
+      isInteractive: onTap != null,
+      padding: resolvedPadding,
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.08),
+          blurRadius: 24,
+          spreadRadius: -2,
+          offset: const Offset(0, 6),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.08 : 0.05),
-            blurRadius: 24,
-            spreadRadius: 0,
-            offset: const Offset(0, 4),
+      ],
+      nonGlassBuilder: (ctx, inner) => ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+          child: Container(
+            padding: resolvedPadding,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surfaceContainer
+                  .withValues(alpha: isDark ? 0.55 : 0.80),
+              borderRadius: radius,
+              border: Border.all(
+                color: theme.colorScheme.onSurface
+                    .withValues(alpha: isDark ? 0.08 : 0.12),
+                width: 0.5,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.08 : 0.05),
+                  blurRadius: 24,
+                  spreadRadius: 0,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: inner,
           ),
-        ],
+        ),
       ),
       child: child,
-    );
-
-    Widget content = ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-        child: pillContent,
-      ),
     );
 
     if (onTap != null) {

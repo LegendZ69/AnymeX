@@ -10,6 +10,8 @@ import 'package:anymex/controllers/cacher/cache_controller.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/controllers/discord/discord_rpc.dart';
 import 'package:anymex/controllers/offline/offline_storage_controller.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/services/liquid_glass_service.dart';
 import 'package:anymex/controllers/local_library/local_library_controller.dart';
 import 'package:anymex/controllers/service_handler/service_handler.dart';
 import 'package:anymex/controllers/track/track_binding_controller.dart';
@@ -242,6 +244,7 @@ void main(List<String> args) async {
             statusBarColor: Colors.transparent,
             statusBarBrightness: Brightness.dark));
       }
+      await LiquidGlassService.init();
     }, errorMessage: 'Failed to initialize window manager or system UI');
 
     FlutterError.onError = (FlutterErrorDetails details) async {
@@ -308,6 +311,7 @@ void _initializeGetxController() async {
     Get.put(LocaleController());
     Get.put(OfflineStorageController());
     Get.put(LocalLibraryController(), permanent: true);
+    Get.put(KoharuController(), permanent: true);
     Get.put(AnilistAuth());
     Get.put(CommunityService());
     Get.put(AnilistData());

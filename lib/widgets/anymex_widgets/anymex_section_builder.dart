@@ -5,7 +5,9 @@ import 'package:anymex/widgets/anymex_widgets/anymex_expansion_tile.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tile.dart';
 import 'package:anymex/widgets/common/custom_tiles.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
+import 'package:get/get.dart';
 import 'package:material_3_expressive/material_3_expressive.dart';
 
 class AnymeXSectionBuilder extends StatelessWidget {
@@ -66,6 +68,18 @@ class AnymeXSectionBuilder extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (children.isEmpty) return const SizedBox.shrink();
+    if (Get.isRegistered<Settings>()) {
+      return Obx(() {
+        settingsController.liquidGlassEnabled;
+        settingsController.liquidGlassStyle;
+        return _buildSection(context);
+      });
+    }
+    return _buildSection(context);
+  }
+
+  Widget _buildSection(BuildContext context) {
+    final isGlass = isLiquidGlassEnabled();
 
     final colors = context.colors;
     final effectiveStyle = style ??
@@ -178,16 +192,23 @@ class AnymeXSectionBuilder extends StatelessWidget {
                 children: formattedChildren,
               ))
         : Container(
-            decoration: BoxDecoration(
-              color: backgroundColor ??
-                  colors.surfaceContainer.opaque(0.45, iReallyMeanIt: true),
-              borderRadius: BorderRadius.circular(borderRadius),
-              border: borderSide ??
-                  Border.all(
-                    color: colors.onSurface.opaque(0.08, iReallyMeanIt: true),
-                    width: 0.8,
+            decoration: isGlass
+                ? LiquidGlassDecoration.surface(
+                    context,
+                    borderRadius: BorderRadius.circular(borderRadius),
+                    tintColor: backgroundColor,
+                  )
+                : BoxDecoration(
+                    color: backgroundColor ??
+                        colors.surfaceContainer.opaque(0.45, iReallyMeanIt: true),
+                    borderRadius: BorderRadius.circular(borderRadius),
+                    border: borderSide ??
+                        Border.all(
+                          color: colors.onSurface
+                              .opaque(0.08, iReallyMeanIt: true),
+                          width: 0.8,
+                        ),
                   ),
-            ),
             child: (title != null && title!.isNotEmpty)
                 ? ExpansionSectionScope(
                     sectionTitle: title!,

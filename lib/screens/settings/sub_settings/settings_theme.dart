@@ -5,7 +5,11 @@ import 'package:anymex/controllers/theme.dart';
 import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/models/logo_animation_type.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_fonts.dart';
+import 'package:anymex/screens/settings/widgets/navbar_selector.dart';
+import 'package:anymex/services/liquid_glass_service.dart';
 import 'package:anymex/utils/liquid.dart';
+import 'package:anymex/widgets/common/navbar/navbar_registry.dart';
+import 'package:anymex/widgets/common/navbar/navbar_styles.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tabbar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tile.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_dialog.dart';
@@ -214,6 +218,8 @@ class _SettingsThemeState extends State<SettingsTheme> {
                 if (_selectedTab == 0) ...[
                   _buildThemeTab(),
                   const SizedBox(height: 20),
+                  _buildLiquidGlassTab(),
+                  const SizedBox(height: 20),
                   _buildWallpaperTab(),
                   const SizedBox(height: 20),
                   _buildExtrasTab(),
@@ -327,6 +333,59 @@ class _SettingsThemeState extends State<SettingsTheme> {
         ),
       ],
     );
+  }
+
+  Widget _buildLiquidGlassTab() {
+    registerBuiltInNavBarStyles();
+    return Obx(() {
+      final enabled = settings.liquidGlassEnabled;
+      final styleIndex = settings.liquidGlassStyle.clamp(0, 1);
+      final currentNavName =
+          NavBarRegistry.getByIndex(settings.navBarStyle).displayName;
+
+      return AnymeXSectionBuilder(
+        title: 'Liquid Glass',
+        children: [
+          AnymeXTile.toggle(
+            icon: Icons.auto_awesome_rounded,
+            title: 'Liquid Glass',
+            subtitle: LiquidGlassService.isApplePlatform
+                ? 'Native Apple Liquid Glass across bars, headers, sheets, tiles & controls'
+                : 'Refractive frosted Liquid Glass across bars, headers, sheets, tiles & controls',
+            value: enabled,
+            onChanged: (val) => settings.liquidGlassEnabled = val,
+          ),
+          if (enabled) ...[
+            AnymeXTile.pills<int>(
+              icon: Icons.lens_blur_rounded,
+              title: 'Glass Style',
+              value: styleIndex,
+              options: const [0, 1],
+              optionLabelTransformer: (v) => v == 0 ? 'Regular' : 'Clear',
+              optionDescriptionTransformer: (v) => v == 0
+                  ? 'Balanced frosted Liquid Glass with soft adaptive contrast'
+                  : 'Crystal-clear translucent Liquid Glass with higher background refraction',
+              onChanged: (v) => settings.liquidGlassStyle = v,
+            ),
+            if (LiquidGlassService.isMacOS)
+              AnymeXTile.toggle(
+                icon: Icons.window_rounded,
+                title: 'Window Vibrancy',
+                subtitle:
+                    'Blend macOS desktop vibrancy behind the window (disabled in OLED mode)',
+                value: settings.liquidGlassWindowVibrancy,
+                onChanged: (val) => settings.liquidGlassWindowVibrancy = val,
+              ),
+            AnymeXTile(
+              icon: Icons.navigation_rounded,
+              title: context.l10n.navBarStyle,
+              subtitle: currentNavName,
+              onTap: () => showNavBarStyleSwitcher(context),
+            ),
+          ],
+        ],
+      );
+    });
   }
 
   Widget _buildWallpaperTab() {

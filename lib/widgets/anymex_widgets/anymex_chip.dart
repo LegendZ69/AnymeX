@@ -5,6 +5,7 @@ import 'package:anymex/utils/theme_extensions.dart';
 import 'package:get/get.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 
 class AnymeXChip extends StatelessWidget {
   final String label;
@@ -40,11 +41,15 @@ class AnymeXChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isGlass = isLiquidGlassEnabled();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return AnymeXBorder(
       radius: 20,
       specularColor: isSelected
           ? context.colors.onPrimary.withValues(alpha: 0.45)
-          : null,
+          : (isGlass
+              ? Colors.white.withValues(alpha: isDark ? 0.28 : 0.72)
+              : null),
       child: Container(
         decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(20),
@@ -63,7 +68,10 @@ class AnymeXChip extends StatelessWidget {
           checkmarkColor: isSelected
               ? context.colors.onPrimary
               : context.colors.onSurfaceVariant,
-          backgroundColor: context.colors.secondaryContainer,
+          backgroundColor: isGlass
+              ? context.colors.surfaceContainerHigh
+                  .withValues(alpha: isDark ? 0.38 : 0.56)
+              : context.colors.secondaryContainer,
           selectedColor: context.colors.primary,
           side: BorderSide.none,
           showCheckmark: showCheck,

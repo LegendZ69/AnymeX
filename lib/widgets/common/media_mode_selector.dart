@@ -12,6 +12,7 @@ import 'package:anymex/screens/novel/reader/novel_reader.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -111,30 +112,43 @@ class MediaModeSelector extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
 
+    final isGlass = isLiquidGlassEnabled();
+    final isLiquidNav = settingsController.navBarStyle == 2;
+
     if (customOptions != null) {
       final activeMode = selectedOption;
-      final containerDecoration = BoxDecoration(
-        color: isVertical
-            ? theme.colorScheme.surfaceContainer.opaque(0.4)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(20),
-        border: isVertical
-            ? Border.all(
-                color: theme.colorScheme.onSurface.opaque(0.12, iReallyMeanIt: true),
-                width: 0.8,
-              )
-            : null,
-        boxShadow: isVertical
-            ? [
-                BoxShadow(
-                  color: Colors.black.opaque(0.12, iReallyMeanIt: true),
-                  blurRadius: 24,
-                  spreadRadius: 0,
-                  offset: const Offset(0, 6),
-                ),
-              ]
-            : null,
-      );
+      final containerDecoration = (isVertical && isGlass && isLiquidNav)
+          ? const BoxDecoration(color: Colors.transparent)
+          : (isVertical && isGlass)
+              ? LiquidGlassDecoration.surface(
+                  context,
+                  borderRadius: BorderRadius.circular(20),
+                  elevated: true,
+                )
+              : BoxDecoration(
+                  color: isVertical
+                      ? theme.colorScheme.surfaceContainer.opaque(0.4)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(20),
+                  border: isVertical
+                      ? Border.all(
+                          color: theme.colorScheme.onSurface
+                              .opaque(0.12, iReallyMeanIt: true),
+                          width: 0.8,
+                        )
+                      : null,
+                  boxShadow: isVertical
+                      ? [
+                          BoxShadow(
+                            color:
+                                Colors.black.opaque(0.12, iReallyMeanIt: true),
+                            blurRadius: 24,
+                            spreadRadius: 0,
+                            offset: const Offset(0, 6),
+                          ),
+                        ]
+                      : null,
+                );
 
       final options = customOptions!.map((opt) {
         return MapEntry(opt, opt);
@@ -235,29 +249,40 @@ class MediaModeSelector extends StatelessWidget {
       final items = controller.currentHistory;
       final hasItems = items.isNotEmpty;
     
-      final containerDecoration = BoxDecoration(
-        color: isVertical
-            ? theme.colorScheme.surfaceContainer.opaque(0.4)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(20),
-        border: isVertical
-            ? Border.all(
-                color: theme.colorScheme.onSurface
-                    .opaque(0.12, iReallyMeanIt: true),
-                width: 0.8,
-              )
-            : null,
-        boxShadow: isVertical
-            ? [
-                BoxShadow(
-                  color: Colors.black.opaque(0.12, iReallyMeanIt: true),
-                  blurRadius: 24,
-                  spreadRadius: 0,
-                  offset: const Offset(0, 6),
-                ),
-              ]
-            : null,
-      );
+      final isGlassNow = settingsController.liquidGlassEnabled;
+      final isLiquidNavNow = settingsController.navBarStyle == 2;
+      final containerDecoration = (isVertical && isGlassNow && isLiquidNavNow)
+          ? const BoxDecoration(color: Colors.transparent)
+          : (isVertical && isGlassNow)
+              ? LiquidGlassDecoration.surface(
+                  context,
+                  borderRadius: BorderRadius.circular(20),
+                  elevated: true,
+                )
+              : BoxDecoration(
+                  color: isVertical
+                      ? theme.colorScheme.surfaceContainer.opaque(0.4)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(20),
+                  border: isVertical
+                      ? Border.all(
+                          color: theme.colorScheme.onSurface
+                              .opaque(0.12, iReallyMeanIt: true),
+                          width: 0.8,
+                        )
+                      : null,
+                  boxShadow: isVertical
+                      ? [
+                          BoxShadow(
+                            color:
+                                Colors.black.opaque(0.12, iReallyMeanIt: true),
+                            blurRadius: 24,
+                            spreadRadius: 0,
+                            offset: const Offset(0, 6),
+                          ),
+                        ]
+                      : null,
+                );
     
       final showContinue = showPlayButton && hasItems;
     

@@ -16,6 +16,8 @@ import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/anime/widgets/rate_and_complete_dialog.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/services/koharu/koharu_native_reader_service.dart';
 import 'package:anymex/services/local_library/local_archive_service.dart';
 import 'package:anymex/services/volume_key_handler.dart';
 import 'package:anymex/utils/logger.dart';
@@ -300,9 +302,48 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
     return chapter.number?.toString() ?? '';
   }
 
+  final RxBool koharuShowOriginal = false.obs;
+
+  bool get isKoharuChapter =>
+      KoharuNativeReaderService.isKoharuProjectPath(
+        currentChapter.value?.localPath,
+      );
+
+  Future<void> toggleKoharuOriginal() async {
+    if (!isKoharuChapter) return;
+    final savedPage = currentPageIndex.value;
+    koharuShowOriginal.value = !koharuShowOriginal.value;
+    final ch = currentChapter.value!;
+    ch.pageNumber = savedPage;
+    await fetchImages(ch.link ?? ch.localPath ?? '');
+    if (savedPage > 1 && savedPage <= pageList.length) {
+      currentPageIndex.value = savedPage;
+      await Future.delayed(const Duration(milliseconds: 100));
+      navigateToPage(savedPage - 1);
+    }
+  }
+
+  Future<void> reloadKoharuTranslation() async {
+    if (!isKoharuChapter) return;
+    final savedPage = currentPageIndex.value;
+    final ch = currentChapter.value!;
+    ch.pageNumber = savedPage;
+    await fetchImages(ch.link ?? ch.localPath ?? '');
+    if (savedPage > 1 && savedPage <= pageList.length) {
+      currentPageIndex.value = savedPage;
+      await Future.delayed(const Duration(milliseconds: 100));
+      navigateToPage(savedPage - 1);
+    }
+  }
+
   bool _hasLocalChapterSource(Chapter? chapter) {
     final localPath = chapter?.localPath;
     if (localPath == null || localPath.isEmpty) return false;
+    if (KoharuNativeReaderService.isKoharuProjectPath(localPath)) {
+      final resolved =
+          KoharuNativeReaderService.resolveExistingProjectPath(localPath);
+      return File(resolved).existsSync() || Directory(resolved).existsSync();
+    }
     return Directory(localPath).existsSync() ||
         (File(localPath).existsSync() &&
             LocalArchiveService.isMangaArchive(localPath));
@@ -311,6 +352,18 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
   Future<List<PageUrl>> _fetchChapterPages(Chapter chapter) async {
     final localPath = chapter.localPath;
     if (localPath != null && localPath.isNotEmpty) {
+      if (KoharuNativeReaderService.isKoharuProjectPath(localPath)) {
+        final fallbackFonts = Get.isRegistered<KoharuController>()
+            ? KoharuController.to.fallbackFonts
+            : const <String>['CCWildWords'];
+        final rendered = await const KoharuNativeReaderService()
+            .materializeProjectPages(
+          projectPath: localPath,
+          fallbackFonts: fallbackFonts,
+          showOriginal: koharuShowOriginal.value,
+        );
+        return rendered.map((imgPath) => PageUrl(imgPath)).toList();
+      }
       if (Directory(localPath).existsSync()) {
         final paths =
             LocalArchiveService.listSortedImagesInDirectory(localPath);
@@ -1639,6 +1692,13 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
 
     ever(currentPageIndex, (indexVal) {
       preloadNextPages(indexVal - 1);
+      final lp = currentChapter.value?.localPath;
+      if (lp != null &&
+          KoharuNativeReaderService.isKoharuProjectPath(lp) &&
+          indexVal > 0 &&
+          Get.isRegistered<KoharuController>()) {
+        unawaited(KoharuController.to.syncLastPageToKoharu(lp, indexVal - 1));
+      }
     });
 
     pagedProfile.value = _tapRepo.getPagedLayout();
@@ -2220,16 +2280,20 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
 
         if (!initialAtBottom) {
           final saved = savedChapter.value;
-          if (saved != null &&
-              saved.pageNumber != null &&
-              _isValidPageNumber(saved.pageNumber!)) {
+          final targetPage = (saved != null &&
+                  saved.pageNumber != null &&
+                  _isValidPageNumber(saved.pageNumber!))
+              ? saved.pageNumber!
+              : (curChapter != null &&
+                      curChapter.pageNumber != null &&
+                      _isValidPageNumber(curChapter.pageNumber!))
+                  ? curChapter.pageNumber!
+                  : 1;
+          if (targetPage > 1) {
             _safelyUpdateTotalPages(pageList.length);
-
-            if (saved.pageNumber! > 1) {
-              currentPageIndex.value = saved.pageNumber!;
-              await Future.delayed(const Duration(milliseconds: 150));
-              navigateToPage(saved.pageNumber! - 1);
-            }
+            currentPageIndex.value = targetPage;
+            await Future.delayed(const Duration(milliseconds: 150));
+            navigateToPage(targetPage - 1);
           }
         }
       } else {

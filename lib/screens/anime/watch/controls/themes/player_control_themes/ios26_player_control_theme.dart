@@ -1,6 +1,5 @@
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:anymex/screens/anime/watch/controller/player_controller.dart';
 import 'package:anymex/screens/anime/watch/controls/themes/setup/player_control_theme.dart';
@@ -8,6 +7,7 @@ import 'package:anymex/screens/anime/watch/controls/widgets/bottom_sheet.dart';
 import 'package:anymex/screens/anime/watch/controls/widgets/decoder_quick_button.dart';
 import 'package:anymex/screens/anime/watch/controls/widgets/progress_slider.dart';
 import 'package:anymex/services/cast/widgets/cast_device_dialog.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:expressive_loading_indicator/expressive_loading_indicator.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -623,30 +623,22 @@ class _Ios26GlassCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
+    return LiquidGlassSurface(
       borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: const Color(0x66181818),
-            borderRadius: BorderRadius.circular(radius),
-            border: Border.all(
-              color: Colors.white.withOpacity(0.18),
-              width: 1.0,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.35),
-                blurRadius: 20,
-                spreadRadius: 2,
-              ),
-            ],
-          ),
-          child: child,
+      tier: LiquidGlassTier.native,
+      forceGlass: true,
+      padding: padding,
+      tintColor: const Color(0x55181818),
+      specularColor: Colors.white.withValues(alpha: 0.36),
+      fallbackBlurSigma: 20,
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.35),
+          blurRadius: 20,
+          spreadRadius: 2,
         ),
-      ),
+      ],
+      child: child,
     );
   }
 }
@@ -715,36 +707,27 @@ class _Ios26GlassCircleButton extends StatelessWidget {
         child: InkWell(
           onTap: enabled ? onPressed : null,
           customBorder: const CircleBorder(),
-          child: ClipOval(
-            child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: enabled
-                      ? const Color(0x66181818)
-                      : const Color(0x22181818),
-                  border: Border.all(
-                    color: Colors.white.withOpacity(enabled ? 0.2 : 0.08),
-                    width: 1.0,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.3),
-                      blurRadius: 16,
-                      spreadRadius: 1,
-                    ),
-                  ],
-                ),
-                child: Icon(
-                  icon,
-                  size: size * 0.5,
-                  color: Colors.white.withOpacity(enabled ? 0.95 : 0.35),
-                ),
+          child: LiquidGlassCircle(
+            size: size,
+            tier: LiquidGlassTier.native,
+            forceGlass: true,
+            isInteractive: enabled,
+            tintColor: enabled
+                ? const Color(0x55181818)
+                : const Color(0x22181818),
+            specularColor: Colors.white.withValues(alpha: enabled ? 0.36 : 0.14),
+            fallbackBlurSigma: 18,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.3),
+                blurRadius: 16,
+                spreadRadius: 1,
               ),
+            ],
+            child: Icon(
+              icon,
+              size: size * 0.5,
+              color: Colors.white.withValues(alpha: enabled ? 0.95 : 0.35),
             ),
           ),
         ),
@@ -773,45 +756,37 @@ class _Ios26GlassMainPlayButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         customBorder: const CircleBorder(),
-        child: ClipOval(
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-            child: Container(
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: const Color(0x77181818),
-                border: Border.all(
-                  color: Colors.white.withOpacity(0.25),
-                  width: 1.2,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.4),
-                    blurRadius: 22,
-                    spreadRadius: 2,
-                  ),
-                ],
-              ),
-              child: Center(
-                child: isBuffering
-                    ? const SizedBox(
-                        width: 30,
-                        height: 30,
-                        child: ExpressiveLoadingIndicator(
-                          color: Colors.white,
-                        ),
-                      )
-                    : Icon(
-                        isPlaying
-                            ? CupertinoIcons.pause_fill
-                            : Icons.play_arrow_rounded,
-                        size: 38,
-                        color: Colors.white,
-                      ),
-              ),
+        child: LiquidGlassCircle(
+          size: size,
+          tier: LiquidGlassTier.native,
+          forceGlass: true,
+          isInteractive: true,
+          tintColor: const Color(0x66181818),
+          specularColor: Colors.white.withValues(alpha: 0.42),
+          fallbackBlurSigma: 20,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.4),
+              blurRadius: 22,
+              spreadRadius: 2,
             ),
+          ],
+          child: Center(
+            child: isBuffering
+                ? const SizedBox(
+                    width: 30,
+                    height: 30,
+                    child: ExpressiveLoadingIndicator(
+                      color: Colors.white,
+                    ),
+                  )
+                : Icon(
+                    isPlaying
+                        ? CupertinoIcons.pause_fill
+                        : Icons.play_arrow_rounded,
+                    size: 38,
+                    color: Colors.white,
+                  ),
           ),
         ),
       ),
@@ -830,40 +805,35 @@ class _Ios26GlassPillButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
+    return LiquidGlassSurface(
       borderRadius: BorderRadius.circular(20),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onPressed,
-            borderRadius: BorderRadius.circular(20),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0x66181818),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: Colors.white.withOpacity(0.18),
-                  width: 1.0,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.25),
-                    blurRadius: 14,
-                    spreadRadius: 1,
-                  ),
-                ],
-              ),
-              child: AnymeXText(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.1,
-                ),
+      tier: LiquidGlassTier.native,
+      forceGlass: true,
+      isInteractive: true,
+      tintColor: const Color(0x55181818),
+      specularColor: Colors.white.withValues(alpha: 0.34),
+      fallbackBlurSigma: 18,
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.25),
+          blurRadius: 14,
+          spreadRadius: 1,
+        ),
+      ],
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(20),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: AnymeXText(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.1,
               ),
             ),
           ),
@@ -888,54 +858,49 @@ class _Ios26GlassSkipChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
+    return LiquidGlassSurface(
       borderRadius: BorderRadius.circular(22),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(22),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-              decoration: BoxDecoration(
-                color: const Color(0x66181818),
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                  color: Colors.white.withOpacity(0.2),
-                  width: 1,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (countdownProgress != null) ...[
-                    SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(
-                        value: countdownProgress,
-                        strokeWidth: 2,
-                        color: Colors.white,
-                        backgroundColor: Colors.white24,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                  ] else ...[
-                    Icon(icon, size: 16, color: Colors.white),
-                    const SizedBox(width: 6),
-                  ],
-                  AnymeXText(
-                    label,
-                    style: const TextStyle(
+      tier: LiquidGlassTier.native,
+      forceGlass: true,
+      isInteractive: true,
+      tintColor: const Color(0x55181818),
+      specularColor: Colors.white.withValues(alpha: 0.36),
+      fallbackBlurSigma: 18,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(22),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (countdownProgress != null) ...[
+                  SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(
+                      value: countdownProgress,
+                      strokeWidth: 2,
                       color: Colors.white,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
+                      backgroundColor: Colors.white24,
                     ),
                   ),
+                  const SizedBox(width: 8),
+                ] else ...[
+                  Icon(icon, size: 16, color: Colors.white),
+                  const SizedBox(width: 6),
                 ],
-              ),
+                AnymeXText(
+                  label,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -994,55 +959,49 @@ class _Ios26UnlockButtonState extends State<_Ios26UnlockButton>
           }
         },
         onTapCancel: () => _controller.reverse(),
-        child: ClipRRect(
+        child: LiquidGlassSurface(
           borderRadius: BorderRadius.circular(30),
-          child: BackdropFilter(
-            filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0x66181818),
-                borderRadius: BorderRadius.circular(30),
-                border: Border.all(
-                  color: Colors.white.withOpacity(0.2),
-                  width: 1,
+          tier: LiquidGlassTier.native,
+          forceGlass: true,
+          isInteractive: true,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          tintColor: const Color(0x55181818),
+          specularColor: Colors.white.withValues(alpha: 0.36),
+          fallbackBlurSigma: 18,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedBuilder(
+                animation: _controller,
+                builder: (context, child) {
+                  return Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CircularProgressIndicator(
+                        value: _controller.value,
+                        strokeWidth: 2.5,
+                        color: Colors.white,
+                        backgroundColor: Colors.white24,
+                      ),
+                      const Icon(
+                        CupertinoIcons.lock_fill,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(width: 10),
+              AnymeXText(
+                context.l10n.holdToUnlock,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  AnimatedBuilder(
-                    animation: _controller,
-                    builder: (context, child) {
-                      return Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          CircularProgressIndicator(
-                            value: _controller.value,
-                            strokeWidth: 2.5,
-                            color: Colors.white,
-                            backgroundColor: Colors.white24,
-                          ),
-                          const Icon(
-                            CupertinoIcons.lock_fill,
-                            size: 16,
-                            color: Colors.white,
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(width: 10),
-                  AnymeXText(context.l10n.holdToUnlock,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
+            ],
           ),
         ),
       ),

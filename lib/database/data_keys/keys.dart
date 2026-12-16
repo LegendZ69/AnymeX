@@ -52,6 +52,12 @@ enum General {
   titleLanguageOverride,
   malIncludeNsfw,
   malListSortOrder,
+  updateChannel,
+  updateRepository,
+  updateBranch,
+  installedCommitSha,
+  installedCommitVersion,
+  dismissedCommitSha,
 }
 
 enum ThemeKeys {
@@ -358,6 +364,10 @@ enum UISettingsKeys {
   historyCardStyle,
   liquidMode,
   liquidBackgroundPath,
+  liquidGlassEnabled,
+  liquidGlassStyle,
+  liquidGlassWindowVibrancy,
+  liquidGlassNavDefaultApplied,
   retainOriginalColor,
   usePosterColor,
   enablePosterKenBurns,

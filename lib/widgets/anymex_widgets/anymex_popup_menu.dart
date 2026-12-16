@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:anymex/controllers/settings/methods.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 
 abstract class AnymeXMenuEntry<T> {
   const AnymeXMenuEntry();
@@ -334,113 +335,155 @@ class _AnymeXPopupMenuOverlay<T> extends StatelessWidget {
             builder: (context, child) {
               final scale = Tween<double>(begin: 0.65, end: 1.0).evaluate(springCurve);
               final opacity = Tween<double>(begin: 0.0, end: 1.0).evaluate(fadeCurve);
+              final isAnimating =
+                  animation.status == AnimationStatus.forward ||
+                      animation.status == AnimationStatus.reverse;
 
               return Transform.scale(
                 scale: scale,
                 alignment: transformAlignment,
                 child: Opacity(
                   opacity: opacity,
-                  child: child,
+                  child: _buildMenuCard(
+                    context,
+                    menuWidth,
+                    maxHeight,
+                    suspendNative: isAnimating,
+                  ),
                 ),
               );
             },
-            child: _buildMenuCard(context, menuWidth, maxHeight),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildMenuCard(BuildContext context, double menuWidth, double maxHeight) {
+  Widget _buildMenuCard(
+    BuildContext context,
+    double menuWidth,
+    double maxHeight, {
+    bool suspendNative = false,
+  }) {
     final theme = Theme.of(context);
-    final radius = BorderRadius.circular(16.multiplyRadius());
+    final radius = BorderRadius.circular(18.multiplyRadius());
 
-    return Material(
-      color: Colors.transparent,
-      elevation: 0,
-      child: ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Container(
-            width: menuWidth,
-            constraints: BoxConstraints(maxHeight: maxHeight),
-            decoration: BoxDecoration(
-              color: Color.lerp(
-                theme.colorScheme.surfaceContainer,
-                theme.colorScheme.primaryContainer,
-                0.08,
-              )!.opaque(0.92, iReallyMeanIt: true),
-              borderRadius: radius,
-              border: Border.all(
-                color: theme.colorScheme.outlineVariant.opaque(0.25, iReallyMeanIt: true),
-                width: 0.8,
+    final menuBody = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (title != null) ...[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+            child: AnymeXText(
+              title!.toUpperCase(),
+              variant: TextVariant.bold,
+              style: TextStyle(
+                fontSize: 10,
+                letterSpacing: 1.0,
+                color: theme.colorScheme.onSurfaceVariant
+                    .opaque(0.7, iReallyMeanIt: true),
               ),
-              boxShadow: [
-                BoxShadow(
-                  color: theme.colorScheme.shadow.opaque(0.18, iReallyMeanIt: true),
-                  blurRadius: 28,
-                  spreadRadius: -2,
-                  offset: const Offset(0, 10),
-                ),
-                BoxShadow(
-                  color: theme.colorScheme.shadow.opaque(0.06, iReallyMeanIt: true),
-                  blurRadius: 8,
-                  offset: const Offset(0, 2),
-                ),
-              ],
             ),
+          ),
+          Divider(
+            height: 1,
+            thickness: 0.5,
+            color: theme.colorScheme.outlineVariant
+                .opaque(0.2, iReallyMeanIt: true),
+          ),
+        ],
+        Flexible(
+          child: SingleChildScrollView(
+            physics: const BouncingScrollPhysics(),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (title != null) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
-                    child: AnymeXText(
-                      title!.toUpperCase(),
-                      variant: TextVariant.bold,
-                      style: TextStyle(
-                        fontSize: 10,
-                        letterSpacing: 1.0,
-                        color: theme.colorScheme.onSurfaceVariant.opaque(0.7, iReallyMeanIt: true),
-                      ),
+                for (int i = 0; i < items.length; i++) ...[
+                  _buildEntry(context, items[i]),
+                  if (i < items.length - 1 &&
+                      items[i] is AnymeXMenuItem &&
+                      items[i + 1] is AnymeXMenuItem)
+                    Divider(
+                      height: 1,
+                      thickness: 0.5,
+                      indent: 12,
+                      endIndent: 12,
+                      color: theme.colorScheme.outlineVariant
+                          .opaque(0.18, iReallyMeanIt: true),
                     ),
-                  ),
-                  Divider(
-                    height: 1,
-                    thickness: 0.5,
-                    color: theme.colorScheme.outlineVariant.opaque(0.2, iReallyMeanIt: true),
-                  ),
                 ],
-                Flexible(
-                  child: SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        for (int i = 0; i < items.length; i++) ...[
-                          _buildEntry(context, items[i]),
-                          if (i < items.length - 1 &&
-                              items[i] is AnymeXMenuItem &&
-                              items[i + 1] is AnymeXMenuItem)
-                            Divider(
-                              height: 1,
-                              thickness: 0.5,
-                              indent: 12,
-                              endIndent: 12,
-                              color: theme.colorScheme.outlineVariant.opaque(0.18, iReallyMeanIt: true),
-                            ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
         ),
+      ],
+    );
+
+    return Material(
+      color: Colors.transparent,
+      elevation: 0,
+      child: LiquidGlassSurface(
+        width: menuWidth,
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        borderRadius: radius,
+        tier: LiquidGlassTier.native,
+        suspendNative: suspendNative,
+        fallbackBlurSigma: 22,
+        boxShadow: [
+          BoxShadow(
+            color: theme.colorScheme.shadow.opaque(0.22, iReallyMeanIt: true),
+            blurRadius: 30,
+            spreadRadius: -2,
+            offset: const Offset(0, 12),
+          ),
+          BoxShadow(
+            color: theme.colorScheme.shadow.opaque(0.08, iReallyMeanIt: true),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+        nonGlassBuilder: (ctx, inner) => ClipRRect(
+          borderRadius: radius,
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+            child: Container(
+              width: menuWidth,
+              constraints: BoxConstraints(maxHeight: maxHeight),
+              decoration: BoxDecoration(
+                color: Color.lerp(
+                  theme.colorScheme.surfaceContainer,
+                  theme.colorScheme.primaryContainer,
+                  0.08,
+                )!.opaque(0.92, iReallyMeanIt: true),
+                borderRadius: radius,
+                border: Border.all(
+                  color: theme.colorScheme.outlineVariant
+                      .opaque(0.25, iReallyMeanIt: true),
+                  width: 0.8,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: theme.colorScheme.shadow
+                        .opaque(0.18, iReallyMeanIt: true),
+                    blurRadius: 28,
+                    spreadRadius: -2,
+                    offset: const Offset(0, 10),
+                  ),
+                  BoxShadow(
+                    color: theme.colorScheme.shadow
+                        .opaque(0.06, iReallyMeanIt: true),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
+              ),
+              child: inner,
+            ),
+          ),
+        ),
+        child: menuBody,
       ),
     );
   }

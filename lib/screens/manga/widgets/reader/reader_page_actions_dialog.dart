@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/manga/controller/reader_controller.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/theme_extensions.dart';
@@ -30,6 +31,10 @@ Future<void> showReaderPageActionsDialog(
     builder: (_) => _ReaderPageActionsSheet(
       pageUrl: page.url,
       headers: getPageImageHeaders(page.headers),
+      mangaTitle: controller.media.title,
+      mediaId: controller.media.id,
+      pageLabel:
+          '${controller.currentChapter.value?.title ?? 'Page'} - ${(pageIndex + 1).toString().padLeft(4, '0')}.png',
     ),
   );
 }
@@ -38,10 +43,16 @@ class _ReaderPageActionsSheet extends StatelessWidget {
   const _ReaderPageActionsSheet({
     required this.pageUrl,
     required this.headers,
+    required this.mangaTitle,
+    required this.mediaId,
+    required this.pageLabel,
   });
 
   final String pageUrl;
   final Map<String, String>? headers;
+  final String mangaTitle;
+  final String mediaId;
+  final String pageLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -88,6 +99,11 @@ class _ReaderPageActionsSheet extends StatelessWidget {
                 label: context.l10n.copyUrl,
                 onTap: () => _copyPage(context),
               ),
+              _ActionButton(
+                icon: Icons.translate_rounded,
+                label: 'Koharu',
+                onTap: () => _sendToKoharu(context),
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -98,6 +114,10 @@ class _ReaderPageActionsSheet extends StatelessWidget {
 
   Future<Uint8List?> _fetchImageBytes() async {
     try {
+      final localFile = File(pageUrl);
+      if (await localFile.exists()) {
+        return await localFile.readAsBytes();
+      }
       final client = HttpClient();
       final request = await client.getUrl(Uri.parse(pageUrl));
       headers?.forEach((k, v) => request.headers.add(k, v));
@@ -107,6 +127,24 @@ class _ReaderPageActionsSheet extends StatelessWidget {
     } catch (_) {
       return null;
     }
+  }
+
+  Future<void> _sendToKoharu(BuildContext context) async {
+    Navigator.pop(context);
+    final bytes = await _fetchImageBytes();
+    if (bytes == null || bytes.isEmpty) {
+      errorSnackBar('Could not load page image for Better Koharu.');
+      return;
+    }
+    final navContext = Get.context;
+    if (navContext == null || !navContext.mounted) return;
+    await sendSinglePageBytesToKoharuWithUi(
+      context: navContext,
+      mangaTitle: mangaTitle,
+      mediaId: mediaId,
+      imageBytes: bytes,
+      pageLabel: pageLabel,
+    );
   }
 
   Future<void> _savePage(BuildContext context) async {

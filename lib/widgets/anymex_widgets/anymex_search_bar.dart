@@ -1,4 +1,5 @@
 import 'package:anymex/l10n/l10n_extension.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_iconly/flutter_iconly.dart';
 
@@ -76,6 +77,7 @@ class _AnymeXSearchBarState extends State<AnymeXSearchBar> {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
+    final isGlass = isLiquidGlassEnabled();
 
     return Padding(
       padding: widget.padding ?? EdgeInsets.zero,
@@ -119,7 +121,7 @@ class _AnymeXSearchBarState extends State<AnymeXSearchBar> {
               effectiveSuffix = suffix;
             }
 
-            return TextField(
+            final field = TextField(
               controller: _effectiveController,
               focusNode: widget.focusNode,
               readOnly: widget.readOnly,
@@ -134,7 +136,7 @@ class _AnymeXSearchBarState extends State<AnymeXSearchBar> {
                 color: colors.onSurface,
               ),
               decoration: InputDecoration(
-                filled: true,
+                filled: !isGlass,
                 fillColor: widget.backgroundColor ??
                     colors.surfaceContainerHighest.withOpacity(0.35),
                 hintText: widget.hintText ?? context.l10n.searchEllipsis,
@@ -152,22 +154,35 @@ class _AnymeXSearchBarState extends State<AnymeXSearchBar> {
                 suffixIcon: effectiveSuffix,
                 contentPadding: widget.contentPadding ??
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(widget.borderRadius),
-                  borderSide: BorderSide(
-                    color: widget.borderColor ??
-                        colors.onSurface.withOpacity(0.08),
-                    width: 0.5,
-                  ),
-                ),
+                enabledBorder: isGlass
+                    ? InputBorder.none
+                    : OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(widget.borderRadius),
+                        borderSide: BorderSide(
+                          color: widget.borderColor ??
+                              colors.onSurface.withOpacity(0.08),
+                          width: 0.5,
+                        ),
+                      ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(widget.borderRadius),
                   borderSide: BorderSide(
-                    color: colors.primary.withOpacity(0.4),
+                    color: colors.primary.withOpacity(isGlass ? 0.55 : 0.4),
                     width: 1.2,
                   ),
                 ),
               ),
+            );
+
+            if (!isGlass) return field;
+
+            return DecoratedBox(
+              decoration: LiquidGlassDecoration.surface(
+                context,
+                borderRadius: BorderRadius.circular(widget.borderRadius),
+                tintColor: widget.backgroundColor,
+              ),
+              child: field,
             );
           },
         ),

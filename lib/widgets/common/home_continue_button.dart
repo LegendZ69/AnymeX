@@ -8,6 +8,7 @@ import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_linear_indicator.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -152,22 +153,30 @@ class _HomeContinueWatchingBarState extends State<HomeContinueWatchingBar> {
         height: 52,
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(
-          color: theme.colorScheme.secondaryContainer
-              .opaque(0.4, iReallyMeanIt: true),
-          borderRadius: BorderRadius.circular(24.multiplyRadius()),
-          border: Border.all(
-            color: theme.colorScheme.outline.opaque(0.12, iReallyMeanIt: true),
-            width: 0.8,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.opaque(0.12, iReallyMeanIt: true),
-              blurRadius: 16,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
+        decoration: isLiquidGlassEnabled()
+            ? LiquidGlassDecoration.surface(
+                context,
+                borderRadius: BorderRadius.circular(24.multiplyRadius()),
+                tintColor: theme.colorScheme.secondaryContainer,
+                elevated: true,
+              )
+            : BoxDecoration(
+                color: theme.colorScheme.secondaryContainer
+                    .opaque(0.4, iReallyMeanIt: true),
+                borderRadius: BorderRadius.circular(24.multiplyRadius()),
+                border: Border.all(
+                  color: theme.colorScheme.outline
+                      .opaque(0.12, iReallyMeanIt: true),
+                  width: 0.8,
+                ),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.opaque(0.12, iReallyMeanIt: true),
+                    blurRadius: 16,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
         child: Row(
           children: [
             ClipRRect(

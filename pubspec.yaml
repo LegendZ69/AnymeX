@@ -121,10 +121,7 @@ dependencies:
     # better_player_plus: any
     marquee: ^2.3.0
     anymex_extension_runtime_bridge:
-        git:
-            url: https://github.com/RyanYuuki/AnymeXExtensionRuntimeBridge.git
-            ref: main    
-        # path: ../AnymeXExtensionRuntimeBridge
+        path: packages/anymex_extension_runtime_bridge
     
     jxl_coder: ^0.1.0
     code_assets: ^1.2.1
@@ -155,6 +152,8 @@ dev_dependencies:
     inno_bundle: ^0.7.4
 
 dependency_overrides:
+  extended_image_library:
+    path: packages/extended_image_library
   screen_brightness_windows:
     path: packages/screen_brightness_windows
   device_apps:

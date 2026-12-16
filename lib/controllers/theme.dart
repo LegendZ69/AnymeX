@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:anymex/constants/contants.dart';
 import 'package:anymex/constants/themes.dart';
 import 'package:anymex/database/data_keys/keys.dart';
+import 'package:anymex/services/liquid_glass_service.dart';
 import 'package:flutter/material.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/services.dart';
@@ -118,6 +119,7 @@ class ThemeController extends GetxController {
     );
 
     _syncStatusBar();
+    unawaited(LiquidGlassService.syncFromControllers());
   }
 
   void _updateThemeImmediately() {
@@ -159,6 +161,7 @@ class ThemeController extends GetxController {
   void setSystemMode() {
     isSystemMode = true;
     ThemeKeys.isSystemMode.set(isSystemMode);
+    unawaited(LiquidGlassService.syncFromControllers());
     update();
   }
 

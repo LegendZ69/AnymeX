@@ -24,6 +24,9 @@ class UISettings {
   int historyCardStyle;
   bool liquidMode;
   String liquidBackgroundPath;
+  bool liquidGlassEnabled;
+  int liquidGlassStyle;
+  bool liquidGlassWindowVibrancy;
   bool retainOriginalColor;
   bool usePosterColor;
   bool enablePosterKenBurns;
@@ -70,6 +73,9 @@ class UISettings {
     this.liquidMode = true,
     this.retainOriginalColor = false,
     this.liquidBackgroundPath = '',
+    this.liquidGlassEnabled = true,
+    this.liquidGlassStyle = 0,
+    this.liquidGlassWindowVibrancy = true,
     this.usePosterColor = true,
     this.enablePosterKenBurns = true,
     this.carouselStyle = 0,
@@ -77,7 +83,7 @@ class UISettings {
     this.useGrainTexture = false,
     this.grainIntensity = 0.05,
     this.enableImmersiveMode = false,
-    this.navBarStyle = 1,
+    this.navBarStyle = 2,
     this.tileStyle = 1,
     this.tileIconShape = 0,
     this.appFontFamily = '',
@@ -172,6 +178,15 @@ class UISettings {
     final homeCardsMalRaw = UISettingsKeys.homePageCardsMal.get<String?>(null);
     final homeCardsSimklRaw =
         UISettingsKeys.homePageCardsSimkl.get<String?>(null);
+    final liquidGlassNavApplied =
+        UISettingsKeys.liquidGlassNavDefaultApplied.get<bool>(false);
+    int resolvedNavBarStyle =
+        UISettingsKeys.navBarStyle.get<int>(uiDefaults.navBarStyle);
+    if (!liquidGlassNavApplied) {
+      resolvedNavBarStyle = 2;
+      UISettingsKeys.navBarStyle.set(resolvedNavBarStyle);
+      UISettingsKeys.liquidGlassNavDefaultApplied.set(true);
+    }
     return UISettings(
       glowMultiplier:
           UISettingsKeys.glowMultiplier.get<double>(uiDefaults.glowMultiplier),
@@ -218,6 +233,12 @@ class UISettings {
           .get<bool>(uiDefaults.retainOriginalColor),
       liquidBackgroundPath: UISettingsKeys.liquidBackgroundPath
           .get<String>(uiDefaults.liquidBackgroundPath),
+      liquidGlassEnabled: UISettingsKeys.liquidGlassEnabled
+          .get<bool>(uiDefaults.liquidGlassEnabled),
+      liquidGlassStyle: UISettingsKeys.liquidGlassStyle
+          .get<int>(uiDefaults.liquidGlassStyle),
+      liquidGlassWindowVibrancy: UISettingsKeys.liquidGlassWindowVibrancy
+          .get<bool>(uiDefaults.liquidGlassWindowVibrancy),
       usePosterColor:
           UISettingsKeys.usePosterColor.get<bool>(uiDefaults.usePosterColor),
       enablePosterKenBurns: UISettingsKeys.enablePosterKenBurns
@@ -232,7 +253,7 @@ class UISettings {
           UISettingsKeys.grainIntensity.get<double>(uiDefaults.grainIntensity),
       enableImmersiveMode: UISettingsKeys.enableImmersiveMode
           .get<bool>(uiDefaults.enableImmersiveMode),
-      navBarStyle: UISettingsKeys.navBarStyle.get<int>(uiDefaults.navBarStyle),
+      navBarStyle: resolvedNavBarStyle,
       tileStyle: UISettingsKeys.tileStyle.get<int>(uiDefaults.tileStyle),
       tileIconShape:
           UISettingsKeys.tileIconShape.get<int>(uiDefaults.tileIconShape),

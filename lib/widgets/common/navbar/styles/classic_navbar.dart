@@ -4,6 +4,7 @@ import 'package:anymex/controllers/settings/methods.dart';
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/common/navbar.dart';
 import 'package:anymex/widgets/common/navbar/navbar_registry.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
@@ -128,7 +129,6 @@ class _ClassicNavBarState extends State<_ClassicNavBar>
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final settings = Get.find<Settings>();
-    final RxBool translucent = settings.transculentBar.obs;
 
     final borderRadius = widget.borderRadius ??
         BorderRadius.circular(
@@ -149,53 +149,62 @@ class _ClassicNavBarState extends State<_ClassicNavBar>
           );
 
     return RepaintBoundary(
-      child: Container(
-        margin: finalMargin,
-        decoration: BoxDecoration(
-          borderRadius: borderRadius,
-          border: Border.all(
-            color:
-                theme.colorScheme.onSurface.opaque(0.12, iReallyMeanIt: true),
-            width: 0.8,
+      child: Obx(() {
+        final isGlass = settings.liquidGlassEnabled;
+        final isTranslucent = settings.transculentBar;
+        final inner = widget.isDesktop
+            ? _buildDesktopLayout(theme)
+            : _buildMobileLayout(theme);
+
+        if (isGlass && isTranslucent) {
+          return LiquidGlassSurface(
+            margin: finalMargin,
+            borderRadius: borderRadius,
+            tier: LiquidGlassTier.native,
+            isInteractive: true,
+            child: inner,
+          );
+        }
+
+        final navContent = Container(
+          decoration: BoxDecoration(
+            color: isTranslucent
+                ? theme.colorScheme.surfaceContainer.withValues(alpha: 0.3)
+                : theme.colorScheme.surfaceContainer.withValues(alpha: 0.95),
+            borderRadius: borderRadius,
           ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.opaque(0.12, iReallyMeanIt: true),
-              blurRadius: 24,
-              spreadRadius: 0,
-              offset: const Offset(0, 6),
+          child: inner,
+        );
+
+        return Container(
+          margin: finalMargin,
+          decoration: BoxDecoration(
+            borderRadius: borderRadius,
+            border: Border.all(
+              color:
+                  theme.colorScheme.onSurface.opaque(0.12, iReallyMeanIt: true),
+              width: 0.8,
             ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: borderRadius,
-          child: Obx(() {
-            final isTranslucent = translucent.value;
-            final navContent = Container(
-              decoration: BoxDecoration(
-                color: isTranslucent
-                    ? theme.colorScheme.surfaceContainer
-                        .withValues(alpha: 0.3)
-                    : theme.colorScheme.surfaceContainer
-                        .withValues(alpha: 0.95),
-                borderRadius: borderRadius,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.opaque(0.12, iReallyMeanIt: true),
+                blurRadius: 24,
+                spreadRadius: 0,
+                offset: const Offset(0, 6),
               ),
-              child: widget.isDesktop
-                  ? _buildDesktopLayout(theme)
-                  : _buildMobileLayout(theme),
-            );
-
-            if (!isTranslucent) {
-              return navContent;
-            }
-
-            return BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-              child: navContent,
-            );
-          }),
-        ),
-      ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: borderRadius,
+            child: isTranslucent
+                ? BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                    child: navContent,
+                  )
+                : navContent,
+          ),
+        );
+      }),
     );
   }
 

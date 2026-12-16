@@ -7,6 +7,7 @@ import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/database/isar_models/daily_activity.dart';
 import 'package:anymex/database/isar_models/media_stats.dart';
 import 'package:anymex/services/crash_detector.dart';
+import 'package:anymex/services/extensions/default_mihon_repos_seeder.dart';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart'
     hide isar;
@@ -122,6 +123,7 @@ class Database {
         }
       }
       await networkManager.syncBridgeDns();
+      unawaited(DefaultMihonReposSeeder.ensureSeeded());
       AnymeXExtensionBridge.onLog = (log, show) {
         if (show) {
           snackBar(log);
@@ -194,48 +196,106 @@ class Database {
     return Directory(dbDir);
   }
 
-  /// One-shot migration for macOS installs whose data still sits in the legacy
-  /// ~/Documents location. Moves the database, its lock file and the AnymeX
-  /// support folder (extensions, runtime) across so libraries and installed
-  /// extensions survive the change. Anything already present at the new
-  /// location wins, and a failure leaves the legacy copy untouched, so the
-  /// migration is safe to retry on the next launch.
+  /// One-shot migration for macOS installs whose Isar database still sits in
+  /// ~/Documents. Only the Isar files move to Application Support so iCloud
+  /// Desktop & Documents cannot evict them to dataless placeholders.
+  ///
+  /// The `~/Documents/AnymeX` folder (Runtime, Extensions, local library,
+  /// mpv.conf, Koharu files) must remain in ~/Documents because RuntimePaths,
+  /// LocalLibraryPaths, Aidoku/Shosetsu, shaders, and Koharu integration all
+  /// read from there. If an earlier build moved known AnymeX support folders
+  /// into `Application Support/.../AnymeX`, move them back and keep the empty
+  /// sentinel directory so stock AnymeX builds won't re-trigger the move.
   Future<void> _migrateLegacyMacosDatabase(Directory newDir) async {
     try {
       final legacyDir = await getAppDocumentsDirectory();
-      if (legacyDir.path == newDir.path) return;
+      await migrateMacosDatabaseDirectories(
+        legacyDir: legacyDir,
+        newDir: newDir,
+      );
+    } catch (e) {
+      Logger.e('macOS database migration skipped: $e');
+    }
+  }
 
-      for (final name in const [
-        'AnymeX.isar',
-        'AnymeX.isar-lck',
-        'AnymeX.isar.lock',
-      ]) {
-        await _moveAcross(
-          File(path.join(legacyDir.path, name)),
-          File(path.join(newDir.path, name)),
-        );
-      }
+  static const List<String> _macosDocumentsSupportDirs = [
+    'Runtime',
+    'Extensions',
+    'ExtensionSettings',
+    'Aidoku',
+    'Shosetsu',
+    'local',
+    'koharu_translated',
+  ];
 
-      final legacySupport = Directory(path.join(legacyDir.path, 'AnymeX'));
-      final newSupport = Directory(path.join(newDir.path, 'AnymeX'));
-      if (await legacySupport.exists() && !await newSupport.exists()) {
-        // Collect the listing up front: _moveAcross deletes as it goes, and
-        // mutating the tree while the walk is still streaming skips entries.
-        final entities = await legacySupport
+  static const List<String> _macosDocumentsSupportFiles = [
+    'koharu_integration.json',
+    'mpv.conf',
+  ];
+
+  static Future<void> migrateMacosDatabaseDirectories({
+    required Directory legacyDir,
+    required Directory newDir,
+  }) async {
+    if (legacyDir.path == newDir.path) return;
+
+    for (final name in const [
+      'AnymeX.isar',
+      'AnymeX.isar-lck',
+      'AnymeX.isar.lock',
+    ]) {
+      await _moveAcross(
+        File(path.join(legacyDir.path, name)),
+        File(path.join(newDir.path, name)),
+      );
+    }
+
+    final legacySupport = Directory(path.join(legacyDir.path, 'AnymeX'));
+    final newSupport = Directory(path.join(newDir.path, 'AnymeX'));
+
+    if (await newSupport.exists()) {
+      for (final dirName in _macosDocumentsSupportDirs) {
+        final misplacedDir = Directory(path.join(newSupport.path, dirName));
+        if (!await misplacedDir.exists()) continue;
+
+        final targetDir = Directory(path.join(legacySupport.path, dirName));
+        final entities = await misplacedDir
             .list(recursive: true, followLinks: false)
             .toList();
         for (final entity in entities) {
           if (entity is! File) continue;
-          final relative = path.relative(entity.path, from: legacySupport.path);
-          await _moveAcross(entity, File(path.join(newSupport.path, relative)));
+          final relative = path.relative(entity.path, from: misplacedDir.path);
+          await _moveAcross(entity, File(path.join(targetDir.path, relative)));
         }
-        try {
-          await legacySupport.delete(recursive: true);
-        } catch (_) {}
+        await _deleteIfEmptyRecursive(misplacedDir);
       }
-    } catch (e) {
-      Logger.e('macOS database migration skipped: $e');
+
+      for (final fileName in _macosDocumentsSupportFiles) {
+        await _moveAcross(
+          File(path.join(newSupport.path, fileName)),
+          File(path.join(legacySupport.path, fileName)),
+        );
+      }
+    } else if (await legacySupport.exists()) {
+      // Keep an empty sentinel directory so unpatched stock AnymeX.app builds
+      // see `!newSupport.exists() == false` and leave ~/Documents/AnymeX intact.
+      await newSupport.create(recursive: true);
     }
+  }
+
+  static Future<void> _deleteIfEmptyRecursive(Directory dir) async {
+    try {
+      if (!await dir.exists()) return;
+      final children = await dir.list(followLinks: false).toList();
+      for (final child in children) {
+        if (child is Directory) {
+          await _deleteIfEmptyRecursive(child);
+        }
+      }
+      if ((await dir.list(followLinks: false).toList()).isEmpty) {
+        await dir.delete();
+      }
+    } catch (_) {}
   }
 
   /// Copies [from] to [to] and only then removes [from].
@@ -244,7 +304,7 @@ class Database {
   /// plain rename would carry the placeholder out of the sync root, where its
   /// contents can no longer be fetched. A failed or short copy leaves the
   /// legacy file exactly where it was.
-  Future<void> _moveAcross(File from, File to) async {
+  static Future<void> _moveAcross(File from, File to) async {
     try {
       if (!await from.exists() || await to.exists()) return;
       await to.parent.create(recursive: true);

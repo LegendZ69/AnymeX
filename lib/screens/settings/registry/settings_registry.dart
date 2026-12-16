@@ -46,6 +46,37 @@ abstract final class SettingsRegistry {
           searchTags: ['dynamic color', 'monet', 'android 12+'],
         ),
         SettingItem(
+          title: 'Liquid Glass',
+          category: 'Theme',
+          section: 'Liquid Glass',
+          icon: Icons.auto_awesome_rounded,
+          searchTags: [
+            'apple',
+            'macos',
+            'ios',
+            'glass',
+            'refraction',
+            'vibrancy',
+            'blur',
+            'translucent',
+          ],
+        ),
+        SettingItem(
+          title: 'Glass Style',
+          category: 'Theme',
+          section: 'Liquid Glass',
+          icon: Icons.lens_blur_rounded,
+          searchTags: ['regular', 'clear', 'liquid glass', 'refraction'],
+        ),
+        if (Platform.isMacOS)
+          SettingItem(
+            title: 'Window Vibrancy',
+            category: 'Theme',
+            section: 'Liquid Glass',
+            icon: Icons.window_rounded,
+            searchTags: ['macos', 'desktop', 'translucent', 'liquid glass'],
+          ),
+        SettingItem(
           title: 'Liquid Mode',
           category: 'Theme',
           section: 'Appearance',

@@ -241,21 +241,51 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
 
   @override
   Widget build(BuildContext context) {
+    if (Get.isRegistered<Settings>()) {
+      return Obx(() {
+        Get.find<Settings>().liquidGlassEnabled;
+        Get.find<Settings>().liquidGlassStyle;
+        return _buildTitleBar(context);
+      });
+    }
+    return _buildTitleBar(context);
+  }
+
+  Widget _buildTitleBar(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isOled = Get.find<ThemeController>().isOled;
     final defaultColor = context.colors.onSurface;
+    final isLiquidGlass = Get.isRegistered<Settings>()
+        ? Get.find<Settings>().liquidGlassEnabled
+        : true;
+    final isMacGlass = Platform.isMacOS && isLiquidGlass && !isOled;
 
     final barContent = Container(
       height: 40,
       decoration: BoxDecoration(
-        color: isDark
-            ? Colors.black.withValues(alpha: isOled ? 0.42 : 0.22)
-            : Colors.white.withValues(alpha: 0.35),
+        color: isMacGlass
+            ? Colors.transparent
+            : isDark
+                ? Colors.black.withValues(alpha: isOled ? 0.42 : 0.22)
+                : Colors.white.withValues(alpha: 0.35),
+        gradient: isMacGlass
+            ? LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  (isDark ? Colors.white : Colors.white)
+                      .withValues(alpha: isDark ? 0.05 : 0.22),
+                  Colors.transparent,
+                ],
+              )
+            : null,
         border: Border(
           bottom: BorderSide(
             color: isOled
                 ? Colors.transparent
-                : defaultColor.withValues(alpha: isDark ? 0.06 : 0.08),
+                : (isMacGlass
+                    ? Colors.white.withValues(alpha: isDark ? 0.08 : 0.28)
+                    : defaultColor.withValues(alpha: isDark ? 0.06 : 0.08)),
             width: 0.5,
           ),
         ),
@@ -400,6 +430,13 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
         ],
       ),
     );
+
+    if (isMacGlass) {
+      return Material(
+        color: Colors.transparent,
+        child: barContent,
+      );
+    }
 
     return Material(
       color: Colors.transparent,

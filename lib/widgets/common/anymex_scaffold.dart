@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:anymex/controllers/settings/methods.dart';
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/controllers/theme.dart';
+import 'package:anymex/services/liquid_glass_service.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_header.dart';
 import 'package:flutter/gestures.dart';
@@ -198,6 +199,13 @@ class AnymeXScaffold extends StatelessWidget {
       settings.liquidBackgroundPath;
       settings.retainOriginalColor;
       settings.usePosterColor;
+      final liquidGlass = settings.liquidGlassEnabled;
+      final glassStyle = settings.liquidGlassStyle;
+      final macVibrancy = LiquidGlassService.isMacOS &&
+          liquidGlass &&
+          settings.liquidGlassWindowVibrancy &&
+          !isOled;
+      final isClearGlass = glassStyle == 1;
       final theme = _getTheme(context, settings);
       final themedCh = (color.isNotEmpty && settings.usePosterColor)
           ? Theme(
@@ -212,7 +220,11 @@ class AnymeXScaffold extends StatelessWidget {
               ? Colors.black
               : isTabScreen
                   ? Colors.transparent
-                  : theme.surface,
+                  : macVibrancy
+                      ? theme.surface.withValues(
+                          alpha: isClearGlass ? 0.36 : 0.54,
+                        )
+                      : theme.surface,
           child: themedCh,
         );
       }
@@ -225,6 +237,8 @@ class AnymeXScaffold extends StatelessWidget {
           context: context,
           theme: theme,
           isOled: isOled,
+          macVibrancy: macVibrancy,
+          isClearGlass: isClearGlass,
           child: themedCh,
         );
       } else {
@@ -232,7 +246,13 @@ class AnymeXScaffold extends StatelessWidget {
           children: [
             Positioned.fill(
               child: Container(
-                color: isOled ? Colors.black : theme.surface,
+                color: isOled
+                    ? Colors.black
+                    : macVibrancy
+                        ? theme.surface.withValues(
+                            alpha: isClearGlass ? 0.36 : 0.56,
+                          )
+                        : theme.surface,
               ),
             ),
             if (!settings.disableGradient && !isOled)
@@ -241,6 +261,7 @@ class AnymeXScaffold extends StatelessWidget {
                   theme: theme,
                   begin: begin,
                   end: end,
+                  opacityMultiplier: macVibrancy ? 0.55 : 1.0,
                 ),
               ),
             themedCh,
@@ -272,6 +293,8 @@ class AnymeXScaffold extends StatelessWidget {
     required BuildContext context,
     required ColorScheme theme,
     required bool isOled,
+    required bool macVibrancy,
+    required bool isClearGlass,
     required Widget child,
   }) {
     final hasCustomBg = settingsController.liquidBackgroundPath.isNotEmpty;
@@ -281,11 +304,19 @@ class AnymeXScaffold extends StatelessWidget {
 
     final fallbackColor = isOled
         ? (theme.brightness == Brightness.dark ? Colors.black : Colors.white)
-        : theme.surface;
+        : macVibrancy
+            ? theme.surface.withValues(alpha: isClearGlass ? 0.24 : 0.40)
+            : theme.surface;
 
     final Color? tintColor = settingsController.retainOriginalColor
         ? null
         : theme.primary.opaque(0.6);
+
+    final bgImage = _buildCachedColorFilteredImage(
+      context: context,
+      imagePath: imagePath,
+      color: tintColor,
+    );
 
     return Container(
       color: fallbackColor,
@@ -296,11 +327,13 @@ class AnymeXScaffold extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _buildCachedColorFilteredImage(
-                    context: context,
-                    imagePath: imagePath,
-                    color: tintColor,
-                  ),
+                  if (macVibrancy)
+                    Opacity(
+                      opacity: isClearGlass ? 0.36 : 0.56,
+                      child: bgImage,
+                    )
+                  else
+                    bgImage,
                 ],
               ),
             ),
@@ -464,14 +497,15 @@ class AnymeXScaffold extends StatelessWidget {
     required ColorScheme theme,
     required Alignment begin,
     required Alignment end,
+    double opacityMultiplier = 1.0,
   }) {
     return RepaintBoundary(
       child: Container(
         decoration: BoxDecoration(
           gradient: LinearGradient(
             colors: [
-              theme.surface.opaque(0.3),
-              theme.primary.opaque(0.4),
+              theme.surface.opaque(0.3 * opacityMultiplier),
+              theme.primary.opaque(0.4 * opacityMultiplier),
             ],
             begin: begin,
             end: end,

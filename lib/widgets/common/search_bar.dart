@@ -3,6 +3,7 @@ import 'package:anymex/controllers/services/widgets/widgets_builders.dart';
 import 'package:anymex/controllers/settings/methods.dart';
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:flutter/services.dart';
@@ -95,70 +96,86 @@ class _CustomSearchBarState extends State<CustomSearchBar> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final borderRadius = widget.borderRadius ?? BorderRadius.circular(16.multiplyRadius());
+    final borderRadius =
+        widget.borderRadius ?? BorderRadius.circular(20.multiplyRadius());
+    final isGlass = isLiquidGlassEnabled();
+
+    final field = TextField(
+      focusNode: widget.focusNode ?? _focusNode,
+      controller: widget.controller,
+      onSubmitted: widget.onSubmitted,
+      onChanged: widget.onChanged,
+      style: TextStyle(
+        color: theme.colorScheme.onSurface,
+        fontSize: 14,
+        fontFamily: 'Linotte',
+      ),
+      decoration: InputDecoration(
+        hintText: widget.hintText ?? context.l10n.searchEllipsis,
+        hintStyle: TextStyle(
+          color: theme.colorScheme.onSurface.opaque(0.45, iReallyMeanIt: true),
+          fontSize: 14,
+          fontFamily: 'Linotte',
+        ),
+        filled: !isGlass,
+        fillColor: theme.colorScheme.surfaceContainerHighest.opaque(0.35),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        prefixIcon: IconButton(
+          icon: Icon(
+            widget.prefixIcon,
+            color: theme.colorScheme.onSurface.opaque(0.6, iReallyMeanIt: true),
+            size: 20,
+          ),
+          onPressed: widget.onPrefixIconPressed,
+        ),
+        suffixIcon: widget.disableIcons
+            ? widget.suffixIconWidget
+            : (widget.onSuffixIconPressed != null ||
+                    widget.suffixIconWidget != null)
+                ? IconButton(
+                    icon: widget.suffixIconWidget ??
+                        Icon(
+                          widget.suffixIcon,
+                          color: theme.colorScheme.onSurface
+                              .opaque(0.6, iReallyMeanIt: true),
+                          size: 20,
+                        ),
+                    onPressed: widget.onSuffixIconPressed,
+                  )
+                : null,
+        focusedBorder: OutlineInputBorder(
+          borderRadius: borderRadius,
+          borderSide: BorderSide(
+            color: theme.colorScheme.primary.opaque(0.55, iReallyMeanIt: true),
+            width: 1.1,
+          ),
+        ),
+        enabledBorder: isGlass
+            ? InputBorder.none
+            : OutlineInputBorder(
+                borderRadius: borderRadius,
+                borderSide: BorderSide(
+                  color: theme.colorScheme.onSurface
+                      .opaque(0.08, iReallyMeanIt: true),
+                  width: 0.5,
+                ),
+              ),
+      ),
+    );
 
     return Container(
       padding: widget.padding ??
           const EdgeInsets.symmetric(vertical: 6.0, horizontal: 16.0),
-      child: TextField(
-        focusNode: widget.focusNode ?? _focusNode,
-        controller: widget.controller,
-        onSubmitted: widget.onSubmitted,
-        onChanged: widget.onChanged,
-        style: TextStyle(
-          color: theme.colorScheme.onSurface,
-          fontSize: 14,
-          fontFamily: 'Linotte',
-        ),
-        decoration: InputDecoration(
-          hintText: widget.hintText ?? context.l10n.searchEllipsis,
-          hintStyle: TextStyle(
-            color: theme.colorScheme.onSurface.opaque(0.45, iReallyMeanIt: true),
-            fontSize: 14,
-            fontFamily: 'Linotte',
-          ),
-          filled: true,
-          fillColor: theme.colorScheme.surfaceContainerHighest.opaque(0.35),
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          prefixIcon: IconButton(
-            icon: Icon(
-              widget.prefixIcon,
-              color: theme.colorScheme.onSurface.opaque(0.6, iReallyMeanIt: true),
-              size: 20,
-            ),
-            onPressed: widget.onPrefixIconPressed,
-          ),
-          suffixIcon: widget.disableIcons
-              ? widget.suffixIconWidget
-              : (widget.onSuffixIconPressed != null || widget.suffixIconWidget != null)
-                  ? IconButton(
-                      icon: widget.suffixIconWidget ??
-                          Icon(
-                            widget.suffixIcon,
-                            color: theme.colorScheme.onSurface
-                                .opaque(0.6, iReallyMeanIt: true),
-                            size: 20,
-                          ),
-                      onPressed: widget.onSuffixIconPressed,
-                    )
-                  : null,
-          focusedBorder: OutlineInputBorder(
-            borderRadius: borderRadius,
-            borderSide: BorderSide(
-              color: theme.colorScheme.primary.opaque(0.5, iReallyMeanIt: true),
-              width: 1.0,
-            ),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: borderRadius,
-            borderSide: BorderSide(
-              color: theme.colorScheme.onSurface.opaque(0.08, iReallyMeanIt: true),
-              width: 0.5,
-            ),
-          ),
-        ),
-      ),
+      child: isGlass
+          ? DecoratedBox(
+              decoration: LiquidGlassDecoration.surface(
+                context,
+                borderRadius: borderRadius,
+              ),
+              child: field,
+            )
+          : field,
     );
   }
 }
@@ -180,7 +197,8 @@ class TappableSearchBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final borderRadius = BorderRadius.circular(16.multiplyRadius());
+    final borderRadius = BorderRadius.circular(20.multiplyRadius());
+    final isGlass = isLiquidGlassEnabled();
 
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 6.0, horizontal: 16.0),
@@ -194,15 +212,20 @@ class TappableSearchBar extends StatelessWidget {
           child: Container(
             height: 48,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-            decoration: BoxDecoration(
-              color: theme.colorScheme.surfaceContainerHighest.opaque(0.35),
-              borderRadius: borderRadius,
-              border: Border.all(
-                color: theme.colorScheme.onSurface
-                    .opaque(0.08, iReallyMeanIt: true),
-                width: 0.5,
-              ),
-            ),
+            decoration: isGlass
+                ? LiquidGlassDecoration.surface(
+                    context,
+                    borderRadius: borderRadius,
+                  )
+                : BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHighest.opaque(0.35),
+                    borderRadius: borderRadius,
+                    border: Border.all(
+                      color: theme.colorScheme.onSurface
+                          .opaque(0.08, iReallyMeanIt: true),
+                      width: 0.5,
+                    ),
+                  ),
             child: Row(
               children: [
                 buildChip(chipLabel),

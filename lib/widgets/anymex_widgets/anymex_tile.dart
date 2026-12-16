@@ -5,6 +5,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/anymex_pills.dart';
 import 'package:anymex/widgets/common/anymex_slider_m3.dart';
 import 'package:anymex/widgets/common/custom_tiles.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/common/tile_icon_shapes.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
 import 'package:flutter/material.dart';
@@ -709,11 +710,17 @@ class AnymeXTile extends StatelessWidget {
     final radius = borderRadius ??
         tileScope?.borderRadius ??
         (isModern ? BorderRadius.circular(18.0) : BorderRadius.zero);
+    final isGlass = isLiquidGlassEnabled();
     final cardBg = backgroundColor ??
         tileScope?.backgroundColor ??
         (isModern
             ? colors.surfaceContainer.opaque(0.45, iReallyMeanIt: true)
             : null);
+
+    final useGlassTileDecoration = isGlass &&
+        isModern &&
+        (backgroundColor == null || backgroundColor != Colors.transparent) &&
+        tileScope?.backgroundColor != Colors.transparent;
 
     final contentWidget = Container(
       padding: padding ??
@@ -721,10 +728,17 @@ class AnymeXTile extends StatelessWidget {
             horizontal: 16,
             vertical: isModern ? 13 : 12,
           ),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: radius,
-      ),
+      decoration: useGlassTileDecoration
+          ? LiquidGlassDecoration.surface(
+              context,
+              borderRadius: radius,
+              tintColor: backgroundColor,
+              borderWidth: 0.75,
+            )
+          : BoxDecoration(
+              color: cardBg,
+              borderRadius: radius,
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,

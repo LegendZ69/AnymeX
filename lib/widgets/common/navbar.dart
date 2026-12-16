@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:anymex/widgets/common/navbar/navbar_registry.dart';
 import 'package:anymex/widgets/common/navbar/navbar_styles.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:get/get.dart';
 
 class NavItem {
   final IconData selectedIcon;
@@ -55,18 +56,20 @@ class _ResponsiveNavBarState extends State<ResponsiveNavBar> {
   @override
   Widget build(BuildContext context) {
     registerBuiltInNavBarStyles();
-    final navStyle = settingsController.navBarStyle;
-    return NavBarRegistry.buildByIndex(
-      context: context,
-      index: navStyle,
-      props: NavBarProps(
-        items: widget.items,
-        currentIndex: widget.currentIndex,
-        isDesktop: widget.isDesktop,
-        margin: widget.margin,
-        borderRadius: widget.borderRadius,
-      ),
-    );
+    return Obx(() {
+      final navStyle = settingsController.navBarStyle;
+      return NavBarRegistry.buildByIndex(
+        context: context,
+        index: navStyle,
+        props: NavBarProps(
+          items: widget.items,
+          currentIndex: widget.currentIndex,
+          isDesktop: widget.isDesktop,
+          margin: widget.margin,
+          borderRadius: widget.borderRadius,
+        ),
+      );
+    });
   }
 }
 

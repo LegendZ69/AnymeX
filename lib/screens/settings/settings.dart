@@ -4,6 +4,13 @@ import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/screens/settings/registry/settings_model.dart';
 import 'package:anymex/screens/settings/registry/settings_registry.dart';
 import 'package:anymex/screens/settings/registry/settings_search_controller.dart';
+import 'package:get/get.dart';
+import 'package:anymex/screens/koharu/koharu_hub_page.dart';
+import 'package:anymex/screens/koharu/koharu_settings_page.dart';
+import 'package:anymex/screens/settings/sub_settings/version_history_page.dart';
+import 'package:anymex/services/extensions/default_mihon_repos_seeder.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_badge.dart';
@@ -174,6 +181,56 @@ class _SettingsPageState extends State<SettingsPage> {
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
       children: [
         SizedBox(height: headerHeight),
+        Obx(() {
+          final koharu = KoharuController.to;
+          final projCount = koharu.projects.length;
+          final translatedCount =
+              koharu.projects.where((p) => p.hasAnyTranslation).length;
+          final running = koharu.isKoharuRunning.value;
+          return AnymeXSectionBuilder(
+            title: 'Better AnymeX',
+            children: [
+              _buildTile(
+                icon: Icons.translate_rounded,
+                title: 'Better Koharu Hub',
+                description: projCount > 0
+                    ? '$projCount projects · $translatedCount translated${running ? ' · Running' : ''}'
+                    : 'Manage, read natively, and sync Better Koharu .khr projects',
+                destination: () => const KoharuHubPage(),
+              ),
+              _buildTile(
+                icon: Icons.tune_rounded,
+                title: 'Better Koharu Settings',
+                description:
+                    'Paths, local library sync destination, CBZ/PNG format, and disk watching',
+                destination: () => const KoharuSettingsPage(),
+              ),
+              _buildTile(
+                icon: Icons.history_rounded,
+                title: 'Version History & Updates',
+                description:
+                    'Browse releases, commits, changelogs, in-app updates, and rollbacks',
+                destination: () => const VersionHistoryPage(),
+              ),
+              _buildTile(
+                icon: Icons.extension_rounded,
+                title: 'Sync Default Mihon Repos',
+                description:
+                    'Ensure all 7 configured Mihon/Tachiyomi manga repos are registered',
+                customTap: () async {
+                  snackBar('Syncing Mihon/Tachiyomi repositories...');
+                  final added =
+                      await DefaultMihonReposSeeder.ensureSeeded(force: true);
+                  successSnackBar(
+                    added > 0
+                        ? 'Added $added Mihon/Tachiyomi repository(s).'
+                        : 'All 7 Mihon/Tachiyomi repositories are already synced.',
+                  );
+                },
+              ),
+            ],
+          );
+        }),
         for (final entry in groups.entries)
           AnymeXSectionBuilder(
             title: settingsLabel(context.l10n, entry.key),

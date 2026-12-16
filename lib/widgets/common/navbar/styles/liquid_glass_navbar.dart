@@ -1,22 +1,22 @@
-/*
-import 'package:anymex/utils/theme_extensions.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
+import 'package:anymex/controllers/settings/methods.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/common/navbar.dart';
 import 'package:anymex/widgets/common/navbar/navbar_registry.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 class LiquidGlassNavBarStyle extends NavBarStyleDef {
   @override
   String get id => 'liquidGlass';
 
   @override
-  String get displayName => 'Liquid Glass (Experimental)';
+  String get displayName => 'Liquid Glass';
 
   @override
   String get description =>
-      'IOS 27 Knockoff. Looks downright dogshit on desktop so dont use it and complain.';
+      'Native Apple Liquid Glass navigation capsule with specular rim lighting and fluid spring transitions.';
 
   @override
   Widget buildNavBar(BuildContext context, NavBarProps props) {
@@ -49,206 +49,566 @@ class _LiquidGlassNavBar extends StatefulWidget {
   State<_LiquidGlassNavBar> createState() => _LiquidGlassNavBarState();
 }
 
-class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
+class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _subWidgetController;
+  late CurvedAnimation _subWidgetCurve;
   int _lastPillIndex = 0;
+  int? _hoveredIndex;
 
-  bool get _hasStandalone => widget.items.length >= 3;
+  bool get _hasStandalone => !widget.isDesktop && widget.items.length >= 4;
   int get _pillItemCount =>
       _hasStandalone ? widget.items.length - 1 : widget.items.length;
   int get _standaloneIndex => widget.items.length - 1;
 
+  bool _hasSubWidget(int index) {
+    if (index < 0 || index >= widget.items.length) return false;
+    final item = widget.items[index];
+    return item.subWidget != null ||
+        (item.subItems != null && item.subItems!.isNotEmpty);
+  }
+
   @override
   void initState() {
     super.initState();
-    if (widget.currentIndex < _pillItemCount) {
+    if (_pillItemCount > 0 && widget.currentIndex < _pillItemCount) {
       _lastPillIndex = widget.currentIndex.clamp(0, _pillItemCount - 1);
     }
+    _subWidgetController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      value: _hasSubWidget(widget.currentIndex) ? 1.0 : 0.0,
+    );
+    _subWidgetCurve = CurvedAnimation(
+      parent: _subWidgetController,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
   }
 
   @override
   void didUpdateWidget(_LiquidGlassNavBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.currentIndex < _pillItemCount) {
+    if (_pillItemCount > 0 && widget.currentIndex < _pillItemCount) {
       _lastPillIndex = widget.currentIndex.clamp(0, _pillItemCount - 1);
+    }
+    if (oldWidget.currentIndex != widget.currentIndex ||
+        oldWidget.items.length != widget.items.length) {
+      if (_hasSubWidget(widget.currentIndex)) {
+        _subWidgetController.forward();
+      } else {
+        _subWidgetController.reverse();
+      }
     }
   }
 
   @override
+  void dispose() {
+    _subWidgetCurve.dispose();
+    _subWidgetController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
-    final bottomPadding =
-        widget.isDesktop ? 0.0 : MediaQuery.paddingOf(context).bottom;
-    final horizontalMargin = widget.isDesktop
-        ? (widget.margin?.left ?? 16.0)
-        : 16.0;
+    if (widget.isDesktop) {
+      return _buildDesktopRail(context, theme, isDark);
+    }
+    return _buildMobileBar(context, theme, isDark);
+  }
+
+  Widget _buildDesktopRail(
+    BuildContext context,
+    ThemeData theme,
+    bool isDark,
+  ) {
+    final itemCount = widget.items.length;
+    final currentItem =
+        (widget.currentIndex >= 0 && widget.currentIndex < itemCount)
+            ? widget.items[widget.currentIndex]
+            : null;
+    final hasSubWidget = _hasSubWidget(widget.currentIndex);
+
+    final finalMargin = widget.margin ?? const EdgeInsets.fromLTRB(12, 18, 12, 10);
+    final railRadius = BorderRadius.circular(30.multiplyRadius());
+    final activeColor = theme.colorScheme.primary;
+    final inactiveColor = theme.colorScheme.onSurface.withValues(alpha: 0.68);
+
+    return Padding(
+      padding: finalMargin,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          LiquidGlassSurface(
+            tier: LiquidGlassTier.native,
+            forceGlass: true,
+            isInteractive: true,
+            borderRadius: railRadius,
+            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isDark ? 0.30 : 0.12),
+                blurRadius: 28,
+                spreadRadius: -4,
+                offset: const Offset(0, 10),
+              ),
+            ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(itemCount, (index) {
+                final item = widget.items[index];
+                final isSelected = widget.currentIndex == index;
+                final isHovered = _hoveredIndex == index;
+                final isAvatar = item.altIcon != null;
+                final color = isSelected
+                    ? activeColor
+                    : (isHovered
+                        ? theme.colorScheme.onSurface
+                        : inactiveColor);
+
+                return Padding(
+                  padding: EdgeInsets.only(
+                    bottom: index < itemCount - 1 ? 6.0 : 0.0,
+                  ),
+                  child: Tooltip(
+                    message: item.label,
+                    waitDuration: const Duration(milliseconds: 500),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      onEnter: (_) => setState(() => _hoveredIndex = index),
+                      onExit: (_) {
+                        if (_hoveredIndex == index) {
+                          setState(() => _hoveredIndex = null);
+                        }
+                      },
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          if (!isSelected) {
+                            HapticFeedback.lightImpact();
+                          }
+                          item.onTap(index);
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 240),
+                          curve: const Cubic(0.28, 1.15, 0.45, 1.0),
+                          width: double.infinity,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: isAvatar ? 6 : 9,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            color: isSelected
+                                ? activeColor.withValues(
+                                    alpha: isDark ? 0.24 : 0.18,
+                                  )
+                                : isHovered
+                                    ? theme.colorScheme.onSurface.withValues(
+                                        alpha: isDark ? 0.10 : 0.07,
+                                      )
+                                    : Colors.transparent,
+                            border: isSelected
+                                ? AnymeXBorder.boxBorder(
+                                    context,
+                                    width: 0.85,
+                                    specularColor: activeColor.withValues(
+                                      alpha: isDark ? 0.72 : 0.55,
+                                    ),
+                                  )
+                                : null,
+                            boxShadow: isSelected
+                                ? [
+                                    BoxShadow(
+                                      color: activeColor.withValues(
+                                        alpha: isDark ? 0.22 : 0.14,
+                                      ),
+                                      blurRadius: 16,
+                                      spreadRadius: -2,
+                                    ),
+                                  ]
+                                : null,
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              item.altIcon ??
+                                  AnimatedScale(
+                                    scale: isSelected ? 1.08 : 1.0,
+                                    duration:
+                                        const Duration(milliseconds: 220),
+                                    curve: Curves.easeOutCubic,
+                                    child: Icon(
+                                      isSelected
+                                          ? item.selectedIcon
+                                          : item.unselectedIcon,
+                                      color: color,
+                                      size: item.iconSize ?? 22,
+                                    ),
+                                  ),
+                              if (!isAvatar) ...[
+                                const SizedBox(height: 3),
+                                AnymeXText(
+                                  item.label,
+                                  size: 10.5,
+                                  variant: isSelected
+                                      ? TextVariant.bold
+                                      : TextVariant.regular,
+                                  color: color,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            ),
+          ),
+          AnimatedBuilder(
+            animation: _subWidgetCurve,
+            builder: (context, child) {
+              if (_subWidgetCurve.value <= 0.01) {
+                return const SizedBox.shrink();
+              }
+              return ClipRect(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  heightFactor: _subWidgetCurve.value,
+                  child: Opacity(
+                    opacity: _subWidgetCurve.value.clamp(0.0, 1.0),
+                    child: child,
+                  ),
+                ),
+              );
+            },
+            child: hasSubWidget && currentItem != null
+                ? Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: LiquidGlassSurface(
+                      tier: LiquidGlassTier.native,
+                      forceGlass: true,
+                      borderRadius: BorderRadius.circular(22),
+                      padding: const EdgeInsets.all(4),
+                      child: currentItem.subWidget != null
+                          ? currentItem.subWidget!
+                          : Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (final sub in currentItem.subItems!)
+                                  Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 2),
+                                    child: _buildSubNavItem(
+                                      context,
+                                      theme,
+                                      isDark,
+                                      sub,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMobileBar(
+    BuildContext context,
+    ThemeData theme,
+    bool isDark,
+  ) {
+    final bottomPadding = MediaQuery.paddingOf(context).bottom;
+    const horizontalMargin = 16.0;
     final bottomMargin = widget.margin != null
         ? (widget.margin!.bottom + bottomPadding)
-        : (bottomPadding + 6.0);
-
-    final finalMargin = EdgeInsets.only(
-      left: horizontalMargin,
-      right: horizontalMargin,
-      bottom: bottomMargin,
-      top: widget.isDesktop ? 0.0 : 6.0,
-    );
+        : (bottomPadding + 10.0);
 
     final currentItem =
         (widget.currentIndex >= 0 && widget.currentIndex < widget.items.length)
             ? widget.items[widget.currentIndex]
             : null;
-    final hasSubWidget = currentItem != null &&
-        (currentItem.subWidget != null ||
-            (currentItem.subItems != null && currentItem.subItems!.isNotEmpty));
-
-    if (widget.isDesktop) {
-      return _buildDesktopLayout(theme, isDark, finalMargin);
-    }
+    final hasSubWidget = _hasSubWidget(widget.currentIndex);
 
     final activeColor = theme.colorScheme.primary;
-    final inactiveColor = theme.colorScheme.onSurface.withValues(alpha: 0.60);
+    final inactiveColor = theme.colorScheme.onSurface.withValues(alpha: 0.65);
 
     final isStandaloneActive =
         _hasStandalone && widget.currentIndex == _standaloneIndex;
-    final activeTabIndex = (isStandaloneActive
-            ? _lastPillIndex
-            : widget.currentIndex)
-        .clamp(0, _pillItemCount - 1);
-
-    final tabs = List<GlassTab>.generate(_pillItemCount, (index) {
-      final item = widget.items[index];
-      return GlassTab(
-        icon: item.altIcon ??
-            Icon(
-              item.unselectedIcon,
-              size: item.iconSize ?? 24,
-              color: inactiveColor,
-            ),
-        activeIcon: item.altIcon ??
-            Icon(
-              item.selectedIcon,
-              size: item.iconSize ?? 24,
-              color: activeColor,
-            ),
-        label: item.label,
-        glowColor: null,
-      );
-    });
-
-    final extraButton = _hasStandalone
-        ? GlassTabBarExtraButton(
-            size: 64,
-            placement: GlassExtraButtonPlacement.right,
-            label: widget.items[_standaloneIndex].label,
-            onTap: () {
-              if (!isStandaloneActive) {
-                HapticFeedback.lightImpact();
-              }
-              widget.items[_standaloneIndex].onTap(_standaloneIndex);
-            },
-            icon: widget.items[_standaloneIndex].altIcon ??
-                Icon(
-                  isStandaloneActive
-                      ? widget.items[_standaloneIndex].selectedIcon
-                      : widget.items[_standaloneIndex].unselectedIcon,
-                  size: widget.items[_standaloneIndex].iconSize ?? 24,
-                  color: isStandaloneActive ? activeColor : inactiveColor,
-                ),
-          )
-        : null;
-
-    final subWidgetSection = hasSubWidget
-        ? _buildSubWidgetSection(theme, isDark, currentItem)
-        : null;
-
-    final glassSettings =
-        isDark ? LiquidGlassSettings.ios27Dark : LiquidGlassSettings.ios27Light;
-
-    final indicatorColor = theme.colorScheme.primary.withValues(
-      alpha: isDark ? 0.22 : 0.15,
-    );
+    final activePillIndex = _pillItemCount > 0
+        ? (isStandaloneActive ? _lastPillIndex : widget.currentIndex)
+            .clamp(0, _pillItemCount - 1)
+        : 0;
 
     return Align(
       alignment: Alignment.bottomCenter,
       heightFactor: 1.0,
-      child: GlassTabBar.bottom(
-        tabs: tabs,
-        selectedIndex: activeTabIndex,
-        onTabSelected: (index) {
-          _lastPillIndex = index;
-          if (widget.currentIndex != index) {
-            HapticFeedback.lightImpact();
-          }
-          widget.items[index].onTap(index);
-        },
-        extraButton: extraButton,
-        barHeight: 64,
-        spacing: 8,
-        horizontalPadding: horizontalMargin,
-        verticalPadding: bottomMargin,
-        settings: glassSettings.copyWith(
-          glassColor: theme.colorScheme.surface.opaque(0.1)
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          horizontalMargin,
+          6,
+          horizontalMargin,
+          bottomMargin,
         ),
-        indicatorSettings: AnimatedGlassIndicator.baseIndicatorSettings.copyWith(
-          thickness: 5,
-          refractiveIndex: 1.04,
-          chromaticAberration: 0.0,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AnimatedBuilder(
+              animation: _subWidgetCurve,
+              builder: (context, child) {
+                if (_subWidgetCurve.value <= 0.01) {
+                  return const SizedBox.shrink();
+                }
+                return ClipRect(
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    heightFactor: _subWidgetCurve.value,
+                    child: Opacity(
+                      opacity: _subWidgetCurve.value.clamp(0.0, 1.0),
+                      child: child,
+                    ),
+                  ),
+                );
+              },
+              child: hasSubWidget && currentItem != null
+                  ? Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: LiquidGlassSurface(
+                        tier: LiquidGlassTier.native,
+                        forceGlass: true,
+                        borderRadius: BorderRadius.circular(26),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        child: currentItem.subWidget != null
+                            ? currentItem.subWidget!
+                            : SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    for (final sub in currentItem.subItems!)
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 4,
+                                        ),
+                                        child: _buildSubNavItem(
+                                          context,
+                                          theme,
+                                          isDark,
+                                          sub,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.max,
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: LiquidGlassSurface(
+                    tier: LiquidGlassTier.native,
+                    forceGlass: true,
+                    isInteractive: true,
+                    height: 64,
+                    borderRadius: BorderRadius.circular(32),
+                    padding: const EdgeInsets.all(5),
+                    boxShadow: [
+                      BoxShadow(
+                        color:
+                            Colors.black.withValues(alpha: isDark ? 0.34 : 0.14),
+                        blurRadius: 28,
+                        spreadRadius: -4,
+                        offset: const Offset(0, 10),
+                      ),
+                    ],
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final slotWidth = _pillItemCount > 0
+                            ? constraints.maxWidth / _pillItemCount
+                            : constraints.maxWidth;
+                        return Stack(
+                          children: [
+                            if (!isStandaloneActive && _pillItemCount > 0)
+                              AnimatedPositioned(
+                                duration: const Duration(milliseconds: 340),
+                                curve: const Cubic(0.28, 1.22, 0.44, 1.0),
+                                left: activePillIndex * slotWidth,
+                                top: 0,
+                                bottom: 0,
+                                width: slotWidth,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(27),
+                                    color: activeColor.withValues(
+                                      alpha: isDark ? 0.24 : 0.18,
+                                    ),
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topCenter,
+                                      end: Alignment.bottomCenter,
+                                      colors: [
+                                        Color.alphaBlend(
+                                          Colors.white.withValues(
+                                            alpha: isDark ? 0.16 : 0.45,
+                                          ),
+                                          activeColor.withValues(
+                                            alpha: isDark ? 0.24 : 0.18,
+                                          ),
+                                        ),
+                                        activeColor.withValues(
+                                          alpha: isDark ? 0.18 : 0.12,
+                                        ),
+                                      ],
+                                    ),
+                                    border: AnymeXBorder.boxBorder(
+                                      context,
+                                      width: 0.85,
+                                      specularColor: activeColor.withValues(
+                                        alpha: isDark ? 0.72 : 0.55,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            Row(
+                              children: List.generate(_pillItemCount, (index) {
+                                final item = widget.items[index];
+                                final selected = !isStandaloneActive &&
+                                    activePillIndex == index;
+                                final color =
+                                    selected ? activeColor : inactiveColor;
+                                return Expanded(
+                                  child: GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      _lastPillIndex = index;
+                                      if (widget.currentIndex != index) {
+                                        HapticFeedback.lightImpact();
+                                      }
+                                      item.onTap(index);
+                                    },
+                                    child: Center(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          item.altIcon ??
+                                              AnimatedScale(
+                                                scale: selected ? 1.08 : 1.0,
+                                                duration: const Duration(
+                                                  milliseconds: 220,
+                                                ),
+                                                curve: Curves.easeOutCubic,
+                                                child: Icon(
+                                                  selected
+                                                      ? item.selectedIcon
+                                                      : item.unselectedIcon,
+                                                  size: item.iconSize ?? 22,
+                                                  color: color,
+                                                ),
+                                              ),
+                                          const SizedBox(height: 2),
+                                          AnymeXText(
+                                            item.label,
+                                            size: 10.5,
+                                            variant: selected
+                                                ? TextVariant.bold
+                                                : TextVariant.regular,
+                                            color: color,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+                if (_hasStandalone) ...[
+                  const SizedBox(width: 10),
+                  Tooltip(
+                    message: widget.items[_standaloneIndex].label,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        if (!isStandaloneActive) {
+                          HapticFeedback.lightImpact();
+                        }
+                        widget.items[_standaloneIndex].onTap(_standaloneIndex);
+                      },
+                      child: LiquidGlassCircle(
+                        size: 64,
+                        tier: LiquidGlassTier.native,
+                        forceGlass: true,
+                        isInteractive: true,
+                        tintColor: isStandaloneActive
+                            ? activeColor.withValues(
+                                alpha: isDark ? 0.28 : 0.22,
+                              )
+                            : null,
+                        specularColor: isStandaloneActive
+                            ? activeColor.withValues(
+                                alpha: isDark ? 0.78 : 0.60,
+                              )
+                            : null,
+                        child: widget.items[_standaloneIndex].altIcon ??
+                            Icon(
+                              isStandaloneActive
+                                  ? widget.items[_standaloneIndex].selectedIcon
+                                  : widget
+                                      .items[_standaloneIndex].unselectedIcon,
+                              size:
+                                  widget.items[_standaloneIndex].iconSize ?? 23,
+                              color: isStandaloneActive
+                                  ? activeColor
+                                  : inactiveColor,
+                            ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
         ),
-        indicatorColor: indicatorColor,
-        showIndicator: !isStandaloneActive,
-        indicatorPinchStrength: 0.0,
-        indicatorExpansion: EdgeInsets.zero,
-        pressScale: 1.0,
-        glowOpacity: 0.8,
-        selectedIconColor: activeColor,
-        unselectedIconColor: inactiveColor,
-        selectedLabelColor: activeColor,
-        unselectedLabelColor: inactiveColor,
-        selectedLabelStyle: const TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w600,
-        ),
-        unselectedLabelStyle: const TextStyle(
-          fontSize: 11,
-          fontWeight: FontWeight.w400,
-        ),
-        bottomAccessory: subWidgetSection,
-        bottomAccessoryEnabled: hasSubWidget,
-        bottomAccessorySpacing: 8,
       ),
     );
   }
 
-  Widget _buildSubWidgetSection(
+  Widget _buildSubNavItem(
+    BuildContext context,
     ThemeData theme,
     bool isDark,
-    dynamic currentItem,
+    NavItem sub,
   ) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: currentItem.subWidget != null
-          ? currentItem.subWidget!
-          : SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  for (final sub in currentItem.subItems!)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: _buildSubNavItem(theme, isDark, sub),
-                    ),
-                ],
-              ),
-            ),
-    );
-  }
-
-  Widget _buildSubNavItem(ThemeData theme, bool isDark, NavItem sub) {
     final active = sub.isSelected;
     final activeColor = theme.colorScheme.primary;
-    final inactiveColor = theme.colorScheme.onSurface.withValues(alpha: 0.60);
+    final inactiveColor = theme.colorScheme.onSurface.withValues(alpha: 0.68);
     final color = active ? activeColor : inactiveColor;
 
     return Tooltip(
@@ -258,22 +618,24 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
         borderRadius: BorderRadius.circular(16),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           decoration: BoxDecoration(
             color: active
-                ? theme.colorScheme.primary.withValues(
-                    alpha: isDark ? 0.22 : 0.15,
-                  )
-                : (isDark
-                    ? const Color(0xFF0C0C0E).withValues(alpha: 0.45)
-                    : const Color(0xFFF7F7F8).withValues(alpha: 0.45)),
+                ? activeColor.withValues(alpha: isDark ? 0.24 : 0.16)
+                : theme.colorScheme.onSurface.withValues(
+                    alpha: isDark ? 0.06 : 0.05,
+                  ),
             borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: active
-                  ? theme.colorScheme.primary.withValues(alpha: 0.40)
-                  : Colors.white.withValues(alpha: isDark ? 0.12 : 0.18),
-              width: 0.65,
-            ),
+            border: active
+                ? AnymeXBorder.boxBorder(
+                    context,
+                    width: 0.75,
+                    specularColor: activeColor.withValues(alpha: 0.6),
+                  )
+                : Border.all(
+                    color: Colors.white.withValues(alpha: isDark ? 0.10 : 0.18),
+                    width: 0.6,
+                  ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -297,101 +659,4 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar> {
       ),
     );
   }
-
-  Widget _buildDesktopLayout(
-    ThemeData theme,
-    bool isDark,
-    EdgeInsets finalMargin,
-  ) {
-    final itemCount = widget.items.length;
-    final borderRadius = widget.borderRadius ?? BorderRadius.circular(28);
-    final glassSettings =
-        isDark ? LiquidGlassSettings.ios27Dark : LiquidGlassSettings.ios27Light;
-    final activeColor = theme.colorScheme.primary;
-    final inactiveColor = theme.colorScheme.onSurface.withValues(alpha: 0.60);
-
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        margin: finalMargin,
-        decoration: BoxDecoration(
-          borderRadius: borderRadius,
-        ),
-        child: GlassContainer(
-          settings: glassSettings,
-          shape: const LiquidRoundedSuperellipse(borderRadius: 28),
-          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: List.generate(itemCount, (index) {
-              final item = widget.items[index];
-              final isSelected = widget.currentIndex == index;
-              final color = isSelected ? activeColor : inactiveColor;
-
-              return Padding(
-                padding: EdgeInsets.only(
-                  bottom: index < itemCount - 1 ? 8.0 : 0.0,
-                ),
-                child: InkWell(
-                  onTap: () {
-                    if (!isSelected) {
-                      HapticFeedback.lightImpact();
-                    }
-                    item.onTap(index);
-                  },
-                  borderRadius: BorderRadius.circular(20),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? theme.colorScheme.primary.withValues(
-                              alpha: isDark ? 0.22 : 0.15,
-                            )
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: isSelected
-                            ? theme.colorScheme.primary.withValues(alpha: 0.40)
-                            : Colors.transparent,
-                        width: 0.65,
-                      ),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        item.altIcon ??
-                            Icon(
-                              isSelected
-                                  ? item.selectedIcon
-                                  : item.unselectedIcon,
-                              color: color,
-                              size: item.iconSize ?? 24,
-                            ),
-                        const SizedBox(height: 3),
-                        AnymeXText(
-                          item.label,
-                          size: 11,
-                          variant: isSelected
-                              ? TextVariant.semiBold
-                              : TextVariant.regular,
-                          color: color,
-                          maxLines: 1,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }),
-          ),
-        ),
-      ),
-    );
-  }
 }
-*/

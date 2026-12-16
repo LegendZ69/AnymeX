@@ -8,8 +8,10 @@ import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/anime/details_page.dart';
 import 'package:anymex/screens/anime/widgets/custom_list_dialog.dart';
 import 'package:anymex/screens/downloads/widgets/track_sheet.dart';
+import 'package:anymex/screens/koharu/koharu_hub_page.dart';
 import 'package:anymex/screens/manga/details_page.dart';
 import 'package:anymex/screens/novel/details/details_view.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/theme_extensions.dart';
@@ -31,10 +33,12 @@ import 'package:path/path.dart' as p;
 
 class LocalLibraryPage extends StatefulWidget {
   final ItemType initialType;
+  final String initialQuery;
 
   const LocalLibraryPage({
     super.key,
     this.initialType = ItemType.anime,
+    this.initialQuery = '',
   });
 
   @override
@@ -57,7 +61,8 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
     super.initState();
     final safeIdx = _tabTypes.indexOf(widget.initialType);
     _selectedTab = (safeIdx == -1 ? 0 : safeIdx).obs;
-    _controller.searchQuery.value = '';
+    _searchController.text = widget.initialQuery;
+    _controller.searchQuery.value = widget.initialQuery;
     _controller.ensureInitializedScan();
   }
 
@@ -285,6 +290,14 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
           mainAxisSize: MainAxisSize.min,
           children: [
             IconButton(
+              tooltip: 'Better Koharu Hub',
+              onPressed: () => navigate(() => const KoharuHubPage()),
+              icon: Icon(
+                Icons.translate_rounded,
+                color: colors.primary,
+              ),
+            ),
+            IconButton(
               tooltip: 'Manage Folders',
               onPressed: _showFoldersDialog,
               icon: Icon(
@@ -397,6 +410,44 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
                               .opaque(0.7, iReallyMeanIt: true),
                         ),
                       ),
+                    ),
+                  if (type == ItemType.manga &&
+                      Get.isRegistered<KoharuController>())
+                    Positioned(
+                      right: 8,
+                      bottom: 8,
+                      child: Obx(() {
+                        final koharu = KoharuController.to;
+                        if (!koharu.settings.value.enabled ||
+                            !koharu.settings.value.showLibraryBadges) {
+                          return const SizedBox.shrink();
+                        }
+                        final proj = koharu.matchForOfflineMedia(entry);
+                        if (proj == null) return const SizedBox.shrink();
+                        return GestureDetector(
+                          onTap: () => koharu.openProjectInNativeReader(proj),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: proj.isOpenInKoharu
+                                  ? Colors.amber.shade700
+                                  : colors.primary,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: AnymeXText(
+                              proj.shortBadgeLabel,
+                              size: 10,
+                              variant: TextVariant.bold,
+                              color: proj.isOpenInKoharu
+                                  ? Colors.black
+                                  : colors.onPrimary,
+                            ),
+                          ),
+                        );
+                      }),
                     ),
                   Positioned(
                     left: 8,

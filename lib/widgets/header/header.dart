@@ -21,6 +21,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tabbar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tile.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
 import 'package:anymex/widgets/non_widgets/settings_sheet.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
@@ -1112,45 +1113,71 @@ class _FloatingHeaderWrapper extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final settings = Get.find<Settings>();
-    final RxBool translucent = settings.transculentBar.obs;
     final isDesktop = MediaQuery.sizeOf(context).width > 600;
 
     final borderRadius = BorderRadius.circular(
       isDesktop ? 24.multiplyRadius() : 28.multiplyRadius(),
     );
+    final effectiveMargin = margin ??
+        EdgeInsets.symmetric(
+          horizontal: isDesktop ? 24 : 16,
+          vertical: 8,
+        );
 
-    return Container(
-      margin: margin ??
-          EdgeInsets.symmetric(
-            horizontal: isDesktop ? 24 : 16,
-            vertical: 8,
+    return Obx(() {
+      final isTranslucent = settings.transculentBar;
+      final isGlass = settings.liquidGlassEnabled;
+
+      if (isGlass && isTranslucent) {
+        return LiquidGlassSurface(
+          margin: effectiveMargin,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          borderRadius: borderRadius,
+          tier: LiquidGlassTier.native,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.opaque(0.14, iReallyMeanIt: true),
+              blurRadius: 24,
+              spreadRadius: -2,
+              offset: const Offset(0, 6),
+            ),
+            BoxShadow(
+              color: theme.colorScheme.primary.opaque(0.05, iReallyMeanIt: true),
+              blurRadius: 40,
+              spreadRadius: -8,
+              offset: const Offset(0, 8),
+            ),
+          ],
+          child: child,
+        );
+      }
+
+      return Container(
+        margin: effectiveMargin,
+        decoration: BoxDecoration(
+          borderRadius: borderRadius,
+          border: Border.all(
+            color: theme.colorScheme.onSurface.opaque(0.08, iReallyMeanIt: true),
+            width: 0.5,
           ),
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        border: Border.all(
-          color: theme.colorScheme.onSurface.opaque(0.08, iReallyMeanIt: true),
-          width: 0.5,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.opaque(0.08, iReallyMeanIt: true),
+              blurRadius: 24,
+              spreadRadius: 0,
+              offset: const Offset(0, 4),
+            ),
+            BoxShadow(
+              color: theme.colorScheme.primary.opaque(0.04, iReallyMeanIt: true),
+              blurRadius: 40,
+              spreadRadius: -8,
+              offset: const Offset(0, 8),
+            ),
+          ],
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.opaque(0.08, iReallyMeanIt: true),
-            blurRadius: 24,
-            spreadRadius: 0,
-            offset: const Offset(0, 4),
-          ),
-          BoxShadow(
-            color: theme.colorScheme.primary.opaque(0.04, iReallyMeanIt: true),
-            blurRadius: 40,
-            spreadRadius: -8,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: Obx(() {
-          final isTranslucent = translucent.value;
-          return BackdropFilter(
+        child: ClipRRect(
+          borderRadius: borderRadius,
+          child: BackdropFilter(
             filter: isTranslucent
                 ? ImageFilter.blur(sigmaX: 10, sigmaY: 10)
                 : ImageFilter.blur(sigmaX: 0, sigmaY: 0),
@@ -1165,9 +1192,9 @@ class _FloatingHeaderWrapper extends StatelessWidget {
               ),
               child: child,
             ),
-          );
-        }),
-      ),
-    );
+          ),
+        ),
+      );
+    });
   }
 }

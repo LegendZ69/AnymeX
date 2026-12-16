@@ -9,6 +9,9 @@ import AVFoundation
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     GeneratedPluginRegistrant.register(with: self)
+    if let glassRegistrar = self.registrar(forPlugin: "NativeLiquidGlassPlugin") {
+      NativeLiquidGlassPlugin.register(with: glassRegistrar)
+    }
 
     let controller = window?.rootViewController as! FlutterViewController
     let channel = FlutterMethodChannel(name: "com.anymex.app/thumbnail", binaryMessenger: controller.binaryMessenger)

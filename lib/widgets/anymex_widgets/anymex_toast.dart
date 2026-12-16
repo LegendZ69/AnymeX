@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_animated_logo.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:get/get.dart';
@@ -35,9 +36,11 @@ class AnymeXToast {
         duration: duration,
         messageText: Column(
           children: [
-            Container(
+            LiquidGlassSurface(
+              borderRadius: BorderRadius.circular(18),
+              tier: LiquidGlassTier.native,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
+              nonGlassDecoration: BoxDecoration(
                 color: colorScheme.surfaceContainer,
                 borderRadius: BorderRadius.circular(12),
                 boxShadow: [

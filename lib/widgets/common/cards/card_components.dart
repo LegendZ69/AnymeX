@@ -6,6 +6,7 @@ import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex_extension_runtime_bridge/Models/Source.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -82,21 +83,37 @@ class MediaScorePill extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isUser = score.isUserScore;
+    final isGlass = isLiquidGlassEnabled();
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
-      decoration: BoxDecoration(
-        color: isUser
-            ? theme.colorScheme.primary
-            : theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.88),
-        borderRadius: BorderRadius.circular(20),
-        border: isUser
-            ? null
-            : Border.all(
-                color: theme.colorScheme.outline.withValues(alpha: 0.25),
-                width: 0.8,
+      decoration: isGlass
+          ? BoxDecoration(
+              color: isUser
+                  ? theme.colorScheme.primary.withValues(alpha: 0.88)
+                  : Colors.black.withValues(alpha: 0.48),
+              borderRadius: BorderRadius.circular(20),
+              border: AnymeXBorder.boxBorder(
+                context,
+                width: 0.75,
+                specularColor: isUser
+                    ? Colors.white.withValues(alpha: 0.55)
+                    : Colors.white.withValues(alpha: 0.36),
               ),
-      ),
+            )
+          : BoxDecoration(
+              color: isUser
+                  ? theme.colorScheme.primary
+                  : theme.colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.88),
+              borderRadius: BorderRadius.circular(20),
+              border: isUser
+                  ? null
+                  : Border.all(
+                      color: theme.colorScheme.outline.withValues(alpha: 0.25),
+                      width: 0.8,
+                    ),
+            ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -105,14 +122,14 @@ class MediaScorePill extends StatelessWidget {
             size: 13,
             color: isUser
                 ? theme.colorScheme.onPrimary
-                : theme.colorScheme.onSurfaceVariant,
+                : (isGlass ? Colors.white : theme.colorScheme.onSurfaceVariant),
           ),
           const SizedBox(width: 3),
           AnymeXText(
             score.text,
             color: isUser
                 ? theme.colorScheme.onPrimary
-                : theme.colorScheme.onSurfaceVariant,
+                : (isGlass ? Colors.white : theme.colorScheme.onSurfaceVariant),
             size: 11,
             variant: isUser ? TextVariant.bold : TextVariant.semiBold,
             maxLines: 1,
@@ -264,14 +281,29 @@ class MediaBadge extends StatelessWidget {
       overflow: TextOverflow.ellipsis,
     );
 
+    final isGlass = isLiquidGlassEnabled();
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      decoration: BoxDecoration(
-        color: isBlurred
-            ? context.colors.surfaceContainer.withOpacity(0.6)
-            : theme.colorScheme.primary,
-        borderRadius: BorderRadius.circular(20),
-      ),
+      decoration: isGlass
+          ? BoxDecoration(
+              color: isBlurred
+                  ? Colors.black.withValues(alpha: 0.45)
+                  : theme.colorScheme.primary.withValues(alpha: 0.88),
+              borderRadius: BorderRadius.circular(20),
+              border: AnymeXBorder.boxBorder(
+                context,
+                width: 0.75,
+                specularColor: Colors.white.withValues(
+                  alpha: isBlurred ? 0.36 : 0.55,
+                ),
+              ),
+            )
+          : BoxDecoration(
+              color: isBlurred
+                  ? context.colors.surfaceContainer.withOpacity(0.6)
+                  : theme.colorScheme.primary,
+              borderRadius: BorderRadius.circular(20),
+            ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
