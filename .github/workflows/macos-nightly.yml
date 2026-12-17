@@ -30,6 +30,23 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          # Pin a 3-part JDK 17 release: Kotlin 2.1.0's JavaVersion.parse fails
+          # on 4-part patch versions such as 17.0.21.1.
+          java-version: '17.0.21+9'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Build desktop runtime bridge JAR
+        if: hashFiles('packages/anymex_extension_runtime_bridge/RuntimeBridges/Desktop/build.gradle') != ''
+        run: gradle -p packages/anymex_extension_runtime_bridge/RuntimeBridges/Desktop shadowJar --no-daemon
+
       - name: Build native Koharu bridge
         if: hashFiles('rust/koharu_bridge/Cargo.toml') != ''
         run: cargo build --release --manifest-path rust/koharu_bridge/Cargo.toml
@@ -55,6 +72,12 @@ jobs:
           if [ -f "rust/koharu_bridge/target/release/libkoharu_bridge.dylib" ]; then
             mkdir -p "$APP_PATH/Contents/Frameworks"
             cp -f "rust/koharu_bridge/target/release/libkoharu_bridge.dylib" "$APP_PATH/Contents/Frameworks/"
+          fi
+          DESKTOP_BRIDGE_JAR="packages/anymex_extension_runtime_bridge/RuntimeBridges/Desktop/build/libs/desktop_bridge.jar"
+          if [ -f "$DESKTOP_BRIDGE_JAR" ]; then
+            mkdir -p "$APP_PATH/Contents/Resources"
+            cp -f "$DESKTOP_BRIDGE_JAR" "$APP_PATH/Contents/Resources/anymex_desktop_runtime.jar"
+            shasum -a 256 "$DESKTOP_BRIDGE_JAR" | awk '{print $1}' > "$APP_PATH/Contents/Resources/anymex_desktop_runtime.sha256"
           fi
           APP_NAME="$(basename "$APP_PATH")"
           mkdir -p dist

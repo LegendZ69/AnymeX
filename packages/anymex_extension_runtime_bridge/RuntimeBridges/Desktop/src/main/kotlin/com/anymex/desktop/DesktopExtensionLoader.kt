@@ -364,15 +364,42 @@ object DesktopExtensionLoader {
             "setCookies" -> {
                 val url = getSafeString("url")
                 val cookieString = getSafeString("cookieString")
-                if (url.isBlank() || cookieString.isBlank()) {
-                    "{\"error\": \"url and cookieString are required\"}"
+                val cookiesArray = methodArgs.get("cookies")?.takeIf { it.isJsonArray }?.asJsonArray
+                if (url.isBlank() || (cookieString.isBlank() && (cookiesArray == null || cookiesArray.size() == 0))) {
+                    "{\"error\": \"url and cookies or cookieString are required\"}"
                 } else {
                     try {
-                        val uri = java.net.URI(url)
-                        cookieString.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { cookie ->
-                            NetworkHelper.sharedCookieManager.cookieStore.add(uri, java.net.HttpCookie.parse("Set-Cookie: $cookie").firstOrNull() ?: return@forEach)
+                        val structured = mutableListOf<NetworkHelper.Companion.CookieInput>()
+                        if (cookiesArray != null) {
+                            for (el in cookiesArray) {
+                                if (!el.isJsonObject) continue
+                                val obj = el.asJsonObject
+                                val name = obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString ?: continue
+                                val value = obj.get("value")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                                val domain = obj.get("domain")?.takeIf { it.isJsonPrimitive }?.asString
+                                val path = obj.get("path")?.takeIf { it.isJsonPrimitive }?.asString
+                                val isSecure = obj.get("isSecure")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: false
+                                val isHttpOnly = obj.get("isHttpOnly")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: false
+                                val expires = obj.get("expires")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                                structured.add(
+                                    NetworkHelper.Companion.CookieInput(
+                                        name = name,
+                                        value = value,
+                                        domain = domain,
+                                        path = path,
+                                        isSecure = isSecure,
+                                        isHttpOnly = isHttpOnly,
+                                        expiresEpochMs = expires,
+                                    ),
+                                )
+                            }
                         }
-                        System.err.println("[RPC] setCookies: injected ${cookieString.split(";").size} cookie(s) for $url")
+                        val count = NetworkHelper.setCookies(
+                            url = url,
+                            cookieString = cookieString,
+                            structuredCookies = structured,
+                        )
+                        System.err.println("[RPC] setCookies: injected $count cookie(s) for $url")
                         "ok"
                     } catch (e: Exception) {
                         System.err.println("[RPC] setCookies error: ${e.message}")
@@ -380,16 +407,27 @@ object DesktopExtensionLoader {
                     }
                 }
             }
+            "clearCookies" -> {
+                val url = methodArgs.get("url")?.let { if (it.isJsonPrimitive) it.asString else null }
+                try {
+                    NetworkHelper.clearCookies(url)
+                    System.err.println("[RPC] clearCookies: cleared cookies for ${url ?: "all hosts"}")
+                    "ok"
+                } catch (e: Exception) {
+                    System.err.println("[RPC] clearCookies error: ${e.message}")
+                    "{\"error\": \"${e.message}\"}"
+                }
+            }
             "setUserAgent" -> {
                 val url = getSafeString("url")
                 val userAgent = getSafeString("userAgent")
-                if (url.isBlank() || userAgent.isBlank()) {
-                    "{\"error\": \"url and userAgent are required\"}"
+                if (userAgent.isBlank()) {
+                    "{\"error\": \"userAgent is required\"}"
                 } else {
                     try {
-                        val host = java.net.URI(url).host ?: url
-                        System.setProperty("anymex.ua.$host", userAgent)
-                        System.err.println("[RPC] setUserAgent: stored UA for host=$host")
+                        NetworkHelper.setUserAgent(url.ifBlank { null }, userAgent)
+                        val hostLabel = if (url.isBlank()) "default" else (try { java.net.URI(url).host ?: url } catch (_: Exception) { url })
+                        System.err.println("[RPC] setUserAgent: stored UA for host=$hostLabel")
                         "ok"
                     } catch (e: Exception) {
                         System.err.println("[RPC] setUserAgent error: ${e.message}")

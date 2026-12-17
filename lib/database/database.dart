@@ -99,6 +99,12 @@ class Database {
         await Logger.flush();
       }
       final networkManager = Get.put(NetworkManager());
+      AnymeXRuntimeBridge.onBridgeInitialized = () async {
+        await networkManager.syncBridgeNetworkState();
+      };
+      AnymeXRuntimeBridge.onEnsureCookiesForUrl = (url) async {
+        await networkManager.syncWebViewCookiesForUrl(url);
+      };
       try {
         await AnymeXExtensionBridge.init(
           isarInstance: isar,
@@ -122,7 +128,7 @@ class Database {
           await CrashDetector.markBridgeLoadComplete();
         }
       }
-      await networkManager.syncBridgeDns();
+      await networkManager.syncBridgeNetworkState();
       unawaited(DefaultMihonReposSeeder.ensureSeeded());
       AnymeXExtensionBridge.onLog = (log, show) {
         if (show) {

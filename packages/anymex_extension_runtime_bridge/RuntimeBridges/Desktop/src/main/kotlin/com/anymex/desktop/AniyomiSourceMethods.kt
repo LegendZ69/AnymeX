@@ -874,10 +874,31 @@ object AniyomiSourceMethods {
                 } else {
                     val headersMap = try {
                         if (source is HttpSource) {
-                            val reqHeaders = source.imageRequest(page).headers
+                            val req = source.imageRequest(page)
+                            val reqHeaders = req.headers
                             val map = mutableMapOf<String, String>()
                             for (i in 0 until reqHeaders.size) {
                                 map[reqHeaders.name(i)] = reqHeaders.value(i)
+                            }
+                            val hasCookie = map.keys.any { it.equals("Cookie", ignoreCase = true) }
+                            if (!hasCookie) {
+                                val cookies = NetworkHelper.loadCookiesForUrl(req.url)
+                                if (cookies.isNotEmpty()) {
+                                    map["Cookie"] = cookies.joinToString("; ") { "${it.name}=${it.value}" }
+                                }
+                            }
+                            val customUa = NetworkHelper.getUserAgentForHost(req.url.host)
+                                ?: try {
+                                    val baseHost = java.net.URI(source.baseUrl).host
+                                    if (!baseHost.isNullOrBlank()) NetworkHelper.getUserAgentForHost(baseHost) else null
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            if (!customUa.isNullOrBlank()) {
+                                map.keys.filter { it.equals("User-Agent", ignoreCase = true) }
+                                    .toList()
+                                    .forEach { map.remove(it) }
+                                map["User-Agent"] = customUa
                             }
                             map
                         } else {
@@ -894,7 +915,7 @@ object AniyomiSourceMethods {
         } catch (e: Exception) {
             System.err.println("[ERROR] fetchPageList failed for source '$className' (url '$url'): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
-            "[]"
+            gson.toJson(mapOf("error" to (e.message ?: e.javaClass.simpleName)))
         }
     }
 

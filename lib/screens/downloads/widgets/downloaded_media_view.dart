@@ -161,6 +161,9 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
             _currentSummary.extensionName,
             _currentSummary.folderName,
             ch.chapter.number,
+            chapterLink: ch.chapter.link,
+            chapterTitle: ch.chapter.title,
+            imageDir: ch.imageDir,
           );
           await _refresh();
         } catch (e) {

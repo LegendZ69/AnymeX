@@ -30,7 +30,7 @@ Future<void> showReaderPageActionsDialog(
     backgroundColor: Colors.transparent,
     builder: (_) => _ReaderPageActionsSheet(
       pageUrl: page.url,
-      headers: getPageImageHeaders(page.headers),
+      headers: getPageImageHeaders(page.headers, null, page.url),
       mangaTitle: controller.media.title,
       mediaId: controller.media.id,
       pageLabel:

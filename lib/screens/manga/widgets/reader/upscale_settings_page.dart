@@ -106,7 +106,8 @@ class _UpscaleSettingsPageState extends State<UpscaleSettingsPage> {
         ? pages[_previewPageIndex]
         : null;
     final imageUrl = page?.url ?? widget.controller.media.poster;
-    final headers = page != null ? getPageImageHeaders(page.headers) : null;
+    final headers =
+        page != null ? getPageImageHeaders(page.headers, null, page.url) : null;
 
     _triggerPreview();
 

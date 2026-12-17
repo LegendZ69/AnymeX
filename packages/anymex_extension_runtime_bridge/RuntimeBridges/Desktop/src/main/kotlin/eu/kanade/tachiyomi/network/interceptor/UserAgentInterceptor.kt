@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.network.interceptor
 
+import eu.kanade.tachiyomi.network.NetworkHelper
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -12,7 +13,7 @@ class UserAgentInterceptor(
 
         return if (originalRequest.header("User-Agent").isNullOrEmpty()) {
             val host = originalRequest.url.host
-            val overrideUa = System.getProperty("anymex.ua.$host")
+            val overrideUa = NetworkHelper.getUserAgentForHost(host)
             val ua = if (!overrideUa.isNullOrBlank()) overrideUa else defaultUserAgentProvider()
 
             val newRequest = originalRequest

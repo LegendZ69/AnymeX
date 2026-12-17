@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:path/path.dart' as p;
+import '../../AnymeXBridge.dart';
 import '../RuntimePaths.dart';
 
 class SidecarBridge {
@@ -17,7 +18,7 @@ class SidecarBridge {
   final _tokenToRequestIds = <String, Set<String>>{};
   int _requestId = 0;
 
-  bool get isInitialized => _initialized || _process != null;
+  bool get isInitialized => _initialized && _process != null;
 
   Future<void> _applyPendingUpdate(String bridgeJarPath) async {
     final pendingFile = File('$bridgeJarPath.pending');
@@ -114,6 +115,7 @@ class SidecarBridge {
             'Java executable not found. Please ensure JRE is installed.');
       }
 
+      await AnymeXRuntimeBridge.syncBundledDesktopBridge(bridgeJarPath);
       await _applyPendingUpdate(bridgeJarPath);
       final launchJarPath = await _prepareLaunchJarPath(bridgeJarPath);
 
@@ -164,6 +166,12 @@ class SidecarBridge {
 
       if (identical(_process, proc)) {
         _initialized = true;
+        try {
+          await AnymeXRuntimeBridge.replayCachedNetworkStateToBridge();
+          await AnymeXRuntimeBridge.onBridgeInitialized?.call();
+        } catch (e) {
+          print('[Sidecar] Post-init network state replay failed: $e');
+        }
       }
       if (!initCompleter.isCompleted) {
         initCompleter.complete();

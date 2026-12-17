@@ -1,13 +1,16 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/services/koharu/koharu_ffi.dart';
 import 'package:anymex/services/koharu/koharu_matcher.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
 import 'package:anymex/services/koharu/koharu_native_reader_service.dart';
 import 'package:anymex/services/local_library/local_archive_service.dart';
+import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
+import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -100,8 +103,16 @@ class KoharuBridgeService {
         if (chapter.link != null &&
             chapter.link!.isNotEmpty &&
             remoteSource != null) {
+          if (Get.isRegistered<NetworkManager>()) {
+            await Get.find<NetworkManager>()
+                .syncWebViewCookiesForUrl(remoteSource.baseUrl);
+          }
           final remotePages = await remoteSource.methods.getPageList(
-            DEpisode(episodeNumber: '1', url: chapter.link!),
+            DEpisode(
+              episodeNumber: chapter.number?.toString() ?? '1',
+              name: chapter.title,
+              url: chapter.link!,
+            ),
           );
           if (remotePages.isNotEmpty) {
             final tmpRoot = await getTemporaryDirectory();
@@ -124,7 +135,11 @@ class KoharuBridgeService {
                 );
                 final res = await client.get(
                   Uri.parse(pageUrl.url),
-                  headers: pageUrl.headers,
+                  headers: getPageImageHeaders(
+                    pageUrl.headers,
+                    remoteSource.baseUrl,
+                    pageUrl.url,
+                  ),
                 );
                 if (res.statusCode != 200 || res.bodyBytes.isEmpty) continue;
                 final ext =

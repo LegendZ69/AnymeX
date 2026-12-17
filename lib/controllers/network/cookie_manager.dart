@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anymex_extension_runtime_bridge/AnymeXBridge.dart';
 import 'package:webview_all/webview_all.dart' as webview;
 import 'package:rhttp/rhttp.dart';
 import 'package:anymex/database/kv_helper.dart';
@@ -200,13 +201,10 @@ class CookieManager extends Interceptor {
     try {
       final cookies = await manager.getCookies(domain: Uri.parse("https://$domain"));
       for (final c in cookies) {
-        await manager.setCookie(
-          webview.WebViewCookie(
-            name: c.name,
-            value: '',
-            domain: c.domain,
-            path: c.path,
-          ),
+        await manager.deleteCookie(
+          name: c.name,
+          domain: c.domain,
+          path: c.path,
         );
       }
     } catch (_) {}
@@ -440,6 +438,102 @@ class CookieManager extends Interceptor {
     );
   }
 
+  String getCookieHeaderForUri(Uri uri) {
+    final cookies = getValidCookies(uri);
+    if (cookies.isEmpty) return '';
+    return cookies.map((e) => '${e.name}=${e.value}').join('; ');
+  }
+
+  void saveWebViewCookies(
+    Uri fallbackUrl,
+    Iterable<webview.WebViewCookie> cookies, {
+    bool flushImmediately = true,
+  }) {
+    final now = DateTime.now();
+    final converted = <StoredCookie>[];
+
+    for (final c in cookies) {
+      if (c.name.trim().isEmpty) continue;
+      final rawDomain = c.domain.trim();
+      final hostOnly = rawDomain.isEmpty || !rawDomain.startsWith('.');
+      final domain = normalizeDomain(
+        rawDomain.isNotEmpty ? rawDomain : fallbackUrl.host,
+      );
+      if (domain.isEmpty) continue;
+
+      final sameSite = switch (c.sameSite) {
+        webview.WebViewCookieSameSite.none => CookieSameSite.none,
+        webview.WebViewCookieSameSite.lax => CookieSameSite.lax,
+        webview.WebViewCookieSameSite.strict => CookieSameSite.strict,
+        null => null,
+      };
+
+      // Persist WebView-synced cookies across restarts (session: false) so
+      // login sessions established in the built-in browser keep working after
+      // relaunching the app. Explicit expiry dates are still honored.
+      converted.add(
+        StoredCookie(
+          name: c.name.trim(),
+          value: c.value,
+          domain: domain,
+          hostOnly: hostOnly,
+          path: c.path.isNotEmpty ? c.path : '/',
+          expires: c.expires,
+          secure: c.isSecure ?? false,
+          httpOnly: c.isHttpOnly ?? false,
+          sameSite: sameSite,
+          priority: CookiePriority.medium,
+          partitioned: false,
+          session: false,
+          created: now,
+          lastAccessed: now,
+        ),
+      );
+    }
+
+    if (converted.isEmpty) return;
+    setCookies(converted);
+    if (flushImmediately) {
+      _saveDebounceTimer?.cancel();
+      _persistToDisk();
+    }
+  }
+
+  Future<void> syncAllToRuntimeBridge() async {
+    final valid = allCookies.where((c) => !c.isExpired).toList();
+    if (valid.isEmpty) return;
+
+    final byHost = <String, List<StoredCookie>>{};
+    for (final cookie in valid) {
+      final host = normalizeDomain(cookie.domain);
+      if (host.isEmpty) continue;
+      byHost.putIfAbsent(host, () => <StoredCookie>[]).add(cookie);
+    }
+
+    for (final entry in byHost.entries) {
+      final host = entry.key;
+      final list = entry.value;
+      final cookieString = list.map((c) => '${c.name}=${c.value}').join('; ');
+      final structured = list
+          .map((c) => <String, dynamic>{
+                'name': c.name,
+                'value': c.value,
+                'domain': c.hostOnly ? c.domain : '.${c.domain}',
+                'path': c.path,
+                'isSecure': c.secure,
+                'isHttpOnly': c.httpOnly,
+                if (c.expires != null)
+                  'expires': c.expires!.millisecondsSinceEpoch,
+              })
+          .toList();
+      await AnymeXRuntimeBridge.setCookies(
+        'https://$host',
+        cookieString,
+        cookies: structured,
+      );
+    }
+  }
+
   Future<void> readCookiesFromWebView(
     Uri url,
     webview.WebViewController? controller,
@@ -477,28 +571,7 @@ class CookieManager extends Interceptor {
       } catch (_) {}
     }
 
-    final converted = cookies.map((c) {
-      final domain = normalizeDomain(c.domain.isNotEmpty ? c.domain : url.host);
-
-      return StoredCookie(
-        name: c.name,
-        value: c.value,
-        domain: domain,
-        hostOnly: false,
-        path: c.path.isNotEmpty ? c.path : defaultCookiePath(url),
-        expires: null,
-        secure: false,
-        httpOnly: false,
-        sameSite: null,
-        priority: CookiePriority.medium,
-        partitioned: false,
-        session: true,
-        created: DateTime.now(),
-        lastAccessed: DateTime.now(),
-      );
-    });
-
-    setCookies(converted);
+    saveWebViewCookies(url, cookies);
   }
 
   Future<void> applyCookiesToWebView(

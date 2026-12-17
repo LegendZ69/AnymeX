@@ -392,7 +392,7 @@ class _ReaderViewState extends State<ReaderView> with TickerProviderStateMixin {
           child: SubsamplingImageProvider(
             page: PageUrl(
               page.url,
-              headers: getPageImageHeaders(page.headers),
+              headers: getPageImageHeaders(page.headers, null, page.url),
             ),
             upscaledFileFuture: upscaleFuture,
             width: calculatedWidth,

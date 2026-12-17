@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -104,7 +105,151 @@ class NetworkManager extends GetxController {
     }
   }
 
+  static const _hostUserAgentsKey = 'webview_host_user_agents';
+  final Set<String> _webViewSyncedHosts = <String>{};
+
   final cookieManager = CookieManager();
+
+  Map<String, String> _loadSavedHostUserAgents() {
+    final raw = KvHelper.get<String>(_hostUserAgentsKey, defaultVal: '');
+    if (raw.isEmpty) return <String, String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
+      }
+    } catch (_) {}
+    return <String, String>{};
+  }
+
+  void saveHostUserAgent(String host, String ua) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isEmpty || ua.trim().isEmpty) return;
+    final map = _loadSavedHostUserAgents();
+    if (map[normalized] == ua) return;
+    map[normalized] = ua;
+    KvHelper.set<String>(_hostUserAgentsKey, jsonEncode(map));
+  }
+
+  void removeSavedHostUserAgent(String host) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final map = _loadSavedHostUserAgents();
+    final changed = map.remove(normalized) != null ||
+        map.remove(normalized.replaceFirst('www.', '')) != null;
+    if (changed) {
+      KvHelper.set<String>(_hostUserAgentsKey, jsonEncode(map));
+    }
+    markHostUnsynced(normalized);
+  }
+
+  void markHostSynced(String host) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isNotEmpty) {
+      _webViewSyncedHosts.add('$normalized|/');
+    }
+  }
+
+  void markHostUnsynced(String host) {
+    final normalized = host.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    final bare = normalized.replaceFirst('www.', '');
+    _webViewSyncedHosts.removeWhere(
+      (k) =>
+          k == normalized ||
+          k == bare ||
+          k.startsWith('$normalized|') ||
+          k.startsWith('$bare|'),
+    );
+  }
+
+  /// Pushes all persisted cookies, User-Agents, and DNS config to the runtime bridge.
+  Future<void> syncBridgeNetworkState() async {
+    try {
+      final defaultUa = NetworkKeys.fetchedUserAgent.get<String>('');
+      if (defaultUa.isNotEmpty) {
+        await AnymeXRuntimeBridge.setUserAgent('', defaultUa);
+      }
+      final savedUas = _loadSavedHostUserAgents();
+      for (final entry in savedUas.entries) {
+        if (entry.key.isNotEmpty && entry.value.isNotEmpty) {
+          await AnymeXRuntimeBridge.setUserAgent('https://${entry.key}', entry.value);
+        }
+      }
+      await cookieManager.syncAllToRuntimeBridge();
+      await syncBridgeDns();
+    } catch (e) {
+      debugPrint('Failed to sync bridge network state: $e');
+    }
+  }
+
+  /// Reads cookies directly from the platform WebView cookie store (e.g. macOS
+  /// WKHTTPCookieStore) for [url] and pushes them to both [cookieManager] and
+  /// [AnymeXRuntimeBridge]. Safe to call before chapter/page fetches so logins
+  /// persisted in WKWebView from prior sessions are immediately available.
+  Future<void> syncWebViewCookiesForUrl(
+    String? url, {
+    bool force = false,
+  }) async {
+    if (url == null || url.trim().isEmpty) return;
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return;
+    final host = uri.host.toLowerCase();
+    final pathBucket = uri.path.isEmpty || uri.path == '/'
+        ? '/'
+        : '/${uri.pathSegments.isNotEmpty ? uri.pathSegments.first : ''}';
+    final syncKey = '$host|$pathBucket';
+    if (!force &&
+        _webViewSyncedHosts.contains(syncKey) &&
+        (AnymeXRuntimeBridge.cookiesMap[host]?.isNotEmpty ?? false)) {
+      return;
+    }
+
+    try {
+      final webCookieManager = WebViewCookieManager();
+      final origin = '${uri.scheme}://${uri.host}';
+      final queryUris = <Uri>{
+        Uri.parse(origin),
+        if (uri.path.isNotEmpty && uri.path != '/') uri,
+      };
+      final deduped = <String, WebViewCookie>{};
+      for (final q in queryUris) {
+        try {
+          final list = await webCookieManager.getCookies(domain: q);
+          for (final c in list) {
+            if (c.name.trim().isEmpty) continue;
+            final key = '${c.domain.toLowerCase()}|${c.path}|${c.name}';
+            deduped[key] = c;
+          }
+        } catch (_) {}
+      }
+
+      if (deduped.isNotEmpty) {
+        final cookies = deduped.values.toList();
+        cookieManager.saveWebViewCookies(Uri.parse(origin), cookies);
+        final cookieString =
+            cookies.map((c) => '${c.name}=${c.value}').join('; ');
+        final structured = cookies
+            .map((c) => <String, dynamic>{
+                  'name': c.name,
+                  'value': c.value,
+                  'domain': c.domain.isNotEmpty ? c.domain : uri.host,
+                  'path': c.path.isNotEmpty ? c.path : '/',
+                  'isSecure': c.isSecure ?? false,
+                  'isHttpOnly': c.isHttpOnly ?? false,
+                  if (c.expires != null)
+                    'expires': c.expires!.millisecondsSinceEpoch,
+                })
+            .toList();
+        await AnymeXRuntimeBridge.setCookies(
+          origin,
+          cookieString,
+          cookies: structured,
+        );
+      }
+      _webViewSyncedHosts.add(syncKey);
+    } catch (_) {}
+  }
 
   void reinitialize() {
     try {

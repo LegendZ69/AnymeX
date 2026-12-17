@@ -14,7 +14,10 @@ class AnymeXRuntimeBridge {
   static const _channel = MethodChannel('anymeXBridge');
 
   static final Map<String, String> cookiesMap = {};
+  static final Map<String, List<Map<String, dynamic>>> structuredCookiesMap = {};
   static final Map<String, String> userAgentMap = {};
+  static Future<void> Function()? onBridgeInitialized;
+  static Future<void> Function(String url)? onEnsureCookiesForUrl;
   static Future<bool> Function(String url)? onSolveCloudflare;
   static bool _handlerSetUp = false;
 
@@ -190,6 +193,7 @@ class AnymeXRuntimeBridge {
 
     final bridgeFile = File(bridgePath);
     if (!Platform.isAndroid && !Platform.isIOS) {
+      await syncBundledDesktopBridge(bridgePath);
       await RuntimeDownloader.applyPendingBridgeUpdate(bridgePath);
     }
 
@@ -326,15 +330,137 @@ class AnymeXRuntimeBridge {
     }
   }
 
+  static Future<void> syncBundledDesktopBridge(String targetBridgePath) async {
+    if (!Platform.isMacOS) return;
+    try {
+      final resourcesDir = p.normalize(
+        p.join(p.dirname(Platform.resolvedExecutable), '..', 'Resources'),
+      );
+      final bundledJar = File(p.join(resourcesDir, 'anymex_desktop_runtime.jar'));
+      if (!await bundledJar.exists()) return;
+      if (!await RuntimeDownloader.isValidZip(bundledJar, minBytes: 1024 * 1024)) {
+        return;
+      }
+
+      final bundledShaFile = File(p.join(resourcesDir, 'anymex_desktop_runtime.sha256'));
+      String bundledMarker;
+      if (await bundledShaFile.exists()) {
+        bundledMarker = (await bundledShaFile.readAsString()).trim().split(RegExp(r'\s+')).first;
+      } else {
+        final stat = await bundledJar.stat();
+        bundledMarker = '${stat.size}_${stat.modified.millisecondsSinceEpoch}';
+      }
+
+      final targetFile = File(targetBridgePath);
+      final markerFile = File(p.join(p.dirname(targetBridgePath), '.bundled_bridge_sha256'));
+      final installedMarker = await markerFile.exists()
+          ? (await markerFile.readAsString()).trim()
+          : '';
+
+      if (await targetFile.exists() && installedMarker == bundledMarker) {
+        return;
+      }
+
+      await targetFile.parent.create(recursive: true);
+      final tmpFile = File('$targetBridgePath.bundled.tmp');
+      if (await tmpFile.exists()) {
+        await tmpFile.delete();
+      }
+      await bundledJar.copy(tmpFile.path);
+      await tmpFile.rename(targetBridgePath);
+      await markerFile.writeAsString(bundledMarker);
+
+      final metadataFile = File(p.join(p.dirname(targetBridgePath), 'metadata.json'));
+      if (!await metadataFile.exists()) {
+        await metadataFile.writeAsString(jsonEncode({
+          'version': 'bundled',
+          'title': 'Bundled Desktop Runtime',
+        }));
+      }
+      Logger.log('Updated desktop runtime bridge JAR from app bundle ($bundledMarker)');
+    } catch (e) {
+      Logger.log('syncBundledDesktopBridge skipped: $e');
+    }
+  }
+
+  /// Replays any cached cookies and User-Agents into the running bridge.
+  static Future<void> replayCachedNetworkStateToBridge() async {
+    if (!isSupportedPlatform) return;
+    if (!Platform.isAndroid && !BridgeDispatcher().isInitialized) return;
+
+    for (final entry in Map<String, String>.from(userAgentMap).entries) {
+      final host = entry.key;
+      final ua = entry.value;
+      if (ua.isEmpty) continue;
+      final url = host == 'default' ? '' : 'https://$host';
+      try {
+        if (Platform.isAndroid) {
+          await _channel.invokeMethod<void>('setUserAgent', {
+            'url': url,
+            'userAgent': ua,
+          });
+        } else {
+          await BridgeDispatcher().invokeMethod('setUserAgent', {
+            'url': url,
+            'userAgent': ua,
+          });
+        }
+      } catch (e) {
+        Logger.log('replay setUserAgent ($host) failed: $e');
+      }
+    }
+
+    final hosts = <String>{
+      ...cookiesMap.keys,
+      ...structuredCookiesMap.keys,
+    };
+    for (final host in hosts) {
+      final cookieString = cookiesMap[host] ?? '';
+      final structured = structuredCookiesMap[host];
+      if (cookieString.isEmpty && (structured == null || structured.isEmpty)) {
+        continue;
+      }
+      final url = 'https://$host';
+      try {
+        if (Platform.isAndroid) {
+          await _channel.invokeMethod<void>('setCookies', {
+            'url': url,
+            'cookieString': cookieString,
+          });
+        } else {
+          await BridgeDispatcher().invokeMethod('setCookies', {
+            'url': url,
+            'cookieString': cookieString,
+            if (structured != null && structured.isNotEmpty)
+              'cookies': structured,
+          });
+        }
+      } catch (e) {
+        Logger.log('replay setCookies ($host) failed: $e');
+      }
+    }
+  }
+
   /// Pushes a set of cookies for the given [url] into the native OkHttp
   /// CookieJar used by all extensions (Aniyomi, CloudStream, Kotatsu).
   /// [url]          – origin URL the cookies belong to.
-  /// [cookieString] – the raw `Set-Cookie` / `Cookie` header string,
-  static Future<void> setCookies(String url, String cookieString) async {
+  /// [cookieString] – the raw `Set-Cookie` / `Cookie` header string.
+  /// [cookies]      – optional structured cookie metadata preserving domain,
+  ///                  path, secure, httpOnly, and expiry attributes.
+  static Future<void> setCookies(
+    String url,
+    String cookieString, {
+    List<Map<String, dynamic>>? cookies,
+  }) async {
     try {
-      final host = Uri.parse(url).host;
+      final host = Uri.parse(url).host.toLowerCase();
       if (host.isNotEmpty) {
-        cookiesMap[host] = cookieString;
+        if (cookieString.isNotEmpty) {
+          cookiesMap[host] = cookieString;
+        }
+        if (cookies != null && cookies.isNotEmpty) {
+          structuredCookiesMap[host] = List<Map<String, dynamic>>.from(cookies);
+        }
       }
     } catch (_) {}
     if (!isSupportedPlatform) return;
@@ -348,10 +474,12 @@ class AnymeXRuntimeBridge {
         Logger.log('setCookies failed: $e');
       }
     } else {
+      if (!BridgeDispatcher().isInitialized) return;
       try {
         await BridgeDispatcher().invokeMethod('setCookies', {
           'url': url,
           'cookieString': cookieString,
+          if (cookies != null && cookies.isNotEmpty) 'cookies': cookies,
         });
       } catch (e) {
         Logger.log('setCookies (desktop) failed: $e');
@@ -361,13 +489,17 @@ class AnymeXRuntimeBridge {
 
   /// Updates the User-Agent that all extensions will use when making requests
   /// to the given [url]'s domain.
-  /// [url]       – origin URL whose domain this UA should apply to.
+  /// [url]       – origin URL whose domain this UA should apply to (or empty for default).
   /// [userAgent] – the User-Agent string captured from the WebView solve.
   static Future<void> setUserAgent(String url, String userAgent) async {
     try {
-      final host = Uri.parse(url).host;
-      if (host.isNotEmpty) {
-        userAgentMap[host] = userAgent;
+      if (url.isEmpty) {
+        userAgentMap['default'] = userAgent;
+      } else {
+        final host = Uri.parse(url).host.toLowerCase();
+        if (host.isNotEmpty) {
+          userAgentMap[host] = userAgent;
+        }
       }
     } catch (_) {}
     if (!isSupportedPlatform) return;
@@ -381,6 +513,7 @@ class AnymeXRuntimeBridge {
         Logger.log('setUserAgent failed: $e');
       }
     } else {
+      if (!BridgeDispatcher().isInitialized) return;
       try {
         await BridgeDispatcher().invokeMethod('setUserAgent', {
           'url': url,
@@ -428,15 +561,18 @@ class AnymeXRuntimeBridge {
   static Future<void> clearCookies([String? url]) async {
     try {
       if (url != null && url.isNotEmpty) {
-        final host = Uri.parse(url).host;
+        final host = Uri.parse(url).host.toLowerCase();
         if (host.isNotEmpty) {
           cookiesMap.remove(host);
           cookiesMap.remove(host.replaceFirst('www.', ''));
+          structuredCookiesMap.remove(host);
+          structuredCookiesMap.remove(host.replaceFirst('www.', ''));
           userAgentMap.remove(host);
           userAgentMap.remove(host.replaceFirst('www.', ''));
         }
       } else {
         cookiesMap.clear();
+        structuredCookiesMap.clear();
         userAgentMap.clear();
       }
     } catch (_) {}
@@ -448,6 +584,7 @@ class AnymeXRuntimeBridge {
         Logger.log('clearCookies failed: $e');
       }
     } else {
+      if (!BridgeDispatcher().isInitialized) return;
       try {
         await BridgeDispatcher().invokeMethod('clearCookies', {'url': url});
       } catch (e) {

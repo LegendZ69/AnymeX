@@ -393,6 +393,7 @@ class ActiveMangaDownloadTask {
   MangaDownloadStatus status;
   double progress;
   String? errorMessage;
+  String? chapterDirPath;
   OfflineMedia? media;
 
   ActiveMangaDownloadTask({
@@ -403,6 +404,7 @@ class ActiveMangaDownloadTask {
     this.status = MangaDownloadStatus.queued,
     this.progress = 0.0,
     this.errorMessage,
+    this.chapterDirPath,
     this.media,
   });
 
@@ -414,6 +416,7 @@ class ActiveMangaDownloadTask {
         'status': status.index,
         'progress': progress,
         'errorMessage': errorMessage,
+        if (chapterDirPath != null) 'chapterDirPath': chapterDirPath,
         if (media != null) 'media': media!.toJson(),
       };
 
@@ -426,16 +429,63 @@ class ActiveMangaDownloadTask {
         status: MangaDownloadStatus.values[json['status'] as int? ?? 0],
         progress: (json['progress'] as num? ?? 0.0).toDouble(),
         errorMessage: json['errorMessage'] as String?,
+        chapterDirPath: json['chapterDirPath'] as String?,
         media: json['media'] != null
             ? OfflineMedia.fromJson(json['media'] as Map<String, dynamic>)
             : null,
       );
 
+  static String cleanChapterTitle(String? rawTitle) {
+    if (rawTitle == null) return '';
+    return rawTitle.replaceFirst(RegExp(r'^[\s🔒🔓🔑]+'), '').trim();
+  }
+
+  static String buildChapterFolderName(
+    Chapter chapter, {
+    bool disambiguateWithLink = false,
+  }) {
+    final cleanedTitle = cleanChapterTitle(chapter.title);
+    final num = chapter.number;
+    final numLabel =
+        num != null ? 'Ch. ${num % 1 == 0 ? num.toInt() : num}' : null;
+
+    String baseName;
+    if (cleanedTitle.isNotEmpty) {
+      final isGenericNumTitle = num != null &&
+          RegExp(
+            r'^(?:ch\.?|chapter)\s*' +
+                RegExp.escape('${num % 1 == 0 ? num.toInt() : num}') +
+                r'$',
+            caseSensitive: false,
+          ).hasMatch(cleanedTitle);
+      baseName = isGenericNumTitle && numLabel != null ? numLabel : cleanedTitle;
+    } else {
+      baseName = numLabel ?? 'Chapter';
+    }
+
+    final sanitized = DownloadPaths.sanitizeSegment(baseName);
+    if (disambiguateWithLink &&
+        chapter.link != null &&
+        chapter.link!.trim().isNotEmpty) {
+      final suffix = ' [${DownloadPaths.shortIdHash(chapter.link!.trim())}]';
+      final combined = '$sanitized$suffix';
+      if (combined.length <= DownloadPaths.maxTitleSegmentLength) {
+        return combined;
+      }
+      return DownloadPaths.truncateSegment(sanitized, preserveSuffix: suffix);
+    }
+    return sanitized;
+  }
+
   String get chapterDisplay {
+    final cleaned = cleanChapterTitle(chapter.title);
+    if (cleaned.isNotEmpty) return cleaned;
     final num = chapter.number;
     if (num != null) return 'Ch. ${num % 1 == 0 ? num.toInt() : num}';
-    return chapter.title ?? 'Chapter';
+    return 'Chapter';
   }
+
+  String get chapterFolderName => buildChapterFolderName(chapter);
 }
 
 enum DownloadItemStatus {

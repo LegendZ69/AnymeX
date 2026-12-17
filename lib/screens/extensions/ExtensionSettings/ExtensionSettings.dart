@@ -144,30 +144,38 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
         final manager = webview.WebViewCookieManager();
         final cookies = await manager.getCookies(domain: Uri.parse('https://$host'));
         for (final c in cookies) {
-          await manager.setCookie(
-            webview.WebViewCookie(
+          try {
+            await manager.deleteCookie(
               name: c.name,
-              value: '',
               domain: c.domain,
               path: c.path,
-            ),
-          );
+            );
+          } catch (_) {
+            try {
+              await manager.setCookie(
+                webview.WebViewCookie(
+                  name: c.name,
+                  value: '',
+                  domain: c.domain,
+                  path: c.path,
+                ),
+              );
+            } catch (_) {}
+          }
         }
       } catch (_) {}
     }
 
     try {
       if (host.isNotEmpty) {
-        AnymeXRuntimeBridge.cookiesMap.remove(host);
-        AnymeXRuntimeBridge.cookiesMap.remove(cleanHost);
-        AnymeXRuntimeBridge.userAgentMap.remove(host);
-        AnymeXRuntimeBridge.userAgentMap.remove(cleanHost);
+        if (Get.isRegistered<NetworkManager>()) {
+          Get.find<NetworkManager>().removeSavedHostUserAgent(host);
+        }
       }
     } catch (_) {}
 
     try {
-      await const MethodChannel('anymeXBridge')
-          .invokeMethod('clearCookies', {'url': baseUrl});
+      await AnymeXRuntimeBridge.clearCookies(baseUrl);
     } catch (_) {}
   }
 

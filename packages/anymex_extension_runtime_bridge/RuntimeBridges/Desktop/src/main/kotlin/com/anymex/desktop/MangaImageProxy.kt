@@ -104,6 +104,11 @@ object MangaImageProxy {
         try {
             val reader = client.getInputStream().bufferedReader()
             val firstLine = reader.readLine() ?: return
+            // Drain incoming HTTP request headers so closing the socket does not trigger TCP RST.
+            while (true) {
+                val headerLine = reader.readLine() ?: break
+                if (headerLine.isEmpty()) break
+            }
             if (!firstLine.startsWith("GET ")) {
                 sendError(client.getOutputStream(), 400, "Bad Request")
                 return
@@ -134,6 +139,7 @@ object MangaImageProxy {
             out.write("Content-Type: ${responseData.contentType}\r\n".toByteArray())
             out.write("Content-Length: ${responseData.bytes.size}\r\n".toByteArray())
             out.write("Access-Control-Allow-Origin: *\r\n".toByteArray())
+            out.write("Connection: close\r\n".toByteArray())
             out.write("\r\n".toByteArray())
             out.write(responseData.bytes)
             out.flush()
@@ -149,11 +155,14 @@ object MangaImageProxy {
 
     private fun sendError(out: OutputStream, code: Int, message: String) {
         try {
+            val bodyBytes = message.toByteArray()
             out.write("HTTP/1.1 $code $message\r\n".toByteArray())
             out.write("Content-Type: text/plain\r\n".toByteArray())
+            out.write("Content-Length: ${bodyBytes.size}\r\n".toByteArray())
             out.write("Access-Control-Allow-Origin: *\r\n".toByteArray())
+            out.write("Connection: close\r\n".toByteArray())
             out.write("\r\n".toByteArray())
-            out.write(message.toByteArray())
+            out.write(bodyBytes)
             out.flush()
         } catch (e: Exception) {}
     }
@@ -200,11 +209,16 @@ object MangaImageProxy {
                         throw e
                     }
                 }
-                if (response.isSuccessful) {
-                    val bytes = response.body.bytes()
-                    val contentType = response.body.contentType()?.toString() ?: "image/jpeg"
-                    ResponseData(bytes, contentType)
-                } else null
+                response.use { res ->
+                    if (res.isSuccessful) {
+                        val bytes = res.body.bytes()
+                        val contentType = res.body.contentType()?.toString() ?: "image/jpeg"
+                        ResponseData(bytes, contentType)
+                    } else {
+                        System.err.println("[ERROR] MangaImageProxy HTTP ${res.code} for source=$sourceId url=$imageUrl")
+                        null
+                    }
+                }
             } catch (e: Exception) {
                 System.err.println("[ERROR] fetchImage failed in proxy: ${e.message}")
                 e.printStackTrace()

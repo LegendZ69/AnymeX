@@ -93,7 +93,8 @@ class _FullscreenUpscalePreviewState extends State<FullscreenUpscalePreview> {
         ? pages[_previewPageIndex]
         : null;
     final imageUrl = page?.url ?? widget.controller.media.poster;
-    final headers = page != null ? getPageImageHeaders(page.headers) : null;
+    final headers =
+        page != null ? getPageImageHeaders(page.headers, null, page.url) : null;
 
     _triggerPreview();
 

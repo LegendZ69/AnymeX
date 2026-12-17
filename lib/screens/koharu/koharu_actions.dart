@@ -619,7 +619,7 @@ Future<void> _sendCurrentReaderPage(
     if (await localFile.exists()) {
       bytes = await localFile.readAsBytes();
     } else {
-      final headers = getPageImageHeaders(page.headers);
+      final headers = getPageImageHeaders(page.headers, null, page.url);
       final res = await http.get(Uri.parse(page.url), headers: headers);
       if (res.statusCode == 200) bytes = res.bodyBytes;
     }

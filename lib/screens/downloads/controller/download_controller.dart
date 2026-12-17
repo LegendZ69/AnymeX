@@ -7,6 +7,7 @@ import 'dart:math';
 import 'dart:collection';
 import 'dart:ui';
 
+import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
@@ -196,18 +197,79 @@ class DownloadController extends GetxController {
     return const DownloadItemState(status: DownloadItemStatus.notDownloaded);
   }
 
+  static bool _isRemoteChapterLink(String? link) {
+    if (link == null) return false;
+    final trimmed = link.trim();
+    if (trimmed.isEmpty) return false;
+    // Local paths created by orphan folder recovery look like /Users/... or C:\...
+    if (trimmed.startsWith('/') && FileSystemEntity.typeSync(trimmed) != FileSystemEntityType.notFound) {
+      return false;
+    }
+    if (RegExp(r'^[A-Za-z]:[\\/]').hasMatch(trimmed)) return false;
+    return true;
+  }
+
+  static bool chaptersMatch(
+    Chapter candidate, {
+    double? number,
+    String? link,
+    String? title,
+  }) {
+    if (_isRemoteChapterLink(candidate.link) && _isRemoteChapterLink(link)) {
+      return candidate.link!.trim() == link!.trim();
+    }
+    final candTitle =
+        ActiveMangaDownloadTask.cleanChapterTitle(candidate.title).toLowerCase();
+    final targetTitle =
+        ActiveMangaDownloadTask.cleanChapterTitle(title).toLowerCase();
+    if (candTitle.isNotEmpty && targetTitle.isNotEmpty) {
+      if (candTitle == targetTitle) {
+        return true;
+      }
+      // If both have distinct meaningful titles (e.g. "第1話 -1" vs "第1話 -2"),
+      // do not falsely match them just because their parsed numbers are equal.
+      final candNum = candidate.number;
+      final isCandGeneric = candNum != null &&
+          RegExp(
+            r'^(?:ch\.?|chapter)\s*' +
+                RegExp.escape('${candNum % 1 == 0 ? candNum.toInt() : candNum}') +
+                r'$',
+          ).hasMatch(candTitle);
+      final isTargetGeneric = number != null &&
+          RegExp(
+            r'^(?:ch\.?|chapter)\s*' +
+                RegExp.escape('${number % 1 == 0 ? number.toInt() : number}') +
+                r'$',
+          ).hasMatch(targetTitle);
+      if (!isCandGeneric && !isTargetGeneric) {
+        return false;
+      }
+    }
+    return candidate.number == number;
+  }
+
   DownloadItemState getChapterState(
     String ext,
     String title,
-    double? chapterNum,
-  ) {
-    if (isChapterDownloaded(ext, title, chapterNum)) {
+    double? chapterNum, {
+    String? chapterLink,
+    String? chapterTitle,
+  }) {
+    if (isChapterDownloaded(
+      ext,
+      title,
+      chapterNum,
+      chapterLink: chapterLink,
+      chapterTitle: chapterTitle,
+    )) {
       return const DownloadItemState(status: DownloadItemStatus.downloaded);
     }
     final active = getActiveMangaTask(
       ext: ext,
       title: title,
       chapterNum: chapterNum,
+      chapterLink: chapterLink,
+      chapterTitle: chapterTitle,
     );
     if (active != null) {
       if (active.status == MangaDownloadStatus.downloading) {
@@ -249,10 +311,19 @@ class DownloadController extends GetxController {
   bool isChapterDownloaded(
     String ext,
     String title,
-    double? chapterNum,
-  ) {
+    double? chapterNum, {
+    String? chapterLink,
+    String? chapterTitle,
+  }) {
     final chs = getDownloadedChapters(ext, title);
-    return chs.any((c) => c.chapter.number == chapterNum);
+    return chs.any(
+      (c) => chaptersMatch(
+        c.chapter,
+        number: chapterNum,
+        link: chapterLink,
+        title: chapterTitle,
+      ),
+    );
   }
 
   static Source? findMatchingSource(
@@ -311,6 +382,8 @@ class DownloadController extends GetxController {
     required String ext,
     required String title,
     required double? chapterNum,
+    String? chapterLink,
+    String? chapterTitle,
   }) {
     final sExt = MediaDownloader.sanitizePathSegment(ext).toLowerCase();
     final sTitle = MediaDownloader.sanitizePathSegment(title).toLowerCase();
@@ -319,7 +392,12 @@ class DownloadController extends GetxController {
           t.mediaTitle.toLowerCase() == sTitle &&
           (t.extensionName.toLowerCase() == sExt ||
               t.extensionName.toLowerCase() == 'anymex') &&
-          t.chapter.number == chapterNum &&
+          chaptersMatch(
+            t.chapter,
+            number: chapterNum,
+            link: chapterLink,
+            title: chapterTitle,
+          ) &&
           t.status != MangaDownloadStatus.completed &&
           t.status != MangaDownloadStatus.cancelled,
     );
@@ -625,11 +703,20 @@ class DownloadController extends GetxController {
   }
 
   Future<void> _onForegroundMangaTaskFinished(
-      ActiveMangaDownloadTask task, int pageCount) async {
-    final mediaDir =
-        await _getMangaMediaDirPath(task.mediaTitle, task.extensionName);
-    final chapterDir = Directory(p.join(
-        mediaDir, MediaDownloader.sanitizePathSegment(task.chapterDisplay)));
+      ActiveMangaDownloadTask task, int pageCount,
+      {String? chapterDirPath}) async {
+    final mediaDir = await _getMangaMediaDirPath(
+      task.mediaTitle,
+      task.extensionName,
+      mediaId: task.media?.mediaId,
+    );
+    final resolvedChapterPath = chapterDirPath ??
+        task.chapterDirPath ??
+        p.join(
+          mediaDir,
+          MediaDownloader.sanitizePathSegment(task.chapterFolderName),
+        );
+    final chapterDir = Directory(resolvedChapterPath);
     await _writeChapterMeta(task, chapterDir.path, pageCount);
     await _loadIndex();
     _notifyDownloadComplete(
@@ -1266,7 +1353,12 @@ class DownloadController extends GetxController {
     activeMangaTasks.removeWhere((t) =>
         t.mediaTitle.toLowerCase() == sanitizedTitle.toLowerCase() &&
         t.extensionName.toLowerCase() == sanitizedExt.toLowerCase() &&
-        t.chapter.number == chapter.number &&
+        chaptersMatch(
+          t.chapter,
+          number: chapter.number,
+          link: chapter.link,
+          title: chapter.title,
+        ) &&
         t.status == MangaDownloadStatus.failed);
 
     final chapterNum = chapter.number?.toString() ?? '0';
@@ -1299,6 +1391,69 @@ class DownloadController extends GetxController {
     }
   }
 
+  Future<Directory> _resolveChapterDir(
+    String mediaDir,
+    ActiveMangaDownloadTask task,
+  ) async {
+    final defaultFolder =
+        MediaDownloader.sanitizePathSegment(task.chapterFolderName);
+    final candidatePath = p.join(mediaDir, defaultFolder);
+
+    // Check if another chapter (with a different link) already claimed this folder.
+    final existingChapters =
+        getDownloadedChapters(task.extensionName, task.mediaTitle);
+    final occupiedByOther = existingChapters.any(
+      (c) =>
+          p.normalize(c.imageDir) == p.normalize(candidatePath) &&
+          !chaptersMatch(
+            c.chapter,
+            number: task.chapter.number,
+            link: task.chapter.link,
+            title: task.chapter.title,
+          ),
+    );
+    final claimedByActive = activeMangaTasks.any(
+      (t) =>
+          t.taskId != task.taskId &&
+          t.chapterDirPath != null &&
+          p.normalize(t.chapterDirPath!) == p.normalize(candidatePath) &&
+          !chaptersMatch(
+            t.chapter,
+            number: task.chapter.number,
+            link: task.chapter.link,
+            title: task.chapter.title,
+          ),
+    );
+
+    if (occupiedByOther || claimedByActive) {
+      final disambiguated = MediaDownloader.sanitizePathSegment(
+        ActiveMangaDownloadTask.buildChapterFolderName(
+          task.chapter,
+          disambiguateWithLink: true,
+        ),
+      );
+      return Directory(p.join(mediaDir, disambiguated));
+    }
+    return Directory(candidatePath);
+  }
+
+  String _formatDownloadError(Object error) {
+    var msg = error.toString().trim();
+    for (final prefix in const [
+      'MediaDownloaderException: Download failed (',
+      'DownloadPoolException: ',
+      'Exception: ',
+    ]) {
+      if (msg.startsWith(prefix)) {
+        msg = msg.substring(prefix.length);
+        if (prefix.endsWith('(') && msg.endsWith(')')) {
+          msg = msg.substring(0, msg.length - 1);
+        }
+      }
+    }
+    return msg.trim();
+  }
+
   Future<void> _runChapterDownload({
     required ActiveMangaDownloadTask task,
     required Source source,
@@ -1316,8 +1471,20 @@ class DownloadController extends GetxController {
         return;
       }
 
+      // Ensure any login/Cloudflare cookies stored in the built-in WebView
+      // (including sessions persisted from earlier launches) are synced into
+      // the runtime bridge before fetching pages.
+      if (Get.isRegistered<NetworkManager>()) {
+        await Get.find<NetworkManager>()
+            .syncWebViewCookiesForUrl(source.baseUrl);
+      }
+
       final pages = await source.methods.getPageList(
-        DEpisode(episodeNumber: '1', url: chapterUrl),
+        DEpisode(
+          episodeNumber: task.chapter.number?.toString() ?? '1',
+          name: task.chapter.title,
+          url: chapterUrl,
+        ),
       );
 
       if (pages.isEmpty) {
@@ -1331,22 +1498,24 @@ class DownloadController extends GetxController {
       task.status = MangaDownloadStatus.downloading;
       activeMangaTasks.refresh();
 
-      final mediaDir =
-          await _getMangaMediaDirPath(task.mediaTitle, task.extensionName);
-      final chapterDir = Directory(p.join(
-        mediaDir,
-        MediaDownloader.sanitizePathSegment(task.chapterDisplay),
-      ));
+      final mediaDir = await _getMangaMediaDirPath(
+        task.mediaTitle,
+        task.extensionName,
+        mediaId: task.media?.mediaId,
+      );
+      final chapterDir = await _resolveChapterDir(mediaDir, task);
+      task.chapterDirPath = chapterDir.path;
 
       await chapterDir.create(recursive: true);
 
-      final pageUrls = pages.map((page) {
+      final pageUrls = pages.asMap().entries.map((entry) {
+        final idx = entry.key;
+        final page = entry.value;
         final ext = _imageExtension(page.url);
-        final idx = pages.indexOf(page);
         final fileName = 'page_${(idx + 1).toString().padLeft(3, '0')}$ext';
         final Map<String, String> rawHeaders =
             page.headers?.map((k, v) => MapEntry(k, v.toString())) ?? {};
-        final headers = getPageImageHeaders(rawHeaders, source.baseUrl);
+        final headers = getPageImageHeaders(rawHeaders, source.baseUrl, page.url);
         return dl.PageUrl(
           url: page.url,
           headers: headers,
@@ -1378,11 +1547,21 @@ class DownloadController extends GetxController {
       _lastProgressUpdate.remove(task.taskId);
       task.status = MangaDownloadStatus.completed;
       task.progress = 1.0;
-      await _onForegroundMangaTaskFinished(task, pages.length);
+      await _onForegroundMangaTaskFinished(
+        task,
+        pages.length,
+        chapterDirPath: chapterDir.path,
+      );
     } catch (e) {
+      final cleanError = _formatDownloadError(e);
       task.status = MangaDownloadStatus.failed;
-      task.errorMessage = e.toString();
-      snackBar(Get.context!.l10n.downloadFailed(task.chapterDisplay.toString()));
+      task.errorMessage = cleanError;
+      snackBar(
+        cleanError.isNotEmpty
+            ? Get.context!.l10n
+                .downloadFailed2('${task.chapterDisplay}: $cleanError')
+            : Get.context!.l10n.downloadFailed(task.chapterDisplay.toString()),
+      );
     } finally {
       activeMangaTasks.refresh();
       _saveMangaActiveTasks();
@@ -1390,7 +1569,12 @@ class DownloadController extends GetxController {
   }
 
   String _imageExtension(String url) {
-    final lower = url.toLowerCase().split('?').first;
+    final uri = Uri.tryParse(url);
+    final effectiveUrl =
+        (uri != null && uri.queryParameters['imageUrl']?.isNotEmpty == true)
+            ? uri.queryParameters['imageUrl']!
+            : url;
+    final lower = effectiveUrl.toLowerCase().split('#').first.split('?').first;
     for (final ext in ['.jpg', '.jpeg', '.png', '.webp', '.gif']) {
       if (lower.endsWith(ext)) return ext;
     }
@@ -1420,34 +1604,39 @@ class DownloadController extends GetxController {
       meta = const DownloadedMangaMeta(chapters: []);
     }
 
-    final chapterNum = task.chapter.number;
-    final alreadyExists = meta.chapters.any(
-      (c) => c.chapter.number == chapterNum,
+    final existingIdx = meta.chapters.indexWhere(
+      (c) => chaptersMatch(
+        c.chapter,
+        number: task.chapter.number,
+        link: task.chapter.link,
+        title: task.chapter.title,
+      ),
     );
 
-    if (!alreadyExists) {
-      final updatedChapters = [
-        ...meta.chapters,
-        DownloadedChapterMeta(
-          chapter: task.chapter
-            ..localPath = imageDir
-            ..link =
-                (task.chapter.link != null && task.chapter.link!.isNotEmpty)
-                    ? task.chapter.link
-                    : imageDir,
-          imageDir: imageDir,
-          pageCount: pageCount,
-          downloadedAt: DateTime.now().millisecondsSinceEpoch,
-        ),
-      ];
-      updatedChapters.sort(
-          (a, b) => (a.chapter.number ?? 0).compareTo(b.chapter.number ?? 0));
-      meta = DownloadedMangaMeta(
-        chapters: updatedChapters,
-        media: meta.media ?? task.media,
-        layoutVersion: meta.layoutVersion,
-      );
+    final newEntry = DownloadedChapterMeta(
+      chapter: task.chapter
+        ..localPath = imageDir
+        ..link = (task.chapter.link != null && task.chapter.link!.isNotEmpty)
+            ? task.chapter.link
+            : imageDir,
+      imageDir: imageDir,
+      pageCount: pageCount,
+      downloadedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+
+    final updatedChapters = [...meta.chapters];
+    if (existingIdx != -1) {
+      updatedChapters[existingIdx] = newEntry;
+    } else {
+      updatedChapters.add(newEntry);
     }
+    updatedChapters.sort(
+        (a, b) => (a.chapter.number ?? 0).compareTo(b.chapter.number ?? 0));
+    meta = DownloadedMangaMeta(
+      chapters: updatedChapters,
+      media: meta.media ?? task.media,
+      layoutVersion: meta.layoutVersion,
+    );
 
     await metaFile.writeAsString(
       jsonEncode(meta.toJson(rootPath: root.path)),
@@ -2042,6 +2231,35 @@ class DownloadController extends GetxController {
     }
   }
 
+  static Future<bool> isFlatMediaDir(Directory candidate, String type) async {
+    if (await File(p.join(candidate.path, 'metadata.json')).exists()) {
+      return true;
+    }
+    await for (final child in candidate.list(followLinks: false)) {
+      if (type == 'Anime' && child is File) {
+        final extName = p.extension(child.path).toLowerCase();
+        if (['.mp4', '.mkv', '.avi', '.webm', '.mov', '.ts', '.m3u8']
+            .contains(extName)) {
+          return true;
+        }
+      } else if (type == 'Manga' && child is Directory) {
+        final hasImages = await child.list(followLinks: false).any((e) =>
+            e is File &&
+            ['.png', '.jpg', '.jpeg', '.webp', '.gif']
+                .contains(p.extension(e.path).toLowerCase()));
+        if (hasImages) return true;
+      }
+    }
+    return false;
+  }
+
+  static Future<bool> _hasDirectImageFiles(Directory dir) async {
+    return dir.list(followLinks: false).any((e) =>
+        e is File &&
+        ['.png', '.jpg', '.jpeg', '.webp', '.gif']
+            .contains(p.extension(e.path).toLowerCase()));
+  }
+
   Future<void> _consolidateDownloads() async {
     try {
       final root = await _getRootDir();
@@ -2052,16 +2270,30 @@ class DownloadController extends GetxController {
         if (!await typeDir.exists()) continue;
 
         final extEntities = await typeDir.list().toList();
-        final extDirs = extEntities.whereType<Directory>().toList();
+        final allTopDirs = extEntities.whereType<Directory>().toList();
 
-        for (final extDir in extDirs) {
+        // Only consider legacy extension directories (Layout v1). Layout v2
+        // stores media titles directly under Downloads/<type>/<Title>/, where
+        // child directories are manga chapters (e.g. Ch. 1), NOT media folders.
+        final legacyExtDirs = <Directory>[];
+        for (final dir in allTopDirs) {
+          final name = p.basename(dir.path);
+          if (name == 'AnymeX') continue;
+          if (await isFlatMediaDir(dir, type)) continue;
+          legacyExtDirs.add(dir);
+        }
+
+        for (final extDir in legacyExtDirs) {
           final extName = p.basename(extDir.path);
-          if (extName == 'AnymeX') continue;
 
           final mediaEntities = await extDir.list().toList();
           final mediaDirs = mediaEntities.whereType<Directory>().toList();
 
           for (final mediaDir in mediaDirs) {
+            // Never mistake a chapter image folder for a media directory.
+            if (type == 'Manga' && await _hasDirectImageFiles(mediaDir)) {
+              continue;
+            }
             final folderName = p.basename(mediaDir.path);
             final metaFile = File(p.join(mediaDir.path, 'metadata.json'));
             bool isMetadataMedia = false;
@@ -2083,7 +2315,7 @@ class DownloadController extends GetxController {
             final hasUnified = await unifiedDir.exists();
 
             bool hasMatchingFolderInOtherExt = false;
-            for (final otherExtDir in extDirs) {
+            for (final otherExtDir in legacyExtDirs) {
               if (otherExtDir.path == extDir.path) continue;
               final matchingDir =
                   Directory(p.join(otherExtDir.path, folderName));
@@ -2320,7 +2552,14 @@ class DownloadController extends GetxController {
 
       if (await sourceDir.exists()) {
         try {
-          await sourceDir.delete(recursive: true);
+          // Only delete sourceDir if nothing meaningful remains inside it.
+          final remaining = await sourceDir.list(followLinks: false).toList();
+          final nonSystem = remaining
+              .where((e) => p.basename(e.path) != '.nomedia')
+              .toList();
+          if (nonSystem.isEmpty) {
+            await sourceDir.delete(recursive: true);
+          }
         } catch (_) {}
       }
     } catch (e) {
@@ -2361,28 +2600,6 @@ class DownloadController extends GetxController {
 
       final List<DownloadedMediaSummary> verifiedSummaries = [];
       final Set<String> seenMediaKeys = {};
-
-      Future<bool> isFlatMediaDir(Directory candidate, String type) async {
-        if (await File(p.join(candidate.path, 'metadata.json')).exists()) {
-          return true;
-        }
-        await for (final child in candidate.list()) {
-          if (type == 'Anime' && child is File) {
-            final extName = p.extension(child.path).toLowerCase();
-            if (['.mp4', '.mkv', '.avi', '.webm', '.mov', '.ts', '.m3u8']
-                .contains(extName)) {
-              return true;
-            }
-          } else if (type == 'Manga' && child is Directory) {
-            final hasImages = await child.list().any((e) =>
-                e is File &&
-                ['.png', '.jpg', '.jpeg', '.webp']
-                    .contains(p.extension(e.path).toLowerCase()));
-            if (hasImages) return true;
-          }
-        }
-        return false;
-      }
 
       Future<void> processMediaDir(
         Directory mediaEntity,
@@ -2664,7 +2881,7 @@ class DownloadController extends GetxController {
         if (await dir.exists()) {
           final hasImages = await dir.list().any((e) =>
               e is File &&
-              ['.png', '.jpg', '.jpeg', '.webp']
+              ['.png', '.jpg', '.jpeg', '.webp', '.gif']
                   .contains(p.extension(e.path).toLowerCase()));
           if (hasImages) {
             chMeta.chapter.localPath = chDir;
@@ -2694,7 +2911,7 @@ class DownloadController extends GetxController {
                   .list()
                   .where((e) =>
                       e is File &&
-                      ['.png', '.jpg', '.jpeg', '.webp']
+                      ['.png', '.jpg', '.jpeg', '.webp', '.gif']
                           .contains(p.extension(e.path).toLowerCase()))
                   .length;
               if (imageCount > 0) {
@@ -2991,7 +3208,13 @@ class DownloadController extends GetxController {
   }
 
   Future<void> deleteChapter(
-      String ext, String title, double? chapterNum) async {
+    String ext,
+    String title,
+    double? chapterNum, {
+    String? chapterLink,
+    String? chapterTitle,
+    String? imageDir,
+  }) async {
     final root = await _getRootDir();
     final resolved = await DownloadPaths.findTitleDir(
       rootPath: root.path,
@@ -3008,9 +3231,21 @@ class DownloadController extends GetxController {
         jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
     var meta = DownloadedMangaMeta.fromJson(raw, rootPath: root.path);
 
-    final ch = meta.chapters.firstWhereOrNull(
-      (c) => c.chapter.number == chapterNum,
-    );
+    bool matches(DownloadedChapterMeta c) {
+      if (imageDir != null &&
+          imageDir.isNotEmpty &&
+          p.normalize(c.imageDir) == p.normalize(imageDir)) {
+        return true;
+      }
+      return chaptersMatch(
+        c.chapter,
+        number: chapterNum,
+        link: chapterLink,
+        title: chapterTitle,
+      );
+    }
+
+    final ch = meta.chapters.firstWhereOrNull(matches);
 
     if (ch != null) {
       final chDir = Directory(ch.imageDir);
@@ -3018,8 +3253,7 @@ class DownloadController extends GetxController {
     }
 
     meta = DownloadedMangaMeta(
-      chapters:
-          meta.chapters.where((c) => c.chapter.number != chapterNum).toList(),
+      chapters: meta.chapters.where((c) => !matches(c)).toList(),
       media: meta.media,
       layoutVersion: meta.layoutVersion,
     );

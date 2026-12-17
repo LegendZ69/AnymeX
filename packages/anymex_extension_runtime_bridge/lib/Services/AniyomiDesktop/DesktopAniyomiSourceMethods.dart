@@ -33,8 +33,31 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
     return u;
   }
 
+  Future<void> _ensureSourceCookies([String? relativeOrFullUrl]) async {
+    final baseUrl = source.baseUrl;
+    String? targetUrl;
+    if (relativeOrFullUrl != null && relativeOrFullUrl.trim().isNotEmpty) {
+      final raw = relativeOrFullUrl.trim();
+      if (raw.startsWith('http://') || raw.startsWith('https://')) {
+        targetUrl = raw;
+      } else if (baseUrl != null && baseUrl.isNotEmpty) {
+        try {
+          targetUrl = Uri.parse(baseUrl).resolve(raw).toString();
+        } catch (_) {
+          targetUrl = baseUrl;
+        }
+      }
+    }
+    targetUrl ??= baseUrl;
+    if (targetUrl == null || targetUrl.isEmpty) return;
+    try {
+      await AnymeXRuntimeBridge.onEnsureCookiesForUrl?.call(targetUrl);
+    } catch (_) {}
+  }
+
   @override
   Future<DMedia> getDetail(DMedia media, {SourceParams? parameters}) async {
+    await _ensureSourceCookies(media.url);
     final result = await BridgeDispatcher().invokeMethod('getDetail', {
       'sourceId': source.id,
       'isAnime': isAnime,
@@ -164,6 +187,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
   @override
   Future<List<PageUrl>> getPageList(DEpisode episode,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies(episode.url);
     final result = await BridgeDispatcher().invokeMethod('getPageList', {
       'sourceId': source.id,
       'isAnime': isAnime,
@@ -180,11 +204,17 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
     });
 
     if (result is Map && result.containsKey('error')) {
-      Logger.log("AnymeX Bridge: getPageList failed: ${result['error']}");
+      final errMsg = result['error']?.toString() ?? 'Unknown error';
+      Logger.log("AnymeX Bridge: getPageList failed: $errMsg");
+      throw Exception(errMsg);
+    }
+
+    if (result is! List) {
+      Logger.log("AnymeX Bridge: getPageList returned invalid data: $result");
       return [];
     }
 
-    return compute(parsePageUrls, List<dynamic>.from(result as List));
+    return compute(parsePageUrls, List<dynamic>.from(result));
   }
 
   @override

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:anymex/controllers/discord/discord_rpc.dart';
+import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/controllers/services/storage/anymex_cache_manager.dart';
 import 'package:anymex/controllers/offline/offline_storage_controller.dart';
 import 'package:anymex/controllers/stats/stats_tracker.dart';
@@ -380,8 +381,17 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
     if (chapter.link != null &&
         chapter.link!.isNotEmpty &&
         activeSource != null) {
-      return await activeSource.methods
-          .getPageList(DEpisode(episodeNumber: '1', url: chapter.link!));
+      if (Get.isRegistered<NetworkManager>()) {
+        await Get.find<NetworkManager>()
+            .syncWebViewCookiesForUrl(activeSource.baseUrl);
+      }
+      return await activeSource.methods.getPageList(
+        DEpisode(
+          episodeNumber: chapter.number?.toString() ?? '1',
+          name: chapter.title,
+          url: chapter.link!,
+        ),
+      );
     }
     return [];
   }
@@ -1660,7 +1670,7 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
       final page = pageList[nextIndex];
       final url = page.url;
       if (url.startsWith('http')) {
-        final headers = getPageImageHeaders(page.headers);
+        final headers = getPageImageHeaders(page.headers, null, url);
 
         AnymeXCacheManager.instance
             .getSingleFile(url, headers: headers)
@@ -2253,8 +2263,17 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
                 : 'No active manga source selected',
           );
         }
-        data = await activeSource.methods
-            .getPageList(DEpisode(episodeNumber: '1', url: url));
+        if (Get.isRegistered<NetworkManager>()) {
+          await Get.find<NetworkManager>()
+              .syncWebViewCookiesForUrl(activeSource.baseUrl);
+        }
+        data = await activeSource.methods.getPageList(
+          DEpisode(
+            episodeNumber: curChapter?.number?.toString() ?? '1',
+            name: curChapter?.title,
+            url: url,
+          ),
+        );
       }
       if (data.isNotEmpty) {
         pageList.assignAll(data);

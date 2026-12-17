@@ -425,7 +425,7 @@ class _ContinuousReaderViewState extends State<ContinuousReaderView>
           child: SubsamplingImageProvider(
             page: PageUrl(
               page.url,
-              headers: getPageImageHeaders(page.headers),
+              headers: getPageImageHeaders(page.headers, null, page.url),
             ),
             upscaledFileFuture: upscaleFuture,
             width: calculatedWidth,

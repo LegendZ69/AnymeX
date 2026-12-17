@@ -1263,6 +1263,8 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         extName,
         mediaTitle,
         chapter.number,
+        chapterLink: chapter.link,
+        chapterTitle: chapter.title,
       );
       final colors = context.colors;
 
@@ -1584,6 +1586,9 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         extName,
         mediaTitle,
         chMeta.chapter.number,
+        chapterLink: chMeta.chapter.link,
+        chapterTitle: chMeta.chapter.title,
+        imageDir: chMeta.imageDir,
       );
     }
   }
@@ -1613,18 +1618,33 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         isLoggedInOnline: _isLoggedInOnline,
       );
       final isDownloaded = _downloadController.isChapterDownloaded(
-          extName, mediaTitle, c.number);
+        extName,
+        mediaTitle,
+        c.number,
+        chapterLink: c.link,
+        chapterTitle: c.title,
+      );
       return !tileData.isRead && !isDownloaded;
     }).toList();
 
     final chunkNotDownloaded = currentChunkChapters.where((c) {
       return !_downloadController.isChapterDownloaded(
-          extName, mediaTitle, c.number);
+        extName,
+        mediaTitle,
+        c.number,
+        chapterLink: c.link,
+        chapterTitle: c.title,
+      );
     }).toList();
 
     final allNotDownloaded = filteredChapters.where((c) {
       return !_downloadController.isChapterDownloaded(
-          extName, mediaTitle, c.number);
+        extName,
+        mediaTitle,
+        c.number,
+        chapterLink: c.link,
+        chapterTitle: c.title,
+      );
     }).toList();
 
     final options = <_BatchOption>[

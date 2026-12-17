@@ -43,6 +43,70 @@ if [[ -f "$REPO_ROOT/rust/koharu_bridge/Cargo.toml" ]]; then
   cargo build --release --manifest-path "$REPO_ROOT/rust/koharu_bridge/Cargo.toml"
 fi
 
+# Build Desktop extension runtime bridge JAR so the installed app and sidecar
+# always include our latest runtime fixes (cookies, proxy, page list errors).
+DESKTOP_BRIDGE_DIR="$REPO_ROOT/packages/anymex_extension_runtime_bridge/RuntimeBridges/Desktop"
+DESKTOP_BRIDGE_JAR="$DESKTOP_BRIDGE_DIR/build/libs/desktop_bridge.jar"
+if [[ -d "$DESKTOP_BRIDGE_DIR" ]]; then
+  GRADLE_BIN=""
+  if command -v gradle >/dev/null 2>&1; then
+    GRADLE_BIN="$(command -v gradle)"
+  elif [[ -f "$DESKTOP_BRIDGE_DIR/gradle/wrapper/gradle-wrapper.jar" ]]; then
+    GRADLE_BIN="bash $DESKTOP_BRIDGE_DIR/gradlew"
+  else
+    CACHED_GRADLE="$(find "$HOME/.gradle/wrapper/dists" -name gradle -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+    if [[ -n "$CACHED_GRADLE" ]]; then
+      GRADLE_BIN="$CACHED_GRADLE"
+    fi
+  fi
+
+  BRIDGE_JAVA_HOME="${JAVA_HOME:-}"
+  if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
+    # Prefer standard 3-part JDK 17 installations (e.g. Temurin 17.0.21+9)
+    # because Kotlin 2.1.0's JavaVersion.parse rejects 4-part patch versions
+    # like 17.0.21.1 or 25.0.5.0.3 shipped by Homebrew.
+    for jvm_root in \
+      "$HOME/Library/Java/JavaVirtualMachines" \
+      "/Library/Java/JavaVirtualMachines"; do
+      if [[ -d "$jvm_root" ]]; then
+        while IFS= read -r candidate; do
+          [[ -z "$candidate" ]] && continue
+          ver="$("$candidate/bin/java" -version 2>&1 | head -n 1 || true)"
+          if [[ "$ver" =~ \"17\.0\.[0-9]+\" ]]; then
+            BRIDGE_JAVA_HOME="$candidate"
+            break 2
+          fi
+        done < <(find "$jvm_root" -maxdepth 3 -path '*/Contents/Home' -type d 2>/dev/null | sort -rV)
+      fi
+    done
+    if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
+      BRIDGE_JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
+    fi
+    if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
+      for candidate in \
+        /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
+        /opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home \
+        /opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home \
+        /opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home; do
+        if [[ -d "$candidate" ]]; then
+          BRIDGE_JAVA_HOME="$candidate"
+          break
+        fi
+      done
+    fi
+    if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
+      BRIDGE_JAVA_HOME="$(/usr/libexec/java_home 2>/dev/null || true)"
+    fi
+  fi
+
+  if [[ -n "$GRADLE_BIN" && -n "$BRIDGE_JAVA_HOME" ]]; then
+    echo "==> Building desktop extension runtime bridge (anymex_desktop_runtime.jar)..."
+    JAVA_HOME="$BRIDGE_JAVA_HOME" $GRADLE_BIN -p "$DESKTOP_BRIDGE_DIR" shadowJar --no-daemon
+  else
+    echo "Warning: skipping desktop runtime JAR build (gradle='${GRADLE_BIN}', JAVA_HOME='${BRIDGE_JAVA_HOME}')" >&2
+  fi
+fi
+
 flutter pub get
 flutter build macos --release \
   --dart-define=GIT_COMMIT="$COMMIT" \
@@ -72,6 +136,23 @@ if [[ -f "$DYLIB_PATH" ]]; then
   mkdir -p "${STAGED_APP}/Contents/Frameworks"
   cp -f "$DYLIB_PATH" "${STAGED_APP}/Contents/Frameworks/libkoharu_bridge.dylib"
   install_name_tool -id "@rpath/libkoharu_bridge.dylib" "${STAGED_APP}/Contents/Frameworks/libkoharu_bridge.dylib" 2>/dev/null || true
+fi
+
+# Bundle desktop runtime bridge JAR into Resources and update local Runtime copy
+if [[ -f "$DESKTOP_BRIDGE_JAR" ]]; then
+  mkdir -p "${STAGED_APP}/Contents/Resources"
+  cp -f "$DESKTOP_BRIDGE_JAR" "${STAGED_APP}/Contents/Resources/anymex_desktop_runtime.jar"
+  BRIDGE_SHA="$(shasum -a 256 "$DESKTOP_BRIDGE_JAR" | awk '{print $1}')"
+  printf '%s\n' "$BRIDGE_SHA" > "${STAGED_APP}/Contents/Resources/anymex_desktop_runtime.sha256"
+
+  LOCAL_RUNTIME_DIR="$HOME/Documents/AnymeX/Runtime"
+  if [[ -d "$LOCAL_RUNTIME_DIR" ]]; then
+    TMP_JAR="${LOCAL_RUNTIME_DIR}/anymex_desktop_runtime.jar.new.$$"
+    cp -f "$DESKTOP_BRIDGE_JAR" "$TMP_JAR"
+    mv -f "$TMP_JAR" "${LOCAL_RUNTIME_DIR}/anymex_desktop_runtime.jar"
+    printf '%s\n' "$BRIDGE_SHA" > "${LOCAL_RUNTIME_DIR}/.bundled_bridge_sha256"
+    echo "==> Updated ${LOCAL_RUNTIME_DIR}/anymex_desktop_runtime.jar (${BRIDGE_SHA:0:12})"
+  fi
 fi
 
 # Set display name to Better AnymeX while keeping com.ryan.anymex bundle ID so user data is shared
