@@ -503,7 +503,7 @@ object BytecodeEditor {
     // ---------------------------------------------------------------------
 
     private val uiPackages = listOf(
-        "android/widget/", "android/view/", "android/graphics/",
+        "android/widget/", "android/view/",
         "android/app/", "android/text/", "androidx/",
     )
 

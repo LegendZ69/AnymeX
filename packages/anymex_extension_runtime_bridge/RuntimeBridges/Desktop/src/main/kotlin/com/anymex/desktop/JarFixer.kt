@@ -25,12 +25,98 @@ import java.util.jar.JarOutputStream
 object JarFixer {
 
     private const val FIX_MARKER = "META-INF/anymex-jarfixed-v4"
+    private const val GRAPHICS_OK_MARKER = "META-INF/anymex-graphics-v1"
 
     fun isFixed(jar: File): Boolean = try {
         JarFile(jar).use { jf -> 
             jf.getJarEntry(FIX_MARKER) != null
         }
     } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * Detects extension JARs converted by older builds where BytecodeEditor's
+     * skipMissingUiCalls stripped android.graphics calls (Canvas.drawBitmap,
+     * Rect.set, Bitmap.compress) into POP instructions because android.graphics
+     * was previously unimplemented.
+     */
+    fun hasStrippedGraphics(jar: File): Boolean = try {
+        JarFile(jar).use { jf ->
+            if (jf.getJarEntry(GRAPHICS_OK_MARKER) != null) return false
+            var usesGraphicsPipeline = false
+            var hasGraphicsDrawOrCompress = false
+            var hasStrippedPopRunInGraphicsMethod = false
+
+            val entries = jf.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory || !entry.name.endsWith(".class")) continue
+                val data = jf.getInputStream(entry).readBytes()
+                val cn = ClassNode()
+                try {
+                    ClassReader(data).accept(cn, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+                } catch (_: Throwable) {
+                    continue
+                }
+                for (mn in cn.methods) {
+                    var methodTouchesGraphics = false
+                    var consecutivePops = 0
+                    var maxConsecutivePops = 0
+                    val insns = mn.instructions
+                    for (i in 0 until insns.size()) {
+                        val insn = insns[i]
+                        when (insn) {
+                            is TypeInsnNode -> {
+                                if (insn.desc == "android/graphics/Canvas" ||
+                                    insn.desc == "android/graphics/Rect"
+                                ) {
+                                    usesGraphicsPipeline = true
+                                    methodTouchesGraphics = true
+                                }
+                            }
+                            is FieldInsnNode -> {
+                                if (insn.owner == "android/graphics/Bitmap\$CompressFormat") {
+                                    usesGraphicsPipeline = true
+                                    methodTouchesGraphics = true
+                                }
+                            }
+                            is MethodInsnNode -> {
+                                if (insn.owner == "android/graphics/BitmapFactory" ||
+                                    insn.owner == "android/graphics/Canvas" ||
+                                    insn.owner == "android/graphics/Bitmap"
+                                ) {
+                                    methodTouchesGraphics = true
+                                    if (insn.owner == "android/graphics/BitmapFactory" ||
+                                        insn.owner == "android/graphics/Canvas"
+                                    ) {
+                                        usesGraphicsPipeline = true
+                                    }
+                                    if ((insn.owner == "android/graphics/Canvas" && insn.name.startsWith("draw")) ||
+                                        (insn.owner == "android/graphics/Bitmap" && insn.name == "compress")
+                                    ) {
+                                        hasGraphicsDrawOrCompress = true
+                                    }
+                                }
+                            }
+                        }
+                        if (insn.opcode == Opcodes.POP || insn.opcode == Opcodes.POP2) {
+                            consecutivePops++
+                            if (consecutivePops > maxConsecutivePops) {
+                                maxConsecutivePops = consecutivePops
+                            }
+                        } else if (insn !is LabelNode && insn !is LineNumberNode && insn !is FrameNode) {
+                            consecutivePops = 0
+                        }
+                    }
+                    if (methodTouchesGraphics && maxConsecutivePops >= 3) {
+                        hasStrippedPopRunInGraphicsMethod = true
+                    }
+                }
+            }
+            (usesGraphicsPipeline && !hasGraphicsDrawOrCompress) || hasStrippedPopRunInGraphicsMethod
+        }
+    } catch (_: Throwable) {
         false
     }
 

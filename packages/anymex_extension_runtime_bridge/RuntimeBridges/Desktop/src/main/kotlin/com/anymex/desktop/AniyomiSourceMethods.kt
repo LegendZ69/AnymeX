@@ -35,6 +35,51 @@ import eu.kanade.tachiyomi.network.normalizeMediaUrl
 object AniyomiSourceMethods {
     val chapterMemoCache = ConcurrentHashMap<String, JsonObject>()
     private val activeHttpServers = ConcurrentHashMap<String, HttpServer>()
+    private val memoCacheFile by lazy {
+        val dir = java.io.File(System.getProperty("user.home"), "Documents/AnymeX/ExtensionSettings")
+        if (!dir.exists()) dir.mkdirs()
+        java.io.File(dir, ".memo_cache.json")
+    }
+    private val memoIoLock = Any()
+
+    private fun loadPersistedMemos() {
+        synchronized(memoIoLock) {
+            try {
+                if (!memoCacheFile.exists()) return
+                val text = memoCacheFile.readText(Charsets.UTF_8)
+                if (text.isBlank()) return
+                val root = Json.parseToJsonElement(text) as? JsonObject ?: return
+                (root["chapters"] as? JsonObject)?.forEach { (k, v) ->
+                    if (v is JsonObject) chapterMemoCache.putIfAbsent(k, v)
+                }
+                (root["mangas"] as? JsonObject)?.forEach { (k, v) ->
+                    if (v is JsonObject) mangaMemoCache.putIfAbsent(k, v)
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun persistMemosAsync() {
+        kotlin.concurrent.thread(isDaemon = true, name = "MemoCachePersist") {
+            synchronized(memoIoLock) {
+                try {
+                    val chaptersSnapshot = chapterMemoCache.entries.toList().takeLast(1500)
+                    val mangasSnapshot = mangaMemoCache.entries.toList().takeLast(1500)
+                    val payload = buildJsonObject {
+                        put("chapters", buildJsonObject {
+                            for ((k, v) in chaptersSnapshot) put(k, v)
+                        })
+                        put("mangas", buildJsonObject {
+                            for ((k, v) in mangasSnapshot) put(k, v)
+                        })
+                    }
+                    val tmp = java.io.File(memoCacheFile.parentFile, ".memo_cache.json.tmp")
+                    tmp.writeText(payload.toString(), Charsets.UTF_8)
+                    tmp.renameTo(memoCacheFile)
+                } catch (_: Throwable) {}
+            }
+        }
+    }
 
     private fun rewriteLocalVideoUrl(sourceId: String, source: Any, video: Video): Video {
         if (!video.usesHttpServer()) return video
@@ -507,13 +552,23 @@ object AniyomiSourceMethods {
                     }
                 }
                 map.putAll(details!!.toDetailsMap())
+                var cachedAnyMemo = false
                 chapters!!.forEach { ch ->
                     safe({ ch.memo }, null)?.let { m ->
                         val u = safe({ ch.url }, "")
                         val n = safe({ ch.name }, "")
-                        if (u.isNotBlank()) chapterMemoCache[u] = m
-                        if (n.isNotBlank()) chapterMemoCache[n] = m
+                        if (u.isNotBlank()) {
+                            chapterMemoCache[u] = m
+                            cachedAnyMemo = true
+                        }
+                        if (n.isNotBlank()) {
+                            chapterMemoCache[n] = m
+                            cachedAnyMemo = true
+                        }
                     }
+                }
+                if (cachedAnyMemo || safe({ details!!.memo }, null)?.isNotEmpty() == true) {
+                    persistMemosAsync()
                 }
                 map["episodes"] = chapters!!.map { it.toDetailsMap() }
             }
@@ -799,7 +854,9 @@ object AniyomiSourceMethods {
                     } catch (_: Exception) {}
                 }
                 if (restoredMemo == null) {
-                    restoredMemo = chapterMemoCache[url] ?: chapterMemoCache[name]
+                    restoredMemo = chapterMemoCache[url]
+                        ?: chapterMemoCache[this.url]
+                        ?: chapterMemoCache[name]
                 }
                 this.memo = restoredMemo
             }
@@ -837,12 +894,19 @@ object AniyomiSourceMethods {
             }
 
             val hasCustomGetImage = if (source is HttpSource) {
-                try {
+                val overridesSuspend = try {
                     val method = source.javaClass.getMethod("getImage", eu.kanade.tachiyomi.source.model.Page::class.java, kotlin.coroutines.Continuation::class.java)
                     method.declaringClass != HttpSource::class.java
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     false
                 }
+                val overridesRx = try {
+                    val method = source.javaClass.getMethod("fetchImage", eu.kanade.tachiyomi.source.model.Page::class.java)
+                    method.declaringClass != HttpSource::class.java
+                } catch (_: Exception) {
+                    false
+                }
+                overridesSuspend || overridesRx
             } else {
                 false
             }
@@ -912,7 +976,7 @@ object AniyomiSourceMethods {
                     mapOf("url" to imageUrl, "headers" to headersMap)
                 }
             })
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             System.err.println("[ERROR] fetchPageList failed for source '$className' (url '$url'): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
             gson.toJson(mapOf("error" to (e.message ?: e.javaClass.simpleName)))
@@ -1215,6 +1279,7 @@ object AniyomiSourceMethods {
         }
 
         initialized = true
+        loadPersistedMemos()
         System.err.println("Desktop Runtime initialized!")
     }
 
@@ -1224,7 +1289,8 @@ object AniyomiSourceMethods {
         extractedPkgName: String,
         className: String,
         classLoader: java.net.URLClassLoader,
-        jsonArray: com.google.gson.JsonArray
+        jsonArray: com.google.gson.JsonArray,
+        needsRepair: Boolean = false
     ) {
         when (instance) {
             is eu.kanade.tachiyomi.animesource.AnimeSource -> {
@@ -1297,6 +1363,7 @@ object AniyomiSourceMethods {
                     addProperty("itemType", if (isNovel) 2 else 0)
                     addProperty("hasUpdate", false)
                     addProperty("isObsolete", false)
+                    addProperty("needsRepair", needsRepair)
                     addProperty("supportsLatest", (instance as? eu.kanade.tachiyomi.source.CatalogueSource)?.supportsLatest ?: false)
                     addProperty("supportsPopular", instance is eu.kanade.tachiyomi.source.CatalogueSource)
                 }
@@ -1323,6 +1390,7 @@ object AniyomiSourceMethods {
                             addProperty("itemType", if (isNovel) 2 else 0)
                             addProperty("hasUpdate", false)
                             addProperty("isObsolete", false)
+                            addProperty("needsRepair", needsRepair)
                             addProperty("supportsLatest", (src as? eu.kanade.tachiyomi.source.CatalogueSource)?.supportsLatest ?: false)
                             addProperty("supportsPopular", src is eu.kanade.tachiyomi.source.CatalogueSource)
                         }
@@ -1372,6 +1440,10 @@ object AniyomiSourceMethods {
                         System.err.println("    [FIX ERROR] JarFixer failed on ${jar.name}: ${e.message}")
                     }
                 }
+                val needsRepair = JarFixer.hasStrippedGraphics(jar)
+                if (needsRepair) {
+                    System.err.println("    [REPAIR NEEDED] ${jar.name} has stripped android.graphics bytecode from an older build")
+                }
 
                 val tempJar = java.io.File.createTempFile("ext_${jar.nameWithoutExtension}_", ".jar")
                 tempJar.deleteOnExit()
@@ -1400,7 +1472,7 @@ object AniyomiSourceMethods {
                             val clazz = Class.forName(fqcn, false, classLoader)
                             val instance = instantiateSource(clazz)
                             if (instance != null) {
-                                registerLoadedSource(instance, meta.versionName, meta.pkgName, fqcn, classLoader, jsonArray)
+                                registerLoadedSource(instance, meta.versionName, meta.pkgName, fqcn, classLoader, jsonArray, needsRepair)
                             }
                         } catch (e: Throwable) {
                             System.err.println("    [LOAD ERROR] $fqcn: ${e.message}")
@@ -1460,7 +1532,7 @@ object AniyomiSourceMethods {
                                 if (isAnimeType || isAnimeFactory || isMangaType || isMangaFactory) {
                                     val instance = try { instantiateSource(clazz) } catch (e: Throwable) { null }
                                     if (instance != null) {
-                                        registerLoadedSource(instance, extractedVersion, extractedPkgName, className, classLoader, jsonArray)
+                                        registerLoadedSource(instance, extractedVersion, extractedPkgName, className, classLoader, jsonArray, needsRepair)
                                     }
                                 }
                             } catch (e: Throwable) {

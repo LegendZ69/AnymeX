@@ -458,6 +458,8 @@ object DesktopExtensionLoader {
 }
 
 fun main(args: Array<String>) = runBlocking {
+    // Keep AWT/ImageIO headless so macOS never spawns a stray Java Dock icon.
+    System.setProperty("java.awt.headless", "true")
     val reader = System.`in`.bufferedReader(Charsets.UTF_8)
     val originalOut = System.`out`
     val cleanOut = java.io.PrintStream(originalOut, true, "UTF-8")

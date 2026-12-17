@@ -21,6 +21,10 @@ import 'DesktopAniyomiSourceMethods.dart';
 
 class DesktopAniyomiExtensions extends DesktopExtensionBase {
   final _client = MClient.init();
+  final Set<String> _pkgsNeedingRepair = <String>{};
+  final Set<String> _repairAttemptedPkgs = <String>{};
+  bool _isRepairingDamaged = false;
+  bool _repairRepoRefreshTriggered = false;
 
   @override
   String get id => 'aniyomi-desktop';
@@ -71,6 +75,11 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
     final available = getRawAvailableRx(ItemType.manga).value.whereType<ASource>().toList();
     if (available.isNotEmpty) {
       _detectUpdates(available, ItemType.manga);
+    } else if (_hasPendingRepairs() &&
+        !_repairRepoRefreshTriggered &&
+        _loadRepos(ItemType.manga).isNotEmpty) {
+      _repairRepoRefreshTriggered = true;
+      unawaited(fetchMangaExtensions());
     }
   }
 
@@ -166,6 +175,12 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             'https://aniyomi.org/img/logo-128px.png';
         final savedVersion = getVal<String>('desktop_ext_version_$pkgName');
         final version = savedVersion ?? map['version'] as String? ?? '1.0.0';
+        final needsRepair = map['needsRepair'] == true;
+        if (needsRepair) {
+          _pkgsNeedingRepair.add(pkgName);
+        } else {
+          _pkgsNeedingRepair.remove(pkgName);
+        }
 
         final aSource = ASource(
           id: map['id']?.toString() ?? className,
@@ -435,6 +450,118 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
     }
   }
 
+  bool _hasPendingRepairs() =>
+      _pkgsNeedingRepair.any((pkg) => !_repairAttemptedPkgs.contains(pkg));
+
+  Future<void> _repairDamagedPackages(
+    List<ASource> available,
+    ItemType type,
+  ) async {
+    if (_isRepairingDamaged) return;
+    final candidates = _pkgsNeedingRepair
+        .where((pkg) => !_repairAttemptedPkgs.contains(pkg))
+        .toList(growable: false);
+    if (candidates.isEmpty) return;
+
+    _isRepairingDamaged = true;
+    int repairedCount = 0;
+    try {
+      final extDir = await _getExtensionsPath();
+      final installed =
+          getInstalledRx(type).value.whereType<ASource>().toList();
+
+      for (final pkgName in candidates) {
+        final repoMatch = available.firstWhereOrNull(
+          (s) => s.pkgName == pkgName && (s.apkUrl?.isNotEmpty ?? false),
+        );
+        if (repoMatch == null) continue;
+
+        _repairAttemptedPkgs.add(pkgName);
+        final apkUrl = repoMatch.apkUrl!;
+        final tempApk = File(p.join(
+          Directory.systemTemp.path,
+          'repair_${pkgName}_${DateTime.now().millisecondsSinceEpoch}.apk',
+        ));
+        final outJarPath = p.join(extDir, '$pkgName.jar');
+        final tempJarPath = '$outJarPath.repair.tmp';
+
+        try {
+          Logger.log(
+            '[AutoRepair] Re-converting $pkgName from $apkUrl to restore graphics bytecode...',
+          );
+          final apkRes = await _client.get(Uri.parse(apkUrl));
+          if (apkRes.statusCode != 200 || apkRes.bodyBytes.isEmpty) {
+            Logger.log(
+              '[AutoRepair] Failed to download APK for $pkgName: HTTP ${apkRes.statusCode}',
+            );
+            continue;
+          }
+          await tempApk.writeAsBytes(apkRes.bodyBytes);
+
+          await BridgeDispatcher().invokeMethod('convertApk', {
+            'apkPath': tempApk.path,
+            'outJarPath': tempJarPath,
+          });
+
+          final tempJarFile = File(tempJarPath);
+          if (!await tempJarFile.exists() || await tempJarFile.length() == 0) {
+            Logger.log(
+              '[AutoRepair] Conversion produced empty JAR for $pkgName',
+            );
+            continue;
+          }
+
+          for (final inst in installed.where((s) => s.pkgName == pkgName)) {
+            if (inst.id != null && inst.id!.isNotEmpty) {
+              try {
+                await BridgeDispatcher().invokeMethod(
+                  'unloadExtension',
+                  {'sourceId': inst.id},
+                );
+              } catch (_) {}
+            }
+          }
+
+          final targetFile = File(outJarPath);
+          if (await targetFile.exists()) {
+            await targetFile.delete();
+          }
+          await tempJarFile.rename(outJarPath);
+
+          if (repoMatch.version != null && repoMatch.version!.isNotEmpty) {
+            setVal('desktop_ext_version_$pkgName', repoMatch.version);
+          }
+          _pkgsNeedingRepair.remove(pkgName);
+          repairedCount++;
+          Logger.log('[AutoRepair] Repaired $pkgName.jar successfully');
+        } catch (e) {
+          Logger.log('[AutoRepair] Error repairing $pkgName: $e');
+          try {
+            final tmpJar = File(tempJarPath);
+            if (await tmpJar.exists()) await tmpJar.delete();
+          } catch (_) {}
+        } finally {
+          try {
+            if (await tempApk.exists()) await tempApk.delete();
+          } catch (_) {}
+        }
+      }
+    } finally {
+      _isRepairingDamaged = false;
+    }
+
+    if (repairedCount > 0) {
+      Logger.log(
+        '[AutoRepair] Reloading extensions after repairing $repairedCount JAR(s)...',
+      );
+      if (type == ItemType.anime) {
+        await fetchInstalledAnimeExtensions();
+      } else {
+        await fetchInstalledMangaExtensions();
+      }
+    }
+  }
+
   void _detectUpdates(List<ASource> available, ItemType type) {
     final installed = getInstalledRx(type).value.whereType<ASource>().toList();
 
@@ -451,10 +578,14 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
       if (repo == null) continue;
 
-      if (compareVersions(repo.version ?? "0", inst.version ?? "0") > 0) {
+      final needsRepair =
+          inst.pkgName != null && _pkgsNeedingRepair.contains(inst.pkgName);
+      if (compareVersions(repo.version ?? "0", inst.version ?? "0") > 0 ||
+          needsRepair) {
         installed[i] = inst
           ..hasUpdate = true
           ..apkName = repo.apkName
+          ..repo = repo.repo
           ..iconUrl = repo.iconUrl
           ..versionLast = repo.version;
 
@@ -464,6 +595,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
     if (changed) {
       getInstalledRx(type).value = List.unmodifiable(installed);
+    }
+
+    if (_hasPendingRepairs()) {
+      unawaited(_repairDamagedPackages(available, type));
     }
   }
 

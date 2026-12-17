@@ -74,20 +74,36 @@ class _SubsamplingImageProviderState extends State<SubsamplingImageProvider> {
     });
   }
 
-  void _initLoad() {
+  void _initLoad({bool forceEvict = false}) {
     if (_upscaledFile != null) {
       _loadFuture = Future.value(_upscaledFile);
       return;
     }
     final url = widget.page.url;
     if (url.startsWith('http')) {
-      _loadFuture = AnymeXCacheManager.instance.getSingleFile(
-        url,
-        headers: widget.page.headers,
-      );
+      _loadFuture = _fetchCachedImage(url, forceEvict: forceEvict);
     } else {
       _loadFuture = Future.value(File(url));
     }
+  }
+
+  Future<File> _fetchCachedImage(String url, {bool forceEvict = false}) async {
+    if (forceEvict) {
+      try {
+        await AnymeXCacheManager.instance.removeFile(url);
+      } catch (_) {}
+    }
+    final file = await AnymeXCacheManager.instance.getSingleFile(
+      url,
+      headers: widget.page.headers,
+    );
+    if (!await file.exists() || await file.length() == 0) {
+      try {
+        await AnymeXCacheManager.instance.removeFile(url);
+      } catch (_) {}
+      throw const FileSystemException('Downloaded image file is empty');
+    }
+    return file;
   }
 
   @override
@@ -119,7 +135,10 @@ class _SubsamplingImageProviderState extends State<SubsamplingImageProvider> {
                   ?.call(img.width.toDouble(), img.height.toDouble());
             }
             if (state.extendedImageLoadState == ext.LoadState.failed) {
-              return _buildErrorWidget(context, () => state.reLoadImage());
+              return _buildErrorWidget(context, () {
+                ext.clearDiskCachedImage(url).catchError((_) => false);
+                state.reLoadImage();
+              });
             }
             return null;
           },
@@ -227,7 +246,7 @@ class _SubsamplingImageProviderState extends State<SubsamplingImageProvider> {
         }
         if (snapshot.hasData && snapshot.data != null) {
           final file = snapshot.data!;
-          if (file.existsSync()) {
+          if (file.existsSync() && file.lengthSync() > 0) {
             final scaleType = widget.fit == BoxFit.fitWidth
                 ? ScaleType.fitWidth
                 : ScaleType.centerInside;
@@ -253,7 +272,7 @@ class _SubsamplingImageProviderState extends State<SubsamplingImageProvider> {
         }
         return _buildErrorWidget(context, () {
           setState(() {
-            _initLoad();
+            _initLoad(forceEvict: true);
           });
         });
       },

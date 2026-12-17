@@ -124,6 +124,7 @@ class SidecarBridge {
       print('Starting Sidecar Process: $javaPath -Dfile.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8 -Xms256m -Xmx4096m -jar $launchJarPath');
 
       final proc = await Process.start(javaPath, [
+        '-Djava.awt.headless=true',
         '-Dfile.encoding=UTF-8',
         '-Dsun.stdout.encoding=UTF-8',
         '-Dsun.stderr.encoding=UTF-8',

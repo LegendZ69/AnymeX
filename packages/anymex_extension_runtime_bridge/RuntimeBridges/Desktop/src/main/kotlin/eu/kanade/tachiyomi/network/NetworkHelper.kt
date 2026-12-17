@@ -434,11 +434,7 @@ class NetworkHelper(
             .addInterceptor(CloudflareInterceptor(context))
             .addInterceptor(object : Interceptor {
                 override fun intercept(chain: Interceptor.Chain): Response {
-                    return try {
-                        BrotliInterceptor.intercept(chain)
-                    } catch (_: Throwable) {
-                        chain.proceed(chain.request())
-                    }
+                    return BrotliInterceptor.intercept(chain)
                 }
             })
             .addInterceptor(IgnoreGzipInterceptor())

@@ -59,6 +59,12 @@ object ApkConverter {
                 } catch (_: Exception) {}
             }
 
+            try {
+                jarOut.putNextEntry(ZipEntry("META-INF/anymex-graphics-v1"))
+                jarOut.write("ok\n".toByteArray(Charsets.UTF_8))
+                jarOut.closeEntry()
+            } catch (_: Exception) {}
+
             ZipInputStream(apkFile.inputStream()).use { apkIn ->
                 var entry = apkIn.nextEntry
                 val written = mutableSetOf<String>()
