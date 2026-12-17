@@ -60,9 +60,19 @@ if [[ -d "$DESKTOP_BRIDGE_DIR" ]]; then
     fi
   fi
 
-  BRIDGE_JAVA_HOME="${JAVA_HOME:-}"
-  if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
-    # Prefer standard 3-part JDK 17 installations (e.g. Temurin 17.0.21+9)
+  _is_supported_bridge_jdk() {
+    local home="$1"
+    [[ -n "$home" && -x "$home/bin/java" ]] || return 1
+    local ver
+    ver="$("$home/bin/java" -version 2>&1 | head -n 1 || true)"
+    printf '%s\n' "$ver" | grep -Eq '"(17|21)\.0\.[0-9]+"'
+  }
+
+  BRIDGE_JAVA_HOME=""
+  if _is_supported_bridge_jdk "${JAVA_HOME:-}"; then
+    BRIDGE_JAVA_HOME="$JAVA_HOME"
+  else
+    # Prefer standard 3-part JDK 17/21 installations (e.g. Temurin 17.0.21+9)
     # because Kotlin 2.1.0's JavaVersion.parse rejects 4-part patch versions
     # like 17.0.21.1 or 25.0.5.0.3 shipped by Homebrew.
     for jvm_root in \
@@ -71,8 +81,7 @@ if [[ -d "$DESKTOP_BRIDGE_DIR" ]]; then
       if [[ -d "$jvm_root" ]]; then
         while IFS= read -r candidate; do
           [[ -z "$candidate" ]] && continue
-          ver="$("$candidate/bin/java" -version 2>&1 | head -n 1 || true)"
-          if [[ "$ver" =~ \"17\.0\.[0-9]+\" ]]; then
+          if _is_supported_bridge_jdk "$candidate"; then
             BRIDGE_JAVA_HOME="$candidate"
             break 2
           fi
@@ -80,7 +89,10 @@ if [[ -d "$DESKTOP_BRIDGE_DIR" ]]; then
       fi
     done
     if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
-      BRIDGE_JAVA_HOME="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
+      jh17="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
+      if _is_supported_bridge_jdk "$jh17"; then
+        BRIDGE_JAVA_HOME="$jh17"
+      fi
     fi
     if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
       for candidate in \
@@ -95,7 +107,7 @@ if [[ -d "$DESKTOP_BRIDGE_DIR" ]]; then
       done
     fi
     if [[ -z "$BRIDGE_JAVA_HOME" ]]; then
-      BRIDGE_JAVA_HOME="$(/usr/libexec/java_home 2>/dev/null || true)"
+      BRIDGE_JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home 2>/dev/null || true)}"
     fi
   fi
 
