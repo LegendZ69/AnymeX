@@ -14,9 +14,13 @@ import 'package:anymex/screens/downloads/nested_screens/active_downloads/active_
 import 'package:anymex/screens/downloads/widgets/download_server_selector.dart';
 import 'package:anymex/screens/downloads/widgets/downloaded_media_view.dart';
 import 'package:anymex/screens/downloads/widgets/manga_chapter_download_confirm.dart';
+import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/other_features.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/language.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_bottomsheet.dart';
@@ -459,6 +463,95 @@ class _DownloadScreenState extends State<DownloadScreen> {
     });
   }
 
+  Future<void> _showDownloadedSeriesActions(
+    BuildContext context,
+    DownloadedMediaSummary meta, {
+    Offset? globalPosition,
+  }) async {
+    final overlaySize =
+        (Overlay.of(context).context.findRenderObject() as RenderBox?)?.size;
+    final isManga = meta.mediaType == 'Manga';
+    final hasKoharu = isManga &&
+        Get.isRegistered<KoharuController>() &&
+        KoharuController.to.settings.value.enabled;
+    final dir = await resolveDownloadedSeriesPath(meta);
+    if (!context.mounted) return;
+
+    Future<void> openKoharu() async {
+      final dl = Get.find<DownloadController>();
+      final mangaMeta =
+          await dl.getMangaMeta(meta.extensionName, meta.folderName);
+      final chapters = (mangaMeta?.chapters ?? const []).map((c) {
+        final ch = c.chapter;
+        ch.localPath = c.imageDir;
+        return ch;
+      }).toList();
+      final media = Media.fromOfflineMedia(
+        OfflineMedia(
+          mediaId: meta.folderName,
+          name: meta.title,
+          poster: meta.poster,
+        ),
+        ItemType.manga,
+      );
+      if (!context.mounted) return;
+      await showSeriesKoharuAndFinderSheet(
+        context: context,
+        media: media,
+        chapters: chapters,
+        seriesLocalPath: dir,
+        extensionName: meta.extensionName,
+      );
+    }
+
+    if (globalPosition != null) {
+      if (overlaySize == null) return;
+      final selected = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromRect(
+          Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+          Offset.zero & overlaySize,
+        ),
+        items: [
+          if (canRevealInFileManager && dir != null)
+            PopupMenuItem<String>(
+              value: 'finder',
+              child: Row(
+                children: [
+                  const Icon(Icons.folder_open_rounded, size: 18),
+                  const SizedBox(width: 10),
+                  Text(revealInFileManagerLabel),
+                ],
+              ),
+            ),
+          if (hasKoharu)
+            const PopupMenuItem<String>(
+              value: 'koharu',
+              child: Row(
+                children: [
+                  Icon(Icons.translate_rounded, size: 18),
+                  SizedBox(width: 10),
+                  Text('Better Koharu...'),
+                ],
+              ),
+            ),
+        ],
+      );
+      if (selected == 'finder' && dir != null) {
+        await revealInFileManager(dir);
+      } else if (selected == 'koharu') {
+        await openKoharu();
+      }
+      return;
+    }
+
+    if (hasKoharu) {
+      await openKoharu();
+    } else if (canRevealInFileManager && dir != null) {
+      await revealInFileManager(dir);
+    }
+  }
+
   Widget _buildMediaCard({
     required BuildContext context,
     required DownloadedMediaSummary meta,
@@ -466,7 +559,15 @@ class _DownloadScreenState extends State<DownloadScreen> {
   }) {
     final theme = context.colors;
     final isManga = meta.mediaType == 'Manga';
-    return AnymexOnTap(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (d) => _showDownloadedSeriesActions(
+        context,
+        meta,
+        globalPosition: d.globalPosition,
+      ),
+      onLongPress: () => _showDownloadedSeriesActions(context, meta),
+      child: AnymexOnTap(
       onTap: onTap,
       child: Container(
         decoration: BoxDecoration(
@@ -568,6 +669,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
           ],
         ),
       ),
+    ),
     );
   }
 

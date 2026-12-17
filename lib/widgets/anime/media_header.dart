@@ -7,6 +7,7 @@ import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/anime/studio_details_page.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_ui_details.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anime/visuals/visuals_popup.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
@@ -30,6 +31,8 @@ class MediaHeader extends StatelessWidget {
     required this.data,
     required this.posterUrl,
     this.onShare,
+    this.onShowInFinder,
+    this.onKoharu,
     this.userStatus,
     this.userProgress,
     this.extendBehindTitleBar = false,
@@ -41,6 +44,8 @@ class MediaHeader extends StatelessWidget {
   final String posterUrl;
   final String tag;
   final VoidCallback? onShare;
+  final VoidCallback? onShowInFinder;
+  final VoidCallback? onKoharu;
   final String? userStatus;
   final String? userProgress;
   final bool extendBehindTitleBar;
@@ -470,6 +475,8 @@ class MediaHeader extends StatelessWidget {
               child: MediaHeaderTopBar(
                 data: data,
                 onShare: onShare,
+                onShowInFinder: onShowInFinder,
+                onKoharu: onKoharu,
               ),
             ),
         ],
@@ -546,12 +553,16 @@ class MediaHeader extends StatelessWidget {
 class MediaHeaderTopBar extends StatelessWidget {
   final Media? data;
   final VoidCallback? onShare;
+  final VoidCallback? onShowInFinder;
+  final VoidCallback? onKoharu;
   final bool showTitle;
 
   const MediaHeaderTopBar({
     super.key,
     this.data,
     this.onShare,
+    this.onShowInFinder,
+    this.onKoharu,
     this.showTitle = false,
   });
 
@@ -671,6 +682,40 @@ class MediaHeaderTopBar extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (onShowInFinder != null)
+                Tooltip(
+                  message: revealInFileManagerLabel,
+                  child: AnymexOnTap(
+                    onTap: onShowInFinder,
+                    margin: 0,
+                    child: SizedBox(
+                      width: 34,
+                      height: 32,
+                      child: Icon(
+                        Icons.folder_open_rounded,
+                        size: 17,
+                        color: colors.onSurface,
+                      ),
+                    ),
+                  ),
+                ),
+              if (onKoharu != null)
+                Tooltip(
+                  message: 'Better Koharu',
+                  child: AnymexOnTap(
+                    onTap: onKoharu,
+                    margin: 0,
+                    child: SizedBox(
+                      width: 34,
+                      height: 32,
+                      child: Icon(
+                        Icons.translate_rounded,
+                        size: 17,
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
+                ),
               if (onShare != null)
                 AnymexOnTap(
                   onTap: onShare,

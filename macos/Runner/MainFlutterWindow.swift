@@ -39,6 +39,10 @@ class MainFlutterWindow: NSWindow {
     NativeLiquidGlassPlugin.register(
       with: flutterViewController.registrar(forPlugin: "NativeLiquidGlassPlugin")
     )
+    NativeBrowserPrivacyPlugin.register(
+      with: flutterViewController.registrar(forPlugin: "NativeBrowserPrivacyPlugin"),
+      pluginRegistry: flutterViewController
+    )
 
     let channel = FlutterMethodChannel(
       name: "anymex/liquid_glass_window",

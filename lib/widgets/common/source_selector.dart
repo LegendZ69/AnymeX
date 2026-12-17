@@ -194,6 +194,7 @@ class SourceSelectorWidget extends StatelessWidget {
                       const SizedBox(width: 4),
                       _ActionIconButton(
                         icon: Icons.shield_outlined,
+                        tooltip: 'Open in Built-in Privacy Browser (uBlock Origin)',
                         onTap: onCloudflareBypass!,
                       ),
                     ],
@@ -201,6 +202,7 @@ class SourceSelectorWidget extends StatelessWidget {
                       const SizedBox(width: 4),
                       _ActionIconButton(
                         icon: Icons.tune_rounded,
+                        tooltip: 'Source Settings',
                         onTap: onPreferencesTap!,
                       ),
                     ],
@@ -352,12 +354,17 @@ class _Badge extends StatelessWidget {
 class _ActionIconButton extends StatelessWidget {
   final IconData icon;
   final VoidCallback onTap;
-  const _ActionIconButton({required this.icon, required this.onTap});
+  final String? tooltip;
+  const _ActionIconButton({
+    required this.icon,
+    required this.onTap,
+    this.tooltip,
+  });
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    return Padding(
+    final btn = Padding(
       padding: const EdgeInsets.only(right: 2),
       child: Material(
         color: Colors.transparent,
@@ -374,6 +381,10 @@ class _ActionIconButton extends StatelessWidget {
         ),
       ),
     );
+    if (tooltip != null && tooltip!.isNotEmpty) {
+      return Tooltip(message: tooltip!, child: btn);
+    }
+    return btn;
   }
 }
 

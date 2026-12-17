@@ -2,6 +2,7 @@ import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/screens/anime/misc/calendar.dart';
 import 'package:anymex/screens/anime/misc/list_exporter.dart';
 import 'package:anymex/screens/anime/misc/recommendation.dart';
+import 'package:anymex/screens/browser/privacy_browser_page.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_header.dart';
@@ -119,6 +120,34 @@ class OtherFeaturesPage extends StatelessWidget {
                   isFullWidth: true,
                   onTap: () =>
                       navigate(() => const ListExporterPage(isManga: true)),
+                ),
+                const SizedBox(height: 32),
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.shield_rounded,
+                      color: Color(0xFFE53935),
+                      size: 28,
+                    ),
+                    const SizedBox(width: 12),
+                    AnymeXText(
+                      'Tools',
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                _FeatureCard(
+                  icon: Icons.shield_rounded,
+                  title: 'Built-in Privacy Browser',
+                  description:
+                      'Full multi-tab browser with uBlock Origin, anti-fingerprinting, HTTPS-Only, private tabs & cookie sync',
+                  accentColor: const Color(0xFFE53935),
+                  isFullWidth: true,
+                  onTap: () => navigate(() => const PrivacyBrowserPage()),
                 ),
                 const SizedBox(height: 100),
               ],

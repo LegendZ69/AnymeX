@@ -1,5 +1,4 @@
 import 'package:anymex/l10n/l10n_extension.dart';
-import 'dart:io';
 import 'dart:ui';
 import 'package:anymex/database/isar_models/episode.dart';
 import 'package:anymex/utils/media_share.dart';
@@ -17,7 +16,10 @@ import 'package:anymex/screens/anime/widgets/comments/widgets/comment_input_bar.
 import 'package:anymex/screens/anime/widgets/comments/widgets/leaderboard_sheet.dart';
 import 'package:anymex/widgets/common/policy_sheet.dart';
 import 'package:anymex/screens/anime/widgets/episode_section.dart';
+import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/manga/widgets/chapter_section.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/ui_extensions/sizing.dart';
@@ -591,16 +593,56 @@ class _MediaDetailsPageState extends State<MediaDetailsPage>
               child: ValueListenableBuilder<bool>(
                 valueListenable: _showScrolledTitle,
                 builder: (_, showTitle, __) => Obx(
-                  () => MediaHeaderTopBar(
-                    data: controller.media.value,
-                    showTitle: showTitle,
-                    onShare: () => MediaShare.showOptions(
-                      context: themedContext,
-                      baseMedia: controller.media.value,
-                      hydratedMedia: controller.media.value,
-                      isManga: controller.isManga || controller.isNovel,
-                    ),
-                  ),
+                  () {
+                    final m = controller.media.value;
+                    final koharuEnabled = controller.isManga &&
+                        Get.isRegistered<KoharuController>() &&
+                        KoharuController.to.settings.value.enabled;
+                    return MediaHeaderTopBar(
+                      data: m,
+                      showTitle: showTitle,
+                      onShowInFinder: canRevealInFileManager
+                          ? () async {
+                              final seriesPath = await resolveSeriesLocalPath(
+                                media: m,
+                                chapters: controller.chapterList.toList(),
+                                episodes: controller.episodeList.toList(),
+                                extensionName:
+                                    controller.activeSource.value?.name,
+                              );
+                              if (seriesPath != null) {
+                                await revealInFileManager(seriesPath);
+                                return;
+                              }
+                              if (koharuEnabled) {
+                                final linked =
+                                    KoharuController.to.matchForMedia(m);
+                                if (linked != null) {
+                                  await revealInFileManager(linked.path);
+                                  return;
+                                }
+                              }
+                              await revealInFileManager('');
+                            }
+                          : null,
+                      onKoharu: koharuEnabled
+                          ? () => showSeriesKoharuAndFinderSheet(
+                                context: themedContext,
+                                media: m,
+                                chapters: controller.chapterList.toList(),
+                                extensionName:
+                                    controller.activeSource.value?.name,
+                                remoteSource: controller.activeSource.value,
+                              )
+                          : null,
+                      onShare: () => MediaShare.showOptions(
+                        context: themedContext,
+                        baseMedia: m,
+                        hydratedMedia: m,
+                        isManga: controller.isManga || controller.isNovel,
+                      ),
+                    );
+                  },
                 ),
               ),
             );

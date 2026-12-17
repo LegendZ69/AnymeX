@@ -8,12 +8,14 @@ import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/anime/details_page.dart';
 import 'package:anymex/screens/anime/widgets/custom_list_dialog.dart';
 import 'package:anymex/screens/downloads/widgets/track_sheet.dart';
+import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/koharu/koharu_hub_page.dart';
 import 'package:anymex/screens/manga/details_page.dart';
 import 'package:anymex/screens/novel/details/details_view.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_dialog.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
@@ -157,6 +159,14 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
                         title: 'AnymeX/local/${LocalLibraryPaths.typeSubfolderName(type)}',
                         subtitle: defaultPath,
                         showChevron: false,
+                        trailing: canRevealInFileManager
+                            ? IconButton(
+                                tooltip: revealInFileManagerLabel,
+                                icon: const Icon(Icons.folder_open_rounded),
+                                onPressed: () =>
+                                    revealInFileManager(defaultPath),
+                              )
+                            : null,
                       ),
                       if (Platform.isAndroid)
                         AnymeXTile.toggle(
@@ -189,14 +199,26 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
                             title: p.basename(folder),
                             subtitle: folder,
                             showChevron: false,
-                            trailing: IconButton(
-                              icon: Icon(
-                                Icons.delete_outline_rounded,
-                                color: context.colors.error,
-                              ),
-                              onPressed: () {
-                                _controller.removeCustomFolder(type, folder);
-                              },
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (canRevealInFileManager)
+                                  IconButton(
+                                    tooltip: revealInFileManagerLabel,
+                                    icon: const Icon(Icons.folder_open_rounded),
+                                    onPressed: () =>
+                                        revealInFileManager(folder),
+                                  ),
+                                IconButton(
+                                  icon: Icon(
+                                    Icons.delete_outline_rounded,
+                                    color: context.colors.error,
+                                  ),
+                                  onPressed: () {
+                                    _controller.removeCustomFolder(type, folder);
+                                  },
+                                ),
+                              ],
                             ),
                             customContent: Platform.isAndroid
                                 ? Padding(
@@ -360,6 +382,78 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
     });
   }
 
+  Future<void> _showLocalSeriesActions(
+    BuildContext context,
+    OfflineMedia entry,
+    ItemType type, {
+    Offset? globalPosition,
+  }) async {
+    final overlaySize =
+        (Overlay.of(context).context.findRenderObject() as RenderBox?)?.size;
+    final seriesPath = await resolveOfflineMediaLocalPath(entry, type);
+    final hasKoharu = type == ItemType.manga &&
+        Get.isRegistered<KoharuController>() &&
+        KoharuController.to.settings.value.enabled;
+    if (!context.mounted) return;
+
+    Future<void> openKoharuSheet() async {
+      final media = Media.fromOfflineMedia(entry, type);
+      await showSeriesKoharuAndFinderSheet(
+        context: context,
+        media: media,
+        chapters: entry.chapters ?? const [],
+        seriesLocalPath: seriesPath,
+      );
+    }
+
+    if (globalPosition != null) {
+      if (overlaySize == null) return;
+      final selected = await showMenu<String>(
+        context: context,
+        position: RelativeRect.fromRect(
+          Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+          Offset.zero & overlaySize,
+        ),
+        items: [
+          if (canRevealInFileManager && seriesPath != null)
+            PopupMenuItem<String>(
+              value: 'finder',
+              child: Row(
+                children: [
+                  const Icon(Icons.folder_open_rounded, size: 18),
+                  const SizedBox(width: 10),
+                  Text(revealInFileManagerLabel),
+                ],
+              ),
+            ),
+          if (hasKoharu)
+            const PopupMenuItem<String>(
+              value: 'koharu',
+              child: Row(
+                children: [
+                  Icon(Icons.translate_rounded, size: 18),
+                  SizedBox(width: 10),
+                  Text('Better Koharu...'),
+                ],
+              ),
+            ),
+        ],
+      );
+      if (selected == 'finder' && seriesPath != null) {
+        await revealInFileManager(seriesPath);
+      } else if (selected == 'koharu') {
+        await openKoharuSheet();
+      }
+      return;
+    }
+
+    if (hasKoharu) {
+      await openKoharuSheet();
+    } else if (canRevealInFileManager && seriesPath != null) {
+      await revealInFileManager(seriesPath);
+    }
+  }
+
   Widget _buildEntryCard(
       BuildContext context, OfflineMedia entry, ItemType type) {
     final colors = context.colors;
@@ -369,11 +463,20 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
     final unit = type == ItemType.anime ? 'Eps' : 'Chs';
     final poster = entry.poster ?? entry.cover ?? '';
 
-    return Material(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (d) => _showLocalSeriesActions(
+        context,
+        entry,
+        type,
+        globalPosition: d.globalPosition,
+      ),
+      child: Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: () => _openEntryDetails(entry, type),
+        onLongPress: () => _showLocalSeriesActions(context, entry, type),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -507,6 +610,60 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (canRevealInFileManager) ...[
+                          Tooltip(
+                            message: revealInFileManagerLabel,
+                            child: Material(
+                              color: colors.surfaceContainer
+                                  .opaque(0.88, iReallyMeanIt: true),
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () async {
+                                  final path =
+                                      await resolveOfflineMediaLocalPath(
+                                          entry, type);
+                                  await revealInFileManager(path ?? '');
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: Icon(
+                                    Icons.folder_open_rounded,
+                                    size: 16,
+                                    color: colors.onSurface,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
+                        if (type == ItemType.manga &&
+                            Get.isRegistered<KoharuController>() &&
+                            KoharuController.to.settings.value.enabled) ...[
+                          Tooltip(
+                            message: 'Better Koharu',
+                            child: Material(
+                              color: colors.surfaceContainer
+                                  .opaque(0.88, iReallyMeanIt: true),
+                              shape: const CircleBorder(),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: () =>
+                                    _showLocalSeriesActions(context, entry, type),
+                                child: Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: Icon(
+                                    Icons.translate_rounded,
+                                    size: 16,
+                                    color: colors.primary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                        ],
                         if (Get.isRegistered<TrackBindingController>()) ...[
                           Material(
                             color: colors.surfaceContainer
@@ -570,6 +727,7 @@ class _LocalLibraryPageState extends State<LocalLibraryPage> {
           ],
         ),
       ),
+    ),
     );
   }
 

@@ -3,6 +3,7 @@ import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/controllers/local_library/local_library_controller.dart';
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/controllers/service_handler/service_handler.dart';
 import 'package:anymex/controllers/settings/settings.dart';
@@ -96,6 +97,25 @@ class ChapterSection extends StatelessWidget {
                     color: colors.onSurface,
                   )),
             ),
+            if (canRevealInFileManager)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: revealInFileManagerLabel,
+                icon: Icon(Icons.folder_open_rounded,
+                    size: 20, color: colors.primary),
+                onPressed: () async {
+                  final path = await resolveSeriesLocalPath(
+                    media: anilistData as Media,
+                    chapters: chapterList?.toList() ??
+                        controller.chapterList.toList(),
+                  );
+                  if (path != null) {
+                    await revealInFileManager(path);
+                  } else {
+                    await revealInFileManager('');
+                  }
+                },
+              ),
             IconButton(
               visualDensity: VisualDensity.compact,
               tooltip: 'Rescan Local Folder',
@@ -286,11 +306,11 @@ class ChapterSection extends StatelessWidget {
               ),
               if (chapters.isNotEmpty)
                 TextButton.icon(
-                  onPressed: () => sendChaptersToKoharuWithUi(
+                  onPressed: () => showSeriesKoharuAndFinderSheet(
                     context: context,
-                    mangaTitle: media.title,
-                    mediaId: media.id,
-                    chapters: [chapters.first],
+                    media: media,
+                    chapters: chapters,
+                    extensionName: detailsController?.activeSource.value?.name,
                     remoteSource: detailsController?.activeSource.value,
                   ),
                   icon: const Icon(Icons.send_rounded, size: 15),
@@ -305,6 +325,31 @@ class ChapterSection extends StatelessWidget {
                 icon: const Icon(Icons.link_rounded, size: 15),
                 label: const Text('Link'),
               ),
+              if (canRevealInFileManager)
+                IconButton(
+                  tooltip: revealInFileManagerLabel,
+                  icon: const Icon(Icons.folder_open_rounded, size: 18),
+                  onPressed: () async {
+                    final path = await resolveSeriesLocalPath(
+                      media: media,
+                      chapters: chapters,
+                      extensionName:
+                          detailsController?.activeSource.value?.name,
+                    );
+                    if (path != null) {
+                      await revealInFileManager(path);
+                    } else if (context.mounted) {
+                      await showSeriesKoharuAndFinderSheet(
+                        context: context,
+                        media: media,
+                        chapters: chapters,
+                        extensionName:
+                            detailsController?.activeSource.value?.name,
+                        remoteSource: detailsController?.activeSource.value,
+                      );
+                    }
+                  },
+                ),
             ],
           ),
         );
@@ -392,15 +437,30 @@ class ChapterSection extends StatelessWidget {
                 ),
                 if (chapters.isNotEmpty)
                   OutlinedButton.icon(
-                    onPressed: () => sendChaptersToKoharuWithUi(
+                    onPressed: () => showSeriesKoharuAndFinderSheet(
                       context: context,
-                      mangaTitle: media.title,
-                      mediaId: media.id,
-                      chapters: [chapters.first],
+                      media: media,
+                      chapters: chapters,
+                      extensionName:
+                          detailsController?.activeSource.value?.name,
                       remoteSource: detailsController?.activeSource.value,
                     ),
                     icon: const Icon(Icons.send_rounded, size: 15),
-                    label: const Text('Send Ch'),
+                    label: const Text('Send'),
+                  ),
+                if (canRevealInFileManager)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      final seriesPath = await resolveSeriesLocalPath(
+                        media: media,
+                        chapters: chapters,
+                        extensionName:
+                            detailsController?.activeSource.value?.name,
+                      );
+                      await revealInFileManager(seriesPath ?? linked.path);
+                    },
+                    icon: const Icon(Icons.folder_open_rounded, size: 15),
+                    label: const Text('Finder'),
                   ),
                 IconButton(
                   tooltip: 'Change Linked Project',

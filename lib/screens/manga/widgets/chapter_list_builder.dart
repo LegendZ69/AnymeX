@@ -20,6 +20,10 @@ import 'package:anymex/widgets/common/anymex_scaffold.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
 import 'package:anymex/screens/downloads/widgets/manga_chapter_download_confirm.dart';
+import 'package:anymex/screens/koharu/koharu_actions.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/services/koharu/koharu_models.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
 import 'package:anymex/controllers/track/track_binding_controller.dart';
 import 'package:anymex/screens/manga/widgets/track_dialog.dart';
@@ -421,12 +425,13 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
     required BuildContext context,
     required IconData icon,
     required VoidCallback onTap,
+    String? tooltip,
   }) {
     final colors = context.colors;
     final containerBg = Color.lerp(
             colors.surfaceContainerHighest, colors.primaryContainer, 0.1)!
         .opaque(0.3, iReallyMeanIt: true);
-    return Material(
+    final button = Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
@@ -449,6 +454,10 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         ),
       ),
     );
+    if (tooltip != null && tooltip.isNotEmpty) {
+      return Tooltip(message: tooltip, child: button);
+    }
+    return button;
   }
 
   @override
@@ -511,6 +520,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                       _buildHeaderActionButton(
                         context: context,
                         icon: Icons.file_download_outlined,
+                        tooltip: context.l10n.batchDownload,
                         onTap: () => _showBatchDownloadSheet(
                           context,
                           extName: extName,
@@ -519,11 +529,36 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                           currentChunkChapters: currentChapters,
                         ),
                       ),
+                      if (canRevealInFileManager &&
+                          widget.anilistData != null &&
+                          (downloadedChapters.isNotEmpty ||
+                              LocalLibraryPaths.isLocalMediaId(
+                                  widget.anilistData!.id))) ...[
+                        const SizedBox(width: 8),
+                        _buildHeaderActionButton(
+                          context: context,
+                          icon: Icons.folder_open_rounded,
+                          tooltip: revealInFileManagerLabel,
+                          onTap: () async {
+                            final path = await resolveSeriesLocalPath(
+                              media: widget.anilistData!,
+                              chapters: widget.chapterList,
+                              extensionName: extName,
+                            );
+                            if (path != null) {
+                              await revealInFileManager(path);
+                            } else {
+                              await revealInFileManager('');
+                            }
+                          },
+                        ),
+                      ],
                       if (widget.onSettingsTap != null) ...[
                         const SizedBox(width: 8),
                         _buildHeaderActionButton(
                           context: context,
                           icon: Icons.tune_rounded,
+                          tooltip: context.l10n.chapterListSettings,
                           onTap: widget.onSettingsTap!,
                         ),
                       ],
@@ -735,6 +770,11 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     index,
                     chMeta.chapter,
                     settings,
+                    extName: extName,
+                    mediaTitle: mediaTitle,
+                    explicitLocalPath: chMeta.imageDir,
+                    onDeleteDownload: () => _confirmDeleteChapter(
+                        context, chMeta, extName, mediaTitle),
                     customOnTap: () =>
                         _playDownloadedChapter(chMeta, downloadedChapters),
                     downloadButton: IconButton(
@@ -761,6 +801,11 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     index,
                     chMeta.chapter,
                     settings,
+                    extName: extName,
+                    mediaTitle: mediaTitle,
+                    explicitLocalPath: chMeta.imageDir,
+                    onDeleteDownload: () => _confirmDeleteChapter(
+                        context, chMeta, extName, mediaTitle),
                     customOnTap: () =>
                         _playDownloadedChapter(chMeta, downloadedChapters),
                     downloadButton: IconButton(
@@ -791,6 +836,10 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                   index,
                   chapter,
                   settings,
+                  extName: extName,
+                  mediaTitle: mediaTitle,
+                  onDownloadChapter: () =>
+                      _startMangaDownload(context, [chapter]),
                   downloadButton: _buildChapterDownloadButton(
                     context,
                     chapter,
@@ -811,6 +860,10 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                   index,
                   chapter,
                   settings,
+                  extName: extName,
+                  mediaTitle: mediaTitle,
+                  onDownloadChapter: () =>
+                      _startMangaDownload(context, [chapter]),
                   downloadButton: _buildChapterDownloadButton(
                     context,
                     chapter,
@@ -825,15 +878,162 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
     });
   }
 
+  Widget _buildChapterQuickActions(
+    BuildContext context, {
+    required Chapter chapter,
+    required String extName,
+    required String mediaTitle,
+    required bool isManga,
+    String? explicitLocalPath,
+    Widget? downloadButton,
+  }) {
+    final colors = context.colors;
+    final mediaId = widget.anilistData?.id ?? '';
+    final activeSource = isManga
+        ? _sourceController.activeMangaSource.value
+        : _sourceController.activeNovelSource.value;
+
+    final localPath = (explicitLocalPath != null && explicitLocalPath.isNotEmpty)
+        ? explicitLocalPath
+        : resolveChapterLocalPathSync(
+            chapter: chapter,
+            extName: extName,
+            mediaTitle: mediaTitle,
+            downloadController: _downloadController,
+          );
+
+    final hasKoharu = isManga &&
+        Get.isRegistered<KoharuController>() &&
+        KoharuController.to.settings.value.enabled;
+
+    Widget buildCompactActionIcon({
+      required IconData icon,
+      required String tooltip,
+      required VoidCallback onTap,
+      bool highlighted = false,
+    }) {
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: onTap,
+            child: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: highlighted
+                    ? colors.primary.opaque(0.16, iReallyMeanIt: true)
+                    : colors.surfaceContainerHighest
+                        .opaque(0.3, iReallyMeanIt: true),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: highlighted
+                      ? colors.primary.opaque(0.4, iReallyMeanIt: true)
+                      : colors.outline.opaque(0.12, iReallyMeanIt: true),
+                  width: 0.8,
+                ),
+              ),
+              child: Icon(
+                icon,
+                color: highlighted
+                    ? colors.primary
+                    : colors.onSurface.opaque(0.75, iReallyMeanIt: true),
+                size: 16,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (canRevealInFileManager && localPath != null) ...[
+          buildCompactActionIcon(
+            icon: Icons.folder_open_rounded,
+            tooltip: revealInFileManagerLabel,
+            onTap: () => revealInFileManager(localPath),
+          ),
+          const SizedBox(width: 4),
+        ],
+        if (hasKoharu) ...[
+          Obx(() {
+            final koharu = KoharuController.to;
+            // Observe project list so highlight updates live.
+            koharu.projects.length;
+            final KoharuProjectInfo? matched =
+                koharu.matchForChapter(mediaTitle, chapter);
+            final tooltip = matched != null
+                ? 'Better Koharu: ${matched.name} (${matched.translationPercent}%)'
+                : 'Send Chapter to Better Koharu';
+            return buildCompactActionIcon(
+              icon: Icons.translate_rounded,
+              tooltip: tooltip,
+              highlighted: matched != null,
+              onTap: () {
+                if (matched != null) {
+                  showChapterKoharuAndFinderSheet(
+                    context: context,
+                    mangaTitle: mediaTitle,
+                    mediaId: mediaId,
+                    chapter: chapter,
+                    isManga: true,
+                    localPath: localPath,
+                    remoteSource: activeSource,
+                  );
+                } else {
+                  final chapForSend = localPath != null &&
+                          (chapter.localPath == null ||
+                              chapter.localPath!.isEmpty)
+                      ? Chapter(
+                          number: chapter.number,
+                          title: chapter.title,
+                          link: chapter.link,
+                          localPath: localPath,
+                          sourceName: chapter.sourceName,
+                          scanlator: chapter.scanlator,
+                        )
+                      : chapter;
+                  sendChaptersToKoharuWithUi(
+                    context: context,
+                    mangaTitle: mediaTitle,
+                    mediaId: mediaId,
+                    chapters: [chapForSend],
+                    remoteSource: activeSource,
+                  );
+                }
+              },
+            );
+          }),
+          const SizedBox(width: 4),
+        ],
+        if (downloadButton != null) downloadButton,
+      ],
+    );
+  }
+
   Widget _buildTile(
     BuildContext context,
     int index,
     Chapter chapter,
     Settings settings, {
+    required String extName,
+    required String mediaTitle,
+    String? explicitLocalPath,
+    VoidCallback? onDownloadChapter,
+    VoidCallback? onDeleteDownload,
     Widget? downloadButton,
     VoidCallback? customOnTap,
   }) {
     final colors = context.colors;
+    final isManga = widget.anilistData?.mediaType != ItemType.novel;
+    final mediaId = widget.anilistData?.id ?? '';
+    final activeSource = isManga
+        ? _sourceController.activeMangaSource.value
+        : _sourceController.activeNovelSource.value;
 
     final data = _computeTileData(
       chapter: chapter,
@@ -844,25 +1044,65 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
     );
 
     final onTap = customOnTap ?? () => _onTap(chapter);
+    final isGrid = settings.chapterStyle == 'grid';
+    final effectiveTrailing = isGrid
+        ? downloadButton
+        : _buildChapterQuickActions(
+            context,
+            chapter: chapter,
+            extName: extName,
+            mediaTitle: mediaTitle,
+            isManga: isManga,
+            explicitLocalPath: explicitLocalPath,
+            downloadButton: downloadButton,
+          );
 
+    Widget tile;
     if (settings.chapterStyle == 'compact') {
-      return _buildCompactTile(context, chapter, data, colors, onTap,
-              downloadButton: downloadButton)
+      tile = _buildCompactTile(context, chapter, data, colors, onTap,
+              downloadButton: effectiveTrailing)
           .animatePop(index: index, slideX: 0.0, slideY: 1.0);
-    }
-    if (settings.chapterStyle == 'grid') {
-      return _buildGridTile(chapter, data, colors, onTap,
-              downloadButton: downloadButton)
+    } else if (isGrid) {
+      tile = _buildGridTile(chapter, data, colors, onTap,
+              downloadButton: effectiveTrailing)
           .animatePop(index: index, isGrid: true, slideX: 0.0, slideY: 1.0);
-    }
-    if (settings.chapterStyle == 'detailed') {
-      return _buildDetailedTile(context, chapter, data, colors, onTap,
-              downloadButton: downloadButton)
+    } else if (settings.chapterStyle == 'detailed') {
+      tile = _buildDetailedTile(context, chapter, data, colors, onTap,
+              downloadButton: effectiveTrailing)
+          .animatePop(index: index, slideX: 0.0, slideY: 1.0);
+    } else {
+      tile = _buildDefaultTile(chapter, data, colors, onTap,
+              downloadButton: effectiveTrailing)
           .animatePop(index: index, slideX: 0.0, slideY: 1.0);
     }
-    return _buildDefaultTile(chapter, data, colors, onTap,
-            downloadButton: downloadButton)
-        .animatePop(index: index, slideX: 0.0, slideY: 1.0);
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (details) => showChapterContextMenuAt(
+        context: context,
+        globalPosition: details.globalPosition,
+        mangaTitle: mediaTitle,
+        mediaId: mediaId,
+        chapter: chapter,
+        isManga: isManga,
+        localPath: explicitLocalPath,
+        remoteSource: activeSource,
+        onDownload: onDownloadChapter,
+        onDeleteDownload: onDeleteDownload,
+      ),
+      onLongPress: () => showChapterKoharuAndFinderSheet(
+        context: context,
+        mangaTitle: mediaTitle,
+        mediaId: mediaId,
+        chapter: chapter,
+        isManga: isManga,
+        localPath: explicitLocalPath,
+        remoteSource: activeSource,
+        onDownload: onDownloadChapter,
+        onDeleteDownload: onDeleteDownload,
+      ),
+      child: tile,
+    );
   }
 
   Widget _buildCompactTile(

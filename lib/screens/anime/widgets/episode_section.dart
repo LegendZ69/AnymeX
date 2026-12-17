@@ -1,6 +1,7 @@
 import 'package:anymex/controllers/local_library/local_library_controller.dart';
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/controllers/service_handler/service_handler.dart';
 import 'package:anymex/database/data_keys/keys.dart';
@@ -327,6 +328,21 @@ class EpisodeSection extends StatelessWidget {
                     color: colors.onSurface,
                   )),
             ),
+            if (canRevealInFileManager)
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                tooltip: revealInFileManagerLabel,
+                icon: Icon(Icons.folder_open_rounded,
+                    size: 20, color: colors.primary),
+                onPressed: () async {
+                  final path = await resolveSeriesLocalPath(
+                    media: anilistData as Media,
+                    episodes: episodeList?.toList() ??
+                        controller.episodeList.toList(),
+                  );
+                  await revealInFileManager(path ?? '');
+                },
+              ),
             IconButton(
               visualDensity: VisualDensity.compact,
               tooltip: 'Rescan Local Folder',

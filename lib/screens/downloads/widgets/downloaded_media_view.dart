@@ -10,8 +10,11 @@ import 'package:anymex/screens/downloads/model/download_models.dart';
 import 'package:anymex/screens/downloads/widgets/downloaded_watch_page.dart';
 import 'package:anymex/screens/downloads/widgets/track_sheet.dart';
 import 'package:anymex/screens/downloads/widgets/video_thumbnail_widget.dart';
+import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/manga/reading_page.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
@@ -537,6 +540,62 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
               ),
               const Spacer(),
               _buildTrackBtn(context: context, theme: theme),
+              if (canRevealInFileManager) ...[
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: revealInFileManagerLabel,
+                  child: _buildNavBtn(
+                    context: context,
+                    theme: theme,
+                    icon: Icons.folder_open_rounded,
+                    onTap: () async {
+                      final dir =
+                          await resolveDownloadedSeriesPath(_currentSummary);
+                      await revealInFileManager(dir ?? '');
+                    },
+                  ),
+                ),
+              ],
+              if (_isManga &&
+                  Get.isRegistered<KoharuController>() &&
+                  KoharuController.to.settings.value.enabled) ...[
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: 'Better Koharu',
+                  child: _buildNavBtn(
+                    context: context,
+                    theme: theme,
+                    icon: Icons.translate_rounded,
+                    onTap: () async {
+                      final media = Media.fromOfflineMedia(
+                        OfflineMedia(
+                          mediaId: _currentSummary.folderName,
+                          name: _currentSummary.title,
+                          poster: _currentSummary.poster,
+                        ),
+                        ItemType.manga,
+                      );
+                      final chapters = (_mangaMeta?.chapters ?? const [])
+                          .map((c) {
+                            final ch = c.chapter;
+                            ch.localPath = c.imageDir;
+                            return ch;
+                          })
+                          .toList();
+                      final dir =
+                          await resolveDownloadedSeriesPath(_currentSummary);
+                      if (!context.mounted) return;
+                      await showSeriesKoharuAndFinderSheet(
+                        context: context,
+                        media: media,
+                        chapters: chapters,
+                        seriesLocalPath: dir,
+                        extensionName: _currentSummary.extensionName,
+                      );
+                    },
+                  ),
+                ),
+              ],
               const SizedBox(width: 8),
               _buildNavBtn(
                 context: context,
@@ -1081,6 +1140,29 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
                 ),
               ),
               const SizedBox(width: 8),
+              if (canRevealInFileManager && episode.filePath.isNotEmpty) ...[
+                Tooltip(
+                  message: revealInFileManagerLabel,
+                  child: IconButton(
+                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                    color: theme.primary.withOpacity(0.9),
+                    onPressed: () => revealInFileManager(episode.filePath),
+                    style: IconButton.styleFrom(
+                      backgroundColor: theme.primary.withOpacity(0.08),
+                      padding: const EdgeInsets.all(8),
+                      minimumSize: const Size(36, 36),
+                      side: BorderSide(
+                        color: theme.primary.withOpacity(0.2),
+                        width: 1,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
               IconButton(
                 icon: const Icon(Icons.delete_rounded, size: 16),
                 color: theme.error.withOpacity(0.85),
@@ -1157,7 +1239,32 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
       } catch (_) {}
     }
 
-    return Container(
+    final hasKoharu = Get.isRegistered<KoharuController>() &&
+        KoharuController.to.settings.value.enabled;
+    final chapterWithLocal = chapter.chapter..localPath = chapter.imageDir;
+
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onSecondaryTapDown: (details) => showChapterContextMenuAt(
+        context: context,
+        globalPosition: details.globalPosition,
+        mangaTitle: _currentSummary.title,
+        mediaId: _currentSummary.folderName,
+        chapter: chapterWithLocal,
+        isManga: true,
+        localPath: chapter.imageDir,
+        onDeleteDownload: onDelete,
+      ),
+      onLongPress: () => showChapterKoharuAndFinderSheet(
+        context: context,
+        mangaTitle: _currentSummary.title,
+        mediaId: _currentSummary.folderName,
+        chapter: chapterWithLocal,
+        isManga: true,
+        localPath: chapter.imageDir,
+        onDeleteDownload: onDelete,
+      ),
+      child: Container(
       decoration: BoxDecoration(
         color: theme.surfaceContainer.withOpacity(0.4),
         borderRadius: BorderRadius.circular(12),
@@ -1277,6 +1384,87 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
                 ),
               ),
               const SizedBox(width: 8),
+              if (canRevealInFileManager && chapter.imageDir.isNotEmpty) ...[
+                Tooltip(
+                  message: revealInFileManagerLabel,
+                  child: IconButton(
+                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                    color: theme.primary.withOpacity(0.9),
+                    onPressed: () => revealInFileManager(chapter.imageDir),
+                    style: IconButton.styleFrom(
+                      backgroundColor: theme.primary.withOpacity(0.08),
+                      padding: const EdgeInsets.all(8),
+                      minimumSize: const Size(36, 36),
+                      side: BorderSide(
+                        color: theme.primary.withOpacity(0.2),
+                        width: 1,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              if (hasKoharu) ...[
+                Obx(() {
+                  final koharu = KoharuController.to;
+                  koharu.projects.length;
+                  final matched = koharu.matchForChapter(
+                    _currentSummary.title,
+                    chapterWithLocal,
+                  );
+                  return Tooltip(
+                    message: matched != null
+                        ? 'Better Koharu: ${matched.name} (${matched.translationPercent}%)'
+                        : 'Send Chapter to Better Koharu',
+                    child: IconButton(
+                      icon: const Icon(Icons.translate_rounded, size: 16),
+                      color: matched != null
+                          ? theme.primary
+                          : theme.onSurface.withOpacity(0.8),
+                      onPressed: () {
+                        if (matched != null) {
+                          showChapterKoharuAndFinderSheet(
+                            context: context,
+                            mangaTitle: _currentSummary.title,
+                            mediaId: _currentSummary.folderName,
+                            chapter: chapterWithLocal,
+                            isManga: true,
+                            localPath: chapter.imageDir,
+                            onDeleteDownload: onDelete,
+                          );
+                        } else {
+                          sendChaptersToKoharuWithUi(
+                            context: context,
+                            mangaTitle: _currentSummary.title,
+                            mediaId: _currentSummary.folderName,
+                            chapters: [chapterWithLocal],
+                          );
+                        }
+                      },
+                      style: IconButton.styleFrom(
+                        backgroundColor: matched != null
+                            ? theme.primary.withOpacity(0.16)
+                            : theme.surfaceContainerHighest.withOpacity(0.45),
+                        padding: const EdgeInsets.all(8),
+                        minimumSize: const Size(36, 36),
+                        side: BorderSide(
+                          color: matched != null
+                              ? theme.primary.withOpacity(0.4)
+                              : theme.outlineVariant.withOpacity(0.25),
+                          width: 1,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+                const SizedBox(width: 6),
+              ],
               IconButton(
                 icon: const Icon(Icons.delete_rounded, size: 16),
                 color: theme.error.withOpacity(0.85),
@@ -1298,6 +1486,7 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
           ),
         ],
       ),
+    ),
     );
   }
 

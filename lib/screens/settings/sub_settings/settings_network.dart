@@ -5,6 +5,7 @@ import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/controllers/network/dns_manager.dart';
 import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/database/data_keys/keys.dart';
+import 'package:anymex/screens/browser/privacy_browser_page.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_performance.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/theme_extensions.dart';
@@ -138,6 +139,19 @@ class _SettingsNetworkState extends State<SettingsNetwork> {
                     title: context.l10n.proxy,
                     subtitle: _currentProxyLabel,
                     onTap: () => _openProxySheet(context),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              AnymeXSectionBuilder(
+                title: 'Built-in Privacy Browser',
+                children: [
+                  AnymeXTile(
+                    icon: Icons.shield_rounded,
+                    title: 'Open Privacy Browser (uBlock Origin)',
+                    subtitle:
+                        'Full multi-tab browser with uBlock Origin, anti-fingerprinting, HTTPS-Only & cookie sync',
+                    onTap: () => navigate(() => const PrivacyBrowserPage()),
                   ),
                 ],
               ),

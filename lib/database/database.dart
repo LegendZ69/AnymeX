@@ -139,7 +139,10 @@ class Database {
       AnymeXRuntimeBridge.onSolveCloudflare = (url) async {
         if (Get.context == null) return false;
         final solved = await Get.to<bool>(
-          () => CloudflareBypassWebView(url: url),
+          () => CloudflareBypassWebView(
+            url: url,
+            autoCloseOnClearance: true,
+          ),
           fullscreenDialog: true,
         );
         return solved ?? false;

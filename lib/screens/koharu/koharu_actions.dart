@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
+import 'package:anymex/models/Media/media.dart';
+import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/koharu/koharu_hub_page.dart';
 import 'package:anymex/screens/manga/controller/reader_controller.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
@@ -10,6 +12,7 @@ import 'package:anymex/services/koharu/koharu_matcher.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:flutter/material.dart';
@@ -41,49 +44,127 @@ Future<void> sendChaptersToKoharuWithUi({
       );
 
   final nameController = TextEditingController(text: suggested);
-  final confirmedName = await showDialog<String>(
+  var appendIfExists = existingMatch != null;
+  var skipDuplicates = koharu.settings.value.skipDuplicatePagesOnSend;
+  var openKoharuAfter = koharu.settings.value.autoOpenKoharuOnSend;
+
+  final confirmed = await showDialog<bool>(
     context: context,
-    builder: (ctx) => AlertDialog(
-      title: const Text('Send to Better Koharu'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            chapters.length == 1
-                ? 'Chapter: ${chapters.first.title ?? 'Ch ${chapters.first.formattedNumber}'}'
-                : '${chapters.length} chapters selected',
-            style: const TextStyle(fontSize: 13),
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: nameController,
-            decoration: const InputDecoration(
-              labelText: 'Koharu project name',
-              border: OutlineInputBorder(),
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlgState) {
+        final cs = Theme.of(ctx).colorScheme;
+        final sanitized =
+            KoharuMatcher.sanitizeKoharuProjectName(nameController.text);
+        final existing = koharu.projects.firstWhereOrNull(
+          (p) => p.name.toLowerCase() == sanitized.toLowerCase(),
+        );
+        return AlertDialog(
+          title: const Text('Send to Better Koharu'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  chapters.length == 1
+                      ? 'Chapter: ${chapters.first.title?.isNotEmpty == true ? chapters.first.title! : 'Ch ${chapters.first.formattedNumber}'}'
+                      : '${chapters.length} chapters of "$mangaTitle"',
+                  style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: nameController,
+                  onChanged: (_) => setDlgState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: 'Koharu project name',
+                    suffixText: '.khr',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                if (existing != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: existing.isOpenInKoharu
+                          ? Colors.amber.withValues(alpha: 0.14)
+                          : cs.primaryContainer.withValues(alpha: 0.3),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          existing.isOpenInKoharu
+                              ? Icons.lock_rounded
+                              : Icons.info_outline_rounded,
+                          size: 16,
+                          color: existing.isOpenInKoharu
+                              ? Colors.amber.shade700
+                              : cs.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            existing.isOpenInKoharu
+                                ? 'Project exists (${existing.pageCount} pages) and is open in Better Koharu. Choose a new name or close it in Koharu first.'
+                                : 'Existing project (${existing.pageCount} pages, ${existing.translationPercent}% translated).',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 8),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Append to existing project if it exists'),
+                  value: appendIfExists,
+                  onChanged: (v) =>
+                      setDlgState(() => appendIfExists = v ?? true),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Skip duplicate pages already in project'),
+                  value: skipDuplicates,
+                  onChanged: (v) =>
+                      setDlgState(() => skipDuplicates = v ?? true),
+                ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text('Open Better Koharu after sending'),
+                  value: openKoharuAfter,
+                  onChanged: (v) =>
+                      setDlgState(() => openKoharuAfter = v ?? true),
+                ),
+              ],
             ),
           ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(ctx).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton.icon(
-          onPressed: () {
-            final value = nameController.text.trim();
-            if (value.isEmpty) return;
-            Navigator.of(ctx).pop(value);
-          },
-          icon: const Icon(Icons.translate_rounded, size: 16),
-          label: const Text('Send'),
-        ),
-      ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                if (nameController.text.trim().isEmpty) return;
+                Navigator.of(ctx).pop(true);
+              },
+              icon: const Icon(Icons.translate_rounded, size: 16),
+              label: const Text('Send'),
+            ),
+          ],
+        );
+      },
     ),
   );
+  final confirmedName = nameController.text.trim();
   nameController.dispose();
-  if (confirmedName == null || !context.mounted) return;
+  if (confirmed != true || confirmedName.isEmpty || !context.mounted) return;
 
   await _runSendChapters(
     context: context,
@@ -91,6 +172,9 @@ Future<void> sendChaptersToKoharuWithUi({
     mediaId: mediaId,
     chapters: chapters,
     projectName: confirmedName,
+    appendIfExists: appendIfExists,
+    skipDuplicates: skipDuplicates,
+    openKoharuAfter: openKoharuAfter,
     remoteSource: remoteSource,
   );
 }
@@ -101,6 +185,9 @@ Future<void> _runSendChapters({
   required String mediaId,
   required List<Chapter> chapters,
   required String projectName,
+  bool appendIfExists = true,
+  bool? skipDuplicates,
+  bool? openKoharuAfter,
   Source? remoteSource,
 }) async {
   final koharu = KoharuController.to;
@@ -136,7 +223,9 @@ Future<void> _runSendChapters({
       chapters: chapters,
       projectName: projectName,
       settings: koharu.settings.value,
-      skipDuplicates: koharu.settings.value.skipDuplicatePagesOnSend,
+      appendIfExists: appendIfExists,
+      skipDuplicates:
+          skipDuplicates ?? koharu.settings.value.skipDuplicatePagesOnSend,
       remoteSource: remoteSource ??
           (Get.isRegistered<SourceController>()
               ? sourceController.activeMangaSource.value
@@ -160,7 +249,7 @@ Future<void> _runSendChapters({
     await Clipboard.setData(ClipboardData(text: result.projectName));
     await koharu.refreshAll();
 
-    if (koharu.settings.value.autoOpenKoharuOnSend) {
+    if (openKoharuAfter ?? koharu.settings.value.autoOpenKoharuOnSend) {
       await koharu.bridge.launchKoharu(
         koharu.settings.value,
         projectPath: result.projectPath,
@@ -203,6 +292,9 @@ Future<void> _runSendChapters({
           mediaId: mediaId,
           chapters: chapters,
           projectName: datedName,
+          appendIfExists: true,
+          skipDuplicates: skipDuplicates,
+          openKoharuAfter: openKoharuAfter,
           remoteSource: remoteSource,
         );
       }
@@ -215,6 +307,739 @@ Future<void> _runSendChapters({
   } finally {
     statusNotifier.dispose();
     progressNotifier.dispose();
+  }
+}
+
+/// Interactive chapter picker allowing the user to pick one or more chapters
+/// of a series to send to Better Koharu.
+Future<void> showPickChaptersForKoharuDialog({
+  required BuildContext context,
+  required String mangaTitle,
+  required String mediaId,
+  required List<Chapter> chapters,
+  Source? remoteSource,
+}) async {
+  if (chapters.isEmpty) {
+    errorSnackBar('No chapters available to send.');
+    return;
+  }
+  if (chapters.length == 1) {
+    await sendChaptersToKoharuWithUi(
+      context: context,
+      mangaTitle: mangaTitle,
+      mediaId: mediaId,
+      chapters: chapters,
+      remoteSource: remoteSource,
+    );
+    return;
+  }
+
+  final selectedIndices = <int>{0};
+  final picked = await showDialog<List<Chapter>>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setDlgState) {
+        final allSelected = selectedIndices.length == chapters.length;
+        return AlertDialog(
+          title: Row(
+            children: [
+              const Expanded(child: Text('Select Chapters for Koharu')),
+              TextButton(
+                onPressed: () {
+                  setDlgState(() {
+                    if (allSelected) {
+                      selectedIndices.clear();
+                    } else {
+                      selectedIndices
+                          .addAll(List.generate(chapters.length, (i) => i));
+                    }
+                  });
+                },
+                child: Text(allSelected ? 'Clear' : 'Select All'),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            height: 360,
+            child: ListView.builder(
+              itemCount: chapters.length,
+              itemBuilder: (_, idx) {
+                final ch = chapters[idx];
+                final title = (ch.title?.trim().isNotEmpty ?? false)
+                    ? ch.title!.trim()
+                    : 'Chapter ${ch.formattedNumber}';
+                final isChecked = selectedIndices.contains(idx);
+                return CheckboxListTile(
+                  dense: true,
+                  value: isChecked,
+                  title: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: ch.scanlator?.isNotEmpty == true
+                      ? Text(
+                          ch.scanlator!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : null,
+                  onChanged: (v) {
+                    setDlgState(() {
+                      if (v == true) {
+                        selectedIndices.add(idx);
+                      } else {
+                        selectedIndices.remove(idx);
+                      }
+                    });
+                  },
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton.icon(
+              onPressed: selectedIndices.isEmpty
+                  ? null
+                  : () {
+                      final sorted = selectedIndices.toList()..sort();
+                      Navigator.of(ctx)
+                          .pop(sorted.map((i) => chapters[i]).toList());
+                    },
+              icon: const Icon(Icons.translate_rounded, size: 16),
+              label: Text('Continue (${selectedIndices.length})'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+  if (picked == null || picked.isEmpty || !context.mounted) return;
+  await sendChaptersToKoharuWithUi(
+    context: context,
+    mangaTitle: mangaTitle,
+    mediaId: mediaId,
+    chapters: picked,
+    remoteSource: remoteSource,
+  );
+}
+
+/// Series-level Finder & Better Koharu action sheet.
+Future<void> showSeriesKoharuAndFinderSheet({
+  required BuildContext context,
+  required Media media,
+  required List<Chapter> chapters,
+  String? seriesLocalPath,
+  String? extensionName,
+  Source? remoteSource,
+}) async {
+  final hasKoharu = Get.isRegistered<KoharuController>() &&
+      KoharuController.to.settings.value.enabled;
+  final koharu = hasKoharu ? KoharuController.to : null;
+  final linked = koharu?.matchForMedia(media);
+
+  final resolvedLocalPath = seriesLocalPath ??
+      await resolveSeriesLocalPath(
+        media: media,
+        chapters: chapters,
+        extensionName: extensionName ?? remoteSource?.name,
+      );
+
+  // Collect downloaded chapters for quick offline send.
+  final downloadedChapters = <Chapter>[];
+  if (Get.isRegistered<DownloadController>()) {
+    final dl = Get.find<DownloadController>();
+    final metas = dl.getDownloadedChapters(
+      extensionName ?? remoteSource?.name ?? '',
+      media.title,
+    );
+    for (final meta in metas) {
+      final copy = Chapter(
+        number: meta.chapter.number,
+        title: meta.chapter.title,
+        link: meta.chapter.link,
+        localPath: meta.imageDir,
+        sourceName: meta.chapter.sourceName,
+        scanlator: meta.chapter.scanlator,
+      );
+      downloadedChapters.add(copy);
+    }
+  }
+
+  if (!context.mounted) return;
+  final isManga = media.mediaType == ItemType.manga;
+
+  await showModalBottomSheet<void>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.folder_special_rounded),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          media.title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (linked != null)
+                          Text(
+                            'Koharu: ${linked.name} · ${linked.translatedPageCount}/${linked.pageCount} translated',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (canRevealInFileManager && resolvedLocalPath != null)
+                ListTile(
+                  leading: const Icon(Icons.folder_open_rounded),
+                  title: Text(revealInFileManagerLabel),
+                  subtitle: Text(
+                    resolvedLocalPath,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    revealInFileManager(resolvedLocalPath);
+                  },
+                ),
+              if (isManga && koharu != null) ...[
+                if (linked != null) ...[
+                  ListTile(
+                    leading: const Icon(Icons.menu_book_rounded),
+                    title: const Text('Read Koharu Translation'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      koharu.openProjectInNativeReader(linked);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.open_in_new_rounded),
+                    title: const Text('Open Project in Better Koharu'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      koharu.bridge.launchKoharu(
+                        koharu.settings.value,
+                        projectPath: linked.path,
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.download_done_rounded),
+                    title: const Text('Sync Translation to Local Library'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      syncProjectToLocalLibraryWithUi(context, linked);
+                    },
+                  ),
+                  if (canRevealInFileManager)
+                    ListTile(
+                      leading: const Icon(Icons.description_outlined),
+                      title: Text('Reveal .khr in ${Platform.isMacOS ? 'Finder' : 'File Manager'}'),
+                      subtitle: Text(
+                        linked.path,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        revealInFileManager(linked.path);
+                      },
+                    ),
+                ],
+                if (downloadedChapters.isNotEmpty)
+                  ListTile(
+                    leading: const Icon(Icons.translate_rounded),
+                    title: Text(
+                      'Send Downloaded Chapters to Koharu (${downloadedChapters.length})',
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      sendChaptersToKoharuWithUi(
+                        context: context,
+                        mangaTitle: media.title,
+                        mediaId: media.id,
+                        chapters: downloadedChapters,
+                        remoteSource: remoteSource,
+                      );
+                    },
+                  ),
+                if (chapters.isNotEmpty) ...[
+                  ListTile(
+                    leading: const Icon(Icons.checklist_rounded),
+                    title: const Text('Pick Chapters to Send to Koharu'),
+                    subtitle: Text('${chapters.length} chapter(s) available'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      showPickChaptersForKoharuDialog(
+                        context: context,
+                        mangaTitle: media.title,
+                        mediaId: media.id,
+                        chapters: chapters,
+                        remoteSource: remoteSource,
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.send_rounded),
+                    title: Text(
+                      'Send All Chapters to Koharu (${chapters.length})',
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      sendChaptersToKoharuWithUi(
+                        context: context,
+                        mangaTitle: media.title,
+                        mediaId: media.id,
+                        chapters: chapters,
+                        remoteSource: remoteSource,
+                      );
+                    },
+                  ),
+                ],
+                ListTile(
+                  leading: const Icon(Icons.link_rounded),
+                  title: Text(
+                    linked != null
+                        ? 'Change Linked Koharu Project'
+                        : 'Link Existing Koharu Project',
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    showLinkKoharuProjectPicker(
+                      context: context,
+                      mediaId: media.id,
+                      mangaTitle: media.title,
+                    );
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Per-chapter Finder & Better Koharu action sheet.
+Future<void> showChapterKoharuAndFinderSheet({
+  required BuildContext context,
+  required String mangaTitle,
+  required String mediaId,
+  required Chapter chapter,
+  required bool isManga,
+  String? localPath,
+  Source? remoteSource,
+  VoidCallback? onDownload,
+  VoidCallback? onDeleteDownload,
+}) async {
+  final hasKoharu = isManga &&
+      Get.isRegistered<KoharuController>() &&
+      KoharuController.to.settings.value.enabled;
+  final koharu = hasKoharu ? KoharuController.to : null;
+  final matched = koharu?.matchForChapter(mangaTitle, chapter);
+  final resolvedPath = localPath ??
+      resolveChapterLocalPathSync(
+        chapter: chapter,
+        extName: remoteSource?.name ?? chapter.sourceName,
+        mediaTitle: mangaTitle,
+      );
+  final chapterLabel = (chapter.title?.trim().isNotEmpty ?? false)
+      ? chapter.title!.trim()
+      : 'Chapter ${chapter.formattedNumber}';
+
+  await showModalBottomSheet<void>(
+    context: context,
+    builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                chapterLabel,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (matched != null) ...[
+                const SizedBox(height: 2),
+                Text(
+                  'Koharu: ${matched.name} · ${matched.translatedPageCount}/${matched.pageCount} translated',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (canRevealInFileManager && resolvedPath != null)
+                ListTile(
+                  leading: const Icon(Icons.folder_open_rounded),
+                  title: Text(revealInFileManagerLabel),
+                  subtitle: Text(
+                    resolvedPath,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    revealInFileManager(resolvedPath);
+                  },
+                ),
+              if (koharu != null) ...[
+                if (matched != null) ...[
+                  ListTile(
+                    leading: const Icon(Icons.menu_book_rounded),
+                    title: const Text('Read Koharu Translation'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      koharu.openProjectInNativeReader(matched);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.open_in_new_rounded),
+                    title: const Text('Open in Better Koharu'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      koharu.bridge.launchKoharu(
+                        koharu.settings.value,
+                        projectPath: matched.path,
+                      );
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.download_done_rounded),
+                    title: const Text('Sync Translation to Local Library'),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      syncProjectToLocalLibraryWithUi(context, matched);
+                    },
+                  ),
+                  if (canRevealInFileManager)
+                    ListTile(
+                      leading: const Icon(Icons.description_outlined),
+                      title: Text(
+                        'Reveal .khr in ${Platform.isMacOS ? 'Finder' : 'File Manager'}',
+                      ),
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        revealInFileManager(matched.path);
+                      },
+                    ),
+                ],
+                ListTile(
+                  leading: const Icon(Icons.translate_rounded),
+                  title: const Text('Send Chapter to Better Koharu'),
+                  subtitle: resolvedPath != null
+                      ? const Text('Uses local/downloaded chapter files')
+                      : null,
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    final chapForSend = resolvedPath != null &&
+                            (chapter.localPath == null ||
+                                chapter.localPath!.isEmpty)
+                        ? Chapter(
+                            number: chapter.number,
+                            title: chapter.title,
+                            link: chapter.link,
+                            localPath: resolvedPath,
+                            sourceName: chapter.sourceName,
+                            scanlator: chapter.scanlator,
+                          )
+                        : chapter;
+                    sendChaptersToKoharuWithUi(
+                      context: context,
+                      mangaTitle: mangaTitle,
+                      mediaId: mediaId,
+                      chapters: [chapForSend],
+                      remoteSource: remoteSource,
+                    );
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.link_rounded),
+                  title: Text(
+                    matched != null
+                        ? 'Change Linked Koharu Project'
+                        : 'Link Koharu Project',
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    showLinkKoharuProjectPicker(
+                      context: context,
+                      mediaId: mediaId,
+                      mangaTitle: mangaTitle,
+                      chapter: chapter,
+                    );
+                  },
+                ),
+              ],
+              if (onDownload != null)
+                ListTile(
+                  leading: const Icon(Icons.download_rounded),
+                  title: const Text('Download Chapter'),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    onDownload();
+                  },
+                ),
+              if (onDeleteDownload != null)
+                ListTile(
+                  leading: Icon(
+                    Icons.delete_outline_rounded,
+                    color: Theme.of(ctx).colorScheme.error,
+                  ),
+                  title: Text(
+                    'Delete Download',
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    onDeleteDownload();
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+/// Desktop right-click popup menu for a chapter (Show in Finder, Koharu, etc.).
+Future<void> showChapterContextMenuAt({
+  required BuildContext context,
+  required Offset globalPosition,
+  required String mangaTitle,
+  required String mediaId,
+  required Chapter chapter,
+  required bool isManga,
+  String? localPath,
+  Source? remoteSource,
+  VoidCallback? onDownload,
+  VoidCallback? onDeleteDownload,
+}) async {
+  final hasKoharu = isManga &&
+      Get.isRegistered<KoharuController>() &&
+      KoharuController.to.settings.value.enabled;
+  final koharu = hasKoharu ? KoharuController.to : null;
+  final matched = koharu?.matchForChapter(mangaTitle, chapter);
+  final resolvedPath = localPath ??
+      resolveChapterLocalPathSync(
+        chapter: chapter,
+        extName: remoteSource?.name ?? chapter.sourceName,
+        mediaTitle: mangaTitle,
+      );
+
+  final items = <PopupMenuEntry<String>>[
+    if (canRevealInFileManager && resolvedPath != null)
+      PopupMenuItem<String>(
+        value: 'finder',
+        child: Row(
+          children: [
+            const Icon(Icons.folder_open_rounded, size: 18),
+            const SizedBox(width: 10),
+            Text(revealInFileManagerLabel),
+          ],
+        ),
+      ),
+    if (koharu != null) ...[
+      if (matched != null) ...[
+        const PopupMenuItem<String>(
+          value: 'koharu_read',
+          child: Row(
+            children: [
+              Icon(Icons.menu_book_rounded, size: 18),
+              SizedBox(width: 10),
+              Text('Read Koharu Translation'),
+            ],
+          ),
+        ),
+        const PopupMenuItem<String>(
+          value: 'koharu_open',
+          child: Row(
+            children: [
+              Icon(Icons.open_in_new_rounded, size: 18),
+              SizedBox(width: 10),
+              Text('Open in Better Koharu'),
+            ],
+          ),
+        ),
+        if (canRevealInFileManager)
+          PopupMenuItem<String>(
+            value: 'koharu_reveal',
+            child: Row(
+              children: [
+                const Icon(Icons.description_outlined, size: 18),
+                const SizedBox(width: 10),
+                Text(
+                  'Reveal .khr in ${Platform.isMacOS ? 'Finder' : 'File Manager'}',
+                ),
+              ],
+            ),
+          ),
+      ],
+      const PopupMenuItem<String>(
+        value: 'koharu_send',
+        child: Row(
+          children: [
+            Icon(Icons.translate_rounded, size: 18),
+            SizedBox(width: 10),
+            Text('Send Chapter to Better Koharu'),
+          ],
+        ),
+      ),
+      PopupMenuItem<String>(
+        value: 'koharu_link',
+        child: Row(
+          children: [
+            const Icon(Icons.link_rounded, size: 18),
+            const SizedBox(width: 10),
+            Text(
+              matched != null
+                  ? 'Change Linked Koharu Project'
+                  : 'Link Koharu Project',
+            ),
+          ],
+        ),
+      ),
+    ],
+    if (onDownload != null)
+      const PopupMenuItem<String>(
+        value: 'download',
+        child: Row(
+          children: [
+            Icon(Icons.download_rounded, size: 18),
+            SizedBox(width: 10),
+            Text('Download Chapter'),
+          ],
+        ),
+      ),
+    if (onDeleteDownload != null)
+      PopupMenuItem<String>(
+        value: 'delete',
+        child: Row(
+          children: [
+            Icon(
+              Icons.delete_outline_rounded,
+              size: 18,
+              color: Theme.of(context).colorScheme.error,
+            ),
+            const SizedBox(width: 10),
+            Text(
+              'Delete Download',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ],
+        ),
+      ),
+  ];
+
+  if (items.isEmpty) return;
+
+  final overlay =
+      Overlay.of(context).context.findRenderObject() as RenderBox?;
+  if (overlay == null) return;
+
+  final selected = await showMenu<String>(
+    context: context,
+    position: RelativeRect.fromRect(
+      Rect.fromLTWH(globalPosition.dx, globalPosition.dy, 1, 1),
+      Offset.zero & overlay.size,
+    ),
+    items: items,
+  );
+  if (selected == null || !context.mounted) return;
+
+  switch (selected) {
+    case 'finder':
+      if (resolvedPath != null) await revealInFileManager(resolvedPath);
+      break;
+    case 'koharu_read':
+      if (matched != null) await koharu!.openProjectInNativeReader(matched);
+      break;
+    case 'koharu_open':
+      if (matched != null) {
+        await koharu!.bridge.launchKoharu(
+          koharu.settings.value,
+          projectPath: matched.path,
+        );
+      }
+      break;
+    case 'koharu_reveal':
+      if (matched != null) await revealInFileManager(matched.path);
+      break;
+    case 'koharu_send':
+      final chapForSend = resolvedPath != null &&
+              (chapter.localPath == null || chapter.localPath!.isEmpty)
+          ? Chapter(
+              number: chapter.number,
+              title: chapter.title,
+              link: chapter.link,
+              localPath: resolvedPath,
+              sourceName: chapter.sourceName,
+              scanlator: chapter.scanlator,
+            )
+          : chapter;
+      await sendChaptersToKoharuWithUi(
+        context: context,
+        mangaTitle: mangaTitle,
+        mediaId: mediaId,
+        chapters: [chapForSend],
+        remoteSource: remoteSource,
+      );
+      break;
+    case 'koharu_link':
+      await showLinkKoharuProjectPicker(
+        context: context,
+        mediaId: mediaId,
+        mangaTitle: mangaTitle,
+        chapter: chapter,
+      );
+      break;
+    case 'download':
+      onDownload?.call();
+      break;
+    case 'delete':
+      onDeleteDownload?.call();
+      break;
   }
 }
 
