@@ -155,6 +155,12 @@ class BrowserPrivacySettings {
     this.blockPopups = true,
     this.strictReferrer = true,
     this.privateTabsByDefault = false,
+    this.pureOledBlack = false,
+    this.oledDarkenWebPages = true,
+    this.oledExcludedHosts = const {},
+    this.translateTargetLang = 'en',
+    this.translateBilingual = false,
+    this.autoTranslateHosts = const {},
     this.searchEngine = BrowserSearchEngine.duckDuckGo,
     this.userAgentPreset = BrowserUserAgentPreset.defaultUa,
     this.pausedHosts = const {},
@@ -172,6 +178,12 @@ class BrowserPrivacySettings {
   final bool blockPopups;
   final bool strictReferrer;
   final bool privateTabsByDefault;
+  final bool pureOledBlack;
+  final bool oledDarkenWebPages;
+  final Set<String> oledExcludedHosts;
+  final String translateTargetLang;
+  final bool translateBilingual;
+  final Set<String> autoTranslateHosts;
   final BrowserSearchEngine searchEngine;
   final BrowserUserAgentPreset userAgentPreset;
   final Set<String> pausedHosts;
@@ -183,6 +195,21 @@ class BrowserPrivacySettings {
     final normalized = normalizeHost(host);
     if (normalized.isEmpty) return false;
     return pausedHosts.contains(normalized);
+  }
+
+  bool isHostOledExcluded(String host) {
+    final normalized = normalizeHost(host);
+    if (normalized.isEmpty) return false;
+    return oledExcludedHosts.contains(normalized);
+  }
+
+  bool isWebPageOledActiveForHost(String host) =>
+      pureOledBlack && oledDarkenWebPages && !isHostOledExcluded(host);
+
+  bool isHostAutoTranslate(String host) {
+    final normalized = normalizeHost(host);
+    if (normalized.isEmpty) return false;
+    return autoTranslateHosts.contains(normalized);
   }
 
   static String normalizeHost(String host) {
@@ -200,6 +227,12 @@ class BrowserPrivacySettings {
     bool? blockPopups,
     bool? strictReferrer,
     bool? privateTabsByDefault,
+    bool? pureOledBlack,
+    bool? oledDarkenWebPages,
+    Set<String>? oledExcludedHosts,
+    String? translateTargetLang,
+    bool? translateBilingual,
+    Set<String>? autoTranslateHosts,
     BrowserSearchEngine? searchEngine,
     BrowserUserAgentPreset? userAgentPreset,
     Set<String>? pausedHosts,
@@ -217,6 +250,12 @@ class BrowserPrivacySettings {
       blockPopups: blockPopups ?? this.blockPopups,
       strictReferrer: strictReferrer ?? this.strictReferrer,
       privateTabsByDefault: privateTabsByDefault ?? this.privateTabsByDefault,
+      pureOledBlack: pureOledBlack ?? this.pureOledBlack,
+      oledDarkenWebPages: oledDarkenWebPages ?? this.oledDarkenWebPages,
+      oledExcludedHosts: oledExcludedHosts ?? this.oledExcludedHosts,
+      translateTargetLang: translateTargetLang ?? this.translateTargetLang,
+      translateBilingual: translateBilingual ?? this.translateBilingual,
+      autoTranslateHosts: autoTranslateHosts ?? this.autoTranslateHosts,
       searchEngine: searchEngine ?? this.searchEngine,
       userAgentPreset: userAgentPreset ?? this.userAgentPreset,
       pausedHosts: pausedHosts ?? this.pausedHosts,
@@ -236,6 +275,12 @@ class BrowserPrivacySettings {
         'blockPopups': blockPopups,
         'strictReferrer': strictReferrer,
         'privateTabsByDefault': privateTabsByDefault,
+        'pureOledBlack': pureOledBlack,
+        'oledDarkenWebPages': oledDarkenWebPages,
+        'oledExcludedHosts': oledExcludedHosts.toList(),
+        'translateTargetLang': translateTargetLang,
+        'translateBilingual': translateBilingual,
+        'autoTranslateHosts': autoTranslateHosts.toList(),
         'searchEngine': searchEngine.id,
         'userAgentPreset': userAgentPreset.id,
         'pausedHosts': pausedHosts.toList(),
@@ -253,6 +298,20 @@ class BrowserPrivacySettings {
     final paused = pausedRaw is List
         ? pausedRaw.map((e) => normalizeHost(e.toString())).where((e) => e.isNotEmpty).toSet()
         : <String>{};
+    final oledExcludedRaw = json['oledExcludedHosts'];
+    final oledExcluded = oledExcludedRaw is List
+        ? oledExcludedRaw
+            .map((e) => normalizeHost(e.toString()))
+            .where((e) => e.isNotEmpty)
+            .toSet()
+        : <String>{};
+    final autoTranslateRaw = json['autoTranslateHosts'];
+    final autoTranslate = autoTranslateRaw is List
+        ? autoTranslateRaw
+            .map((e) => normalizeHost(e.toString()))
+            .where((e) => e.isNotEmpty)
+            .toSet()
+        : <String>{};
     final bookmarksRaw = json['bookmarks'];
     final bookmarks = bookmarksRaw is List
         ? bookmarksRaw
@@ -261,6 +320,8 @@ class BrowserPrivacySettings {
             .where((b) => b.url.isNotEmpty)
             .toList()
         : <BrowserBookmark>[];
+
+    final rawTargetLang = json['translateTargetLang']?.toString().trim() ?? '';
 
     return BrowserPrivacySettings(
       ublockEnabled: json['ublockEnabled'] as bool? ?? true,
@@ -272,6 +333,12 @@ class BrowserPrivacySettings {
       blockPopups: json['blockPopups'] as bool? ?? true,
       strictReferrer: json['strictReferrer'] as bool? ?? true,
       privateTabsByDefault: json['privateTabsByDefault'] as bool? ?? false,
+      pureOledBlack: json['pureOledBlack'] as bool? ?? false,
+      oledDarkenWebPages: json['oledDarkenWebPages'] as bool? ?? true,
+      oledExcludedHosts: oledExcluded,
+      translateTargetLang: rawTargetLang.isNotEmpty ? rawTargetLang : 'en',
+      translateBilingual: json['translateBilingual'] as bool? ?? false,
+      autoTranslateHosts: autoTranslate,
       searchEngine: BrowserSearchEngine.fromId(json['searchEngine']?.toString()),
       userAgentPreset:
           BrowserUserAgentPreset.fromId(json['userAgentPreset']?.toString()),

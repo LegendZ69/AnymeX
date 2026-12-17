@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:anymex/services/browser/browser_privacy_settings.dart';
 import 'package:anymex/services/browser/privacy_shield_scripts.dart';
 import 'package:anymex/services/browser/ublock_engine.dart';
+import 'package:anymex/services/browser/web_translator_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -196,11 +197,17 @@ manga.example.org##.unsupported:has-text(Sponsored)
       );
     });
 
-    test('JSON round-trip preserves toggles, custom rules, bookmarks, and paused hosts', () {
+    test('JSON round-trip preserves toggles, OLED, translation, custom rules, bookmarks, and paused hosts', () {
       const original = BrowserPrivacySettings(
         ublockEnabled: true,
         antiFingerprinting: false,
         privateTabsByDefault: true,
+        pureOledBlack: true,
+        oledDarkenWebPages: true,
+        oledExcludedHosts: {'photos.example.org'},
+        translateTargetLang: 'ja',
+        translateBilingual: true,
+        autoTranslateHosts: {'raw.manga.jp'},
         searchEngine: BrowserSearchEngine.brave,
         userAgentPreset: BrowserUserAgentPreset.desktopFirefox,
         pausedHosts: {'example.org'},
@@ -219,6 +226,14 @@ manga.example.org##.unsupported:has-text(Sponsored)
       expect(restored.ublockEnabled, isTrue);
       expect(restored.antiFingerprinting, isFalse);
       expect(restored.privateTabsByDefault, isTrue);
+      expect(restored.pureOledBlack, isTrue);
+      expect(restored.oledDarkenWebPages, isTrue);
+      expect(restored.oledExcludedHosts, equals({'photos.example.org'}));
+      expect(restored.isWebPageOledActiveForHost('www.photos.example.org'), isFalse);
+      expect(restored.isWebPageOledActiveForHost('mangadex.org'), isTrue);
+      expect(restored.translateTargetLang, equals('ja'));
+      expect(restored.translateBilingual, isTrue);
+      expect(restored.isHostAutoTranslate('www.raw.manga.jp'), isTrue);
       expect(restored.searchEngine, equals(BrowserSearchEngine.brave));
       expect(restored.userAgentPreset, equals(BrowserUserAgentPreset.desktopFirefox));
       expect(restored.pausedHosts, equals({'example.org'}));
@@ -233,8 +248,8 @@ manga.example.org##.unsupported:has-text(Sponsored)
   });
 
   group('PrivacyShieldScripts', () {
-    test('builds document-start shield script with Cloudflare bypass safety', () {
-      const settings = BrowserPrivacySettings();
+    test('builds document-start shield script with Cloudflare bypass safety and OLED support', () {
+      const settings = BrowserPrivacySettings(pureOledBlack: true);
       final js = PrivacyShieldScripts.buildDocumentStartScript(
         settings: settings,
         blockedDomains: const ['doubleclick.net', 'popads.net'],
@@ -248,6 +263,74 @@ manga.example.org##.unsupported:has-text(Sponsored)
       expect(js, contains('doubleclick.net'));
       expect(js, contains('AnymeXShield'));
       expect(js, contains('no-referrer'));
+      expect(js, contains('__anymexOledEngine'));
+      expect(js, contains('#000000'));
+    });
+
+    test('builds live OLED toggle script for enable and disable with Cloudflare exemption', () {
+      final enableJs = PrivacyShieldScripts.buildOledBlackToggleScript(true);
+      final disableJs = PrivacyShieldScripts.buildOledBlackToggleScript(false);
+      expect(enableJs, contains('__anymexOledEngine.enable()'));
+      expect(enableJs, contains('challenges.cloudflare.com'));
+      expect(disableJs, contains('__anymexOledEngine.disable()'));
+    });
+  });
+
+  group('WebTranslatorService & Scripts', () {
+    test('resolves language codes and display names cleanly', () {
+      expect(WebTranslateLanguage.fromCode('ja').name, equals('Japanese'));
+      expect(WebTranslateLanguage.fromCode('zh-Hant').code, equals('zh-TW'));
+      expect(WebTranslateLanguage.fromCode('zh').code, equals('zh-CN'));
+      expect(WebTranslateLanguage.displayNameForCode('ko'), equals('Korean'));
+      expect(WebTranslateLanguage.displayNameForCode('auto'), equals('Auto'));
+    });
+
+    test('parses dict-chrome-ex auto-detect array and explicit source array accurately', () {
+      final autoParsed = WebTranslatorService.parseArrayResponse(
+        [
+          ['Hello World', 'ja'],
+          ['Next Chapter', 'ja'],
+        ],
+        2,
+      );
+      expect(autoParsed.texts, equals(['Hello World', 'Next Chapter']));
+      expect(autoParsed.detectedLangs, equals(['ja', 'ja']));
+
+      final explicitParsed = WebTranslatorService.parseArrayResponse(
+        ['Hello World', 'Next Chapter'],
+        2,
+      );
+      expect(explicitParsed.texts, equals(['Hello World', 'Next Chapter']));
+      expect(explicitParsed.detectedLangs, equals([null, null]));
+
+      expect(
+        () => WebTranslatorService.parseArrayResponse(['Only one'], 2),
+        throwsFormatException,
+      );
+    });
+
+    test('generates start, apply, and restore DOM translation scripts', () {
+      final startJs = WebTranslatorScripts.buildStartTranslateScript(
+        sessionId: 7,
+        bilingual: true,
+      );
+      expect(startJs, contains('__anymexTranslator'));
+      expect(startJs, contains('AnymeXTranslate'));
+      expect(startJs, contains('SESSION_ID = 7'));
+      expect(startJs, contains('BILINGUAL = true'));
+
+      final applyJs = WebTranslatorScripts.buildApplyTranslationsScript(
+        sessionId: 7,
+        translations: const {0: 'Title', 1: 'Hello'},
+        bilingual: false,
+      );
+      expect(applyJs, contains('__anymexTranslator.apply(7,'));
+      expect(applyJs, contains('"1":"Hello"'));
+
+      expect(
+        WebTranslatorScripts.restoreOriginalScript,
+        contains('__anymexTranslator.restore()'),
+      );
     });
   });
 }

@@ -40,6 +40,16 @@ final class NativeBrowserPrivacyPlugin: NSObject, FlutterPlugin {
     register(with: registrar)
   }
 
+  private func applyOledAppearance(to webView: WKWebView, enabled: Bool) {
+    if enabled {
+      webView.underPageBackgroundColor = .black
+      webView.appearance = NSAppearance(named: .darkAqua)
+    } else {
+      webView.underPageBackgroundColor = nil
+      webView.appearance = nil
+    }
+  }
+
   private func resolveWebView(_ webViewId: Int64) -> WKWebView? {
     guard let registry = pluginRegistry else { return nil }
     return WebviewAllWKWebViewExternalAPI.webView(
@@ -64,6 +74,7 @@ final class NativeBrowserPrivacyPlugin: NSObject, FlutterPlugin {
       let fraudWarning = args["fraudWarning"] as? Bool ?? true
       let backForwardGestures = args["backForwardGestures"] as? Bool ?? true
       let pageZoom = (args["pageZoom"] as? NSNumber)?.doubleValue
+      let pureOledBlack = args["pureOledBlack"] as? Bool
 
       DispatchQueue.main.async { [weak self] in
         guard let self, let webView = self.resolveWebView(webViewId) else {
@@ -77,6 +88,24 @@ final class NativeBrowserPrivacyPlugin: NSObject, FlutterPlugin {
         if let zoom = pageZoom, zoom >= 0.25, zoom <= 3.0 {
           webView.pageZoom = CGFloat(zoom)
         }
+        if let oled = pureOledBlack {
+          self.applyOledAppearance(to: webView, enabled: oled)
+        }
+        result(true)
+      }
+
+    case "setOledDarkAppearance":
+      guard let webViewId = (args["webViewId"] as? NSNumber)?.int64Value else {
+        result(false)
+        return
+      }
+      let enabled = args["enabled"] as? Bool ?? false
+      DispatchQueue.main.async { [weak self] in
+        guard let self, let webView = self.resolveWebView(webViewId) else {
+          result(false)
+          return
+        }
+        self.applyOledAppearance(to: webView, enabled: enabled)
         result(true)
       }
 

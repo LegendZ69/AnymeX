@@ -6,11 +6,13 @@ import 'dart:math';
 import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/l10n/l10n_extension.dart';
+import 'package:anymex/screens/browser/widgets/translate_web_sheet.dart';
 import 'package:anymex/screens/browser/widgets/ublock_shield_sheet.dart';
 import 'package:anymex/services/browser/browser_privacy_settings.dart';
 import 'package:anymex/services/browser/native_browser_privacy_bridge.dart';
 import 'package:anymex/services/browser/privacy_shield_scripts.dart';
 import 'package:anymex/services/browser/ublock_engine.dart';
+import 'package:anymex/services/browser/web_translator_service.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
@@ -54,6 +56,18 @@ class _BrowserTab {
   bool initialLoad = true;
   bool synced = false;
   String? initialClearance;
+
+  // Per-tab Web Page Translation state
+  int translateSessionId = 0;
+  bool isTranslating = false;
+  bool isTranslated = false;
+  String? translatedTargetLang;
+  String? detectedSourceLang;
+  int translatedNodeCount = 0;
+  int totalTranslateNodes = 0;
+  int activeTranslateJobs = 0;
+  final List<({int sessionId, List<({int id, String text})> items})>
+      pendingTranslateBatches = [];
 
   int blockedCount = 0;
   final List<BlockedRequestEvent> blockedLog = [];
@@ -396,6 +410,14 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
       );
     } catch (_) {}
 
+    // JS channel for privacy-safe live Web Page Translation batches.
+    try {
+      await controller.addJavaScriptChannel(
+        'AnymeXTranslate',
+        onMessageReceived: (msg) => _handleTranslateMessage(tab, msg.message),
+      );
+    } catch (_) {}
+
     // Configure User-Agent: respect explicit preset, otherwise host-saved UA.
     final presetUa = _settings.userAgentPreset.userAgent;
     if (presetUa.isNotEmpty) {
@@ -418,6 +440,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           tab.progress = 0.1;
           tab.blockedCount = 0;
           tab.zapperActive = false;
+          _resetTabTranslationState(tab);
           if (mounted) {
             setState(() {});
             if (_activeTab.id == tab.id) _syncAddressBarToActiveTab();
@@ -530,11 +553,23 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           // Inject host-specific cosmetic CSS rules.
           await _injectHostCosmeticCss(tab);
 
+          // Ensure Pure OLED Black web adaptation matches per-host preference.
+          if (_settings.pureOledBlack) {
+            await _applyOledToTabLive(tab);
+          }
+
           // Check Cloudflare challenge state & sync cookies if cleared.
           final isChallenging = await _isChallengeActive(tab);
           tab.isChallengeActive = isChallenging;
           final cleared = await _syncCookiesAndUserAgent(tab);
           tab.initialLoad = false;
+
+          // Auto-translate host if configured by the user.
+          if (!isChallenging &&
+              tab.displayHost.isNotEmpty &&
+              _settings.isHostAutoTranslate(tab.displayHost)) {
+            unawaited(_startTranslateTab(tab, _settings.translateTargetLang));
+          }
 
           if (mounted) {
             setState(() {});
@@ -639,6 +674,12 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
 
     // 1) Native macOS WebKit WKContentRuleList (up to 100k+ compiled rules)
     //    or cross-platform WebViewContentRule fallback.
+    try {
+      await controller.setBackgroundColor(
+        _settings.pureOledBlack ? Colors.black : Colors.transparent,
+      );
+    } catch (_) {}
+
     if (_settings.ublockEnabled) {
       if (NativeBrowserPrivacyBridge.isMacOsSupported) {
         await NativeBrowserPrivacyBridge.configureWebView(
@@ -647,6 +688,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           fraudWarning: true,
           backForwardGestures: true,
           pageZoom: tab.pageZoom,
+          pureOledBlack: _settings.pureOledBlack,
         );
         await NativeBrowserPrivacyBridge.attachRuleLists(
           controller,
@@ -666,6 +708,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           fraudWarning: true,
           backForwardGestures: true,
           pageZoom: tab.pageZoom,
+          pureOledBlack: _settings.pureOledBlack,
         );
       } else {
         try {
@@ -760,8 +803,29 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
   }
 
   Future<void> _updatePrivacySettings(BrowserPrivacySettings next) async {
+    final prev = _settings;
+    final oledOnlyChange = prev.ublockEnabled == next.ublockEnabled &&
+        prev.cosmeticFiltering == next.cosmeticFiltering &&
+        prev.antiFingerprinting == next.antiFingerprinting &&
+        prev.blockWebRtcLeak == next.blockWebRtcLeak &&
+        prev.stripTrackingParams == next.stripTrackingParams &&
+        prev.httpsOnlyUpgrade == next.httpsOnlyUpgrade &&
+        prev.blockPopups == next.blockPopups &&
+        prev.strictReferrer == next.strictReferrer &&
+        prev.customFilters == next.customFilters &&
+        prev.pausedHosts.length == next.pausedHosts.length &&
+        prev.pausedHosts.containsAll(next.pausedHosts) &&
+        prev.enabledFilterLists.length == next.enabledFilterLists.length &&
+        prev.enabledFilterLists.containsAll(next.enabledFilterLists);
+
     setState(() => _settings = next);
     await next.save();
+
+    if (oledOnlyChange) {
+      await _applyOledModeToAllTabs();
+      return;
+    }
+
     _snapshot = await UblockEngine.instance.ensureCompiled(next);
     for (final tab in _tabs) {
       if (tab.controller != null) {
@@ -773,6 +837,312 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     if (!_activeTab.isNewTabPage && _activeTab.controller != null) {
       await _activeTab.controller!.reload();
     }
+  }
+
+  Future<void> _togglePureOledBlack() async {
+    final next = _settings.copyWith(pureOledBlack: !_settings.pureOledBlack);
+    setState(() => _settings = next);
+    await next.save();
+    await _applyOledModeToAllTabs();
+    snackBar(
+      next.pureOledBlack
+          ? 'Pure OLED Black Mode enabled (#000000)'
+          : 'Pure OLED Black Mode disabled',
+    );
+  }
+
+  Future<void> _applyOledToTabLive(_BrowserTab tab) async {
+    final ctrl = tab.controller;
+    if (ctrl == null) return;
+    try {
+      await ctrl.setBackgroundColor(
+        _settings.pureOledBlack ? Colors.black : Colors.transparent,
+      );
+    } catch (_) {}
+    if (NativeBrowserPrivacyBridge.isMacOsSupported) {
+      await NativeBrowserPrivacyBridge.setOledDarkAppearance(
+        ctrl,
+        _settings.pureOledBlack,
+      );
+    }
+    if (!tab.isNewTabPage) {
+      final enableWebOled = _settings.isWebPageOledActiveForHost(tab.displayHost);
+      try {
+        await ctrl.runJavaScript(
+          PrivacyShieldScripts.buildOledBlackToggleScript(enableWebOled),
+        );
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _applyOledModeToAllTabs() async {
+    for (final tab in _tabs) {
+      if (tab.controller == null) continue;
+      await _applyOledToTabLive(tab);
+      // Refresh document-start user script so subsequent navigations paint OLED immediately.
+      try {
+        final snap = _snapshot;
+        if (snap != null) {
+          await tab.controller!.removeAllUserScripts();
+          final globalCss = _settings.cosmeticFiltering
+              ? snap.cosmeticCssForHost('')
+              : '';
+          final js = PrivacyShieldScripts.buildDocumentStartScript(
+            settings: _settings,
+            blockedDomains: snap.jsBlockedDomainsSample,
+            pausedHosts: _settings.pausedHosts.toList(),
+            globalCosmeticCss: globalCss,
+            sessionSeed: tab.sessionSeed,
+          );
+          tab.userScriptId = await tab.controller!.tryAddUserScript(
+            WebViewUserScript(
+              source: js,
+              injectionTime: WebViewUserScriptInjectionTime.documentStart,
+              forMainFrameOnly: false,
+            ),
+          );
+        }
+      } catch (_) {}
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _resetTabTranslationState(_BrowserTab tab) {
+    tab.translateSessionId++;
+    tab.isTranslating = false;
+    tab.isTranslated = false;
+    tab.translatedTargetLang = null;
+    tab.detectedSourceLang = null;
+    tab.translatedNodeCount = 0;
+    tab.totalTranslateNodes = 0;
+    tab.activeTranslateJobs = 0;
+    tab.pendingTranslateBatches.clear();
+  }
+
+  Future<void> _startTranslateTab(_BrowserTab tab, String targetLangCode) async {
+    final ctrl = tab.controller;
+    if (ctrl == null || tab.isNewTabPage) return;
+
+    if (_settings.translateTargetLang != targetLangCode) {
+      final next = _settings.copyWith(translateTargetLang: targetLangCode);
+      setState(() => _settings = next);
+      await next.save();
+    }
+
+    tab.translateSessionId++;
+    final sessionId = tab.translateSessionId;
+    tab.pendingTranslateBatches.clear();
+    tab.activeTranslateJobs = 0;
+    tab.isTranslating = true;
+    tab.isTranslated = false;
+    tab.translatedTargetLang = targetLangCode;
+    tab.detectedSourceLang = null;
+    tab.translatedNodeCount = 0;
+    tab.totalTranslateNodes = 0;
+    if (mounted) setState(() {});
+
+    try {
+      await ctrl.runJavaScript(
+        WebTranslatorScripts.buildStartTranslateScript(
+          sessionId: sessionId,
+          bilingual: _settings.translateBilingual,
+        ),
+      );
+    } catch (e) {
+      if (tab.translateSessionId == sessionId) {
+        tab.isTranslating = false;
+        if (mounted) setState(() {});
+        errorSnackBar('Could not start web translation: $e');
+      }
+    }
+  }
+
+  Future<void> _restoreOriginalTab(_BrowserTab tab) async {
+    final ctrl = tab.controller;
+    _resetTabTranslationState(tab);
+    if (mounted) setState(() {});
+    if (ctrl != null && !tab.isNewTabPage) {
+      try {
+        await ctrl.runJavaScript(WebTranslatorScripts.restoreOriginalScript);
+      } catch (_) {}
+    }
+  }
+
+  void _handleTranslateMessage(_BrowserTab tab, String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final sessionId = (decoded['sessionId'] as num?)?.toInt() ?? -1;
+      if (sessionId != tab.translateSessionId) return;
+
+      final type = decoded['type']?.toString() ?? '';
+      if (type == 'empty') {
+        tab.isTranslating = false;
+        if (mounted) setState(() {});
+        snackBar('No translatable text found on this page.');
+        return;
+      }
+      if (type == 'batch') {
+        final totalNodes = (decoded['totalNodes'] as num?)?.toInt() ?? 0;
+        if (totalNodes > tab.totalTranslateNodes) {
+          tab.totalTranslateNodes = totalNodes;
+        }
+        final rawItems = decoded['items'];
+        if (rawItems is List && rawItems.isNotEmpty) {
+          final parsed = <({int id, String text})>[];
+          for (final entry in rawItems) {
+            if (entry is Map) {
+              final id = (entry['id'] as num?)?.toInt();
+              final text = entry['text']?.toString() ?? '';
+              if (id != null && text.isNotEmpty) {
+                parsed.add((id: id, text: text));
+              }
+            }
+          }
+          if (parsed.isNotEmpty) {
+            tab.pendingTranslateBatches.add(
+              (sessionId: sessionId, items: parsed),
+            );
+            tab.isTranslating = true;
+            _pumpTranslateQueue(tab);
+          }
+        }
+        if (mounted && _activeTab.id == tab.id) setState(() {});
+      }
+    } catch (_) {}
+  }
+
+  void _pumpTranslateQueue(_BrowserTab tab) {
+    const maxConcurrency = 3;
+    while (tab.activeTranslateJobs < maxConcurrency &&
+        tab.pendingTranslateBatches.isNotEmpty) {
+      final job = tab.pendingTranslateBatches.removeAt(0);
+      if (job.sessionId != tab.translateSessionId) continue;
+      tab.activeTranslateJobs++;
+      unawaited(_runTranslateBatchJob(tab, job.sessionId, job.items));
+    }
+  }
+
+  Future<void> _runTranslateBatchJob(
+    _BrowserTab tab,
+    int sessionId,
+    List<({int id, String text})> items,
+  ) async {
+    try {
+      final targetLang = tab.translatedTargetLang ?? _settings.translateTargetLang;
+      final texts = items.map((e) => e.text).toList();
+      final res = await WebTranslatorService.instance.translateBatch(
+        texts,
+        targetLang: targetLang,
+      );
+
+      if (!mounted || tab.translateSessionId != sessionId) return;
+
+      if (res.detectedSourceLang != null &&
+          res.detectedSourceLang!.isNotEmpty &&
+          tab.detectedSourceLang == null) {
+        tab.detectedSourceLang = res.detectedSourceLang;
+      }
+
+      final mapped = <int, String>{};
+      for (var i = 0; i < items.length && i < res.translations.length; i++) {
+        mapped[items[i].id] = res.translations[i];
+      }
+
+      final ctrl = tab.controller;
+      if (ctrl != null && mapped.isNotEmpty) {
+        try {
+          await ctrl.runJavaScript(
+            WebTranslatorScripts.buildApplyTranslationsScript(
+              sessionId: sessionId,
+              translations: mapped,
+              bilingual: _settings.translateBilingual,
+            ),
+          );
+        } catch (_) {}
+      }
+
+      tab.translatedNodeCount += items.length;
+      if (res.error != null && tab.translatedNodeCount <= items.length) {
+        errorSnackBar('Translation partially failed: ${res.error}');
+      }
+    } finally {
+      tab.activeTranslateJobs = (tab.activeTranslateJobs - 1).clamp(0, 99);
+      if (mounted && tab.translateSessionId == sessionId) {
+        if (tab.pendingTranslateBatches.isEmpty &&
+            tab.activeTranslateJobs == 0) {
+          tab.isTranslating = false;
+          tab.isTranslated = true;
+        }
+        setState(() {});
+        _pumpTranslateQueue(tab);
+      }
+    }
+  }
+
+  Future<void> _openTranslateSheet() async {
+    final tab = _activeTab;
+    String selectedText = '';
+    if (!tab.isNewTabPage && tab.controller != null) {
+      try {
+        final raw = await tab.controller!.runJavaScriptReturningResult(
+          WebTranslatorScripts.readSelectionScript,
+        );
+        final str = raw.toString();
+        if (str.isNotEmpty && str != 'null') {
+          selectedText = (str.startsWith('"') && str.endsWith('"') && str.length >= 2)
+              ? jsonDecode(str).toString()
+              : str;
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TranslateWebSheet(
+        currentHost: tab.isNewTabPage ? '' : tab.displayHost,
+        targetLangCode: _settings.translateTargetLang,
+        bilingual: _settings.translateBilingual,
+        autoTranslateHost: !tab.isNewTabPage &&
+            _settings.isHostAutoTranslate(tab.displayHost),
+        isTranslated: tab.isTranslated,
+        isTranslating: tab.isTranslating,
+        detectedSourceLang: tab.detectedSourceLang,
+        translatedCount: tab.translatedNodeCount,
+        totalCount: tab.totalTranslateNodes,
+        pureOledBlack: _settings.pureOledBlack,
+        initialSelectedText: selectedText,
+        onTranslatePage: (lang) => _startTranslateTab(tab, lang),
+        onRestoreOriginal: () => _restoreOriginalTab(tab),
+        onToggleBilingual: (bilingual) async {
+          final next = _settings.copyWith(translateBilingual: bilingual);
+          setState(() => _settings = next);
+          await next.save();
+          if (tab.isTranslated) {
+            await _startTranslateTab(
+              tab,
+              tab.translatedTargetLang ?? next.translateTargetLang,
+            );
+          }
+        },
+        onToggleAutoTranslateHost: (enabled) async {
+          final host = BrowserPrivacySettings.normalizeHost(tab.displayHost);
+          if (host.isEmpty) return;
+          final nextHosts = Set<String>.from(_settings.autoTranslateHosts);
+          if (enabled) {
+            nextHosts.add(host);
+          } else {
+            nextHosts.remove(host);
+          }
+          final next = _settings.copyWith(autoTranslateHosts: nextHosts);
+          setState(() => _settings = next);
+          await next.save();
+        },
+      ),
+    );
   }
 
   Future<void> _initCookieBaseline(_BrowserTab tab, Uri uri) async {
@@ -1172,6 +1542,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
   Future<void> _showBookmarksSheet() async {
     await showModalBottomSheet<void>(
       context: context,
+      backgroundColor: _settings.pureOledBlack ? Colors.black : null,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1250,6 +1621,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
   Future<void> _showUserAgentSheet() async {
     await showModalBottomSheet<void>(
       context: context,
+      backgroundColor: _settings.pureOledBlack ? Colors.black : null,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -1339,92 +1711,144 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
+    final baseTheme = Theme.of(context);
+    final oled = _settings.pureOledBlack;
+    final colors = oled
+        ? baseTheme.colorScheme.copyWith(
+            brightness: Brightness.dark,
+            surface: Colors.black,
+            surfaceContainerLowest: Colors.black,
+            surfaceContainerLow: const Color(0xFF060609),
+            surfaceContainer: Colors.black,
+            surfaceContainerHigh: const Color(0xFF0A0A0E),
+            surfaceContainerHighest: const Color(0xFF121218),
+            onSurface: Colors.white,
+            onSurfaceVariant: const Color(0xFFA8A8B3),
+            outlineVariant: const Color(0xFF23232B),
+          )
+        : baseTheme.colorScheme;
+    final effectiveTheme = oled
+        ? baseTheme.copyWith(
+            brightness: Brightness.dark,
+            colorScheme: colors,
+            scaffoldBackgroundColor: Colors.black,
+            canvasColor: Colors.black,
+            cardColor: const Color(0xFF08080B),
+            popupMenuTheme: baseTheme.popupMenuTheme.copyWith(
+              color: const Color(0xFF08080B),
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+              ),
+            ),
+            chipTheme: baseTheme.chipTheme.copyWith(
+              backgroundColor: const Color(0xFF0A0A0E),
+              side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
+            ),
+          )
+        : baseTheme;
     final tab = _activeTab;
     final isMac = Platform.isMacOS;
     final isSiteProtected = _settings.ublockEnabled &&
         (tab.displayHost.isEmpty || !_settings.isHostPaused(tab.displayHost));
 
-    return PopScope(
-      canPop: _isClosing,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _onClosePressed();
-      },
-      child: CallbackShortcuts(
-        bindings: <ShortcutActivator, VoidCallback>{
-          SingleActivator(LogicalKeyboardKey.keyL,
-              meta: isMac, control: !isMac): () {
-            _urlFocusNode.requestFocus();
-          },
-          SingleActivator(LogicalKeyboardKey.keyT,
-              meta: isMac, control: !isMac): () {
-            _createNewTab();
-          },
-          SingleActivator(LogicalKeyboardKey.keyN,
-              meta: isMac, control: !isMac, shift: true): () {
-            _createNewTab(isPrivate: true);
-          },
-          SingleActivator(LogicalKeyboardKey.keyW,
-              meta: isMac, control: !isMac): () {
-            _closeTabAt(_activeIndex);
-          },
-          SingleActivator(LogicalKeyboardKey.keyR,
-              meta: isMac, control: !isMac): () {
-            tab.controller?.reload();
-          },
-          SingleActivator(LogicalKeyboardKey.keyF,
-              meta: isMac, control: !isMac): () {
-            setState(() => _showFindBar = true);
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              _findFocusNode.requestFocus();
-            });
-          },
-          const SingleActivator(LogicalKeyboardKey.escape): () {
-            if (_showFindBar) {
-              _closeFindBar();
-            } else if (tab.zapperActive) {
-              _toggleElementZapper();
-            }
-          },
+    return Theme(
+      data: effectiveTheme,
+      child: PopScope(
+        canPop: _isClosing,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _onClosePressed();
         },
-        child: Focus(
-          autofocus: true,
-          child: Scaffold(
-            backgroundColor: colors.surface,
-            body: SafeArea(
-              child: Column(
-                children: [
-                  _buildTabStrip(colors),
-                  _buildToolbar(colors, tab, isSiteProtected),
-                  if (tab.isLoading && tab.progress > 0 && tab.progress < 1)
-                    LinearProgressIndicator(
-                      value: tab.progress,
-                      minHeight: 2,
-                      backgroundColor: colors.surfaceContainerHighest,
-                      color: tab.isPrivate
-                          ? Colors.deepPurpleAccent
-                          : colors.primary,
+        child: CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            SingleActivator(LogicalKeyboardKey.keyL,
+                meta: isMac, control: !isMac): () {
+              _urlFocusNode.requestFocus();
+            },
+            SingleActivator(LogicalKeyboardKey.keyT,
+                meta: isMac, control: !isMac): () {
+              _createNewTab();
+            },
+            SingleActivator(LogicalKeyboardKey.keyN,
+                meta: isMac, control: !isMac, shift: true): () {
+              _createNewTab(isPrivate: true);
+            },
+            SingleActivator(LogicalKeyboardKey.keyD,
+                meta: isMac, control: !isMac, shift: true): () {
+              unawaited(_togglePureOledBlack());
+            },
+            const SingleActivator(LogicalKeyboardKey.keyT, alt: true): () {
+              unawaited(_openTranslateSheet());
+            },
+            SingleActivator(LogicalKeyboardKey.keyW,
+                meta: isMac, control: !isMac): () {
+              _closeTabAt(_activeIndex);
+            },
+            SingleActivator(LogicalKeyboardKey.keyR,
+                meta: isMac, control: !isMac): () {
+              tab.controller?.reload();
+            },
+            SingleActivator(LogicalKeyboardKey.keyF,
+                meta: isMac, control: !isMac): () {
+              setState(() => _showFindBar = true);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                _findFocusNode.requestFocus();
+              });
+            },
+            const SingleActivator(LogicalKeyboardKey.escape): () {
+              if (_showFindBar) {
+                _closeFindBar();
+              } else if (tab.zapperActive) {
+                _toggleElementZapper();
+              }
+            },
+          },
+          child: Focus(
+            autofocus: true,
+            child: Scaffold(
+              backgroundColor: oled ? Colors.black : colors.surface,
+              body: SafeArea(
+                child: Column(
+                  children: [
+                    _buildTabStrip(colors),
+                    _buildToolbar(colors, tab, isSiteProtected),
+                    if (tab.isLoading && tab.progress > 0 && tab.progress < 1)
+                      LinearProgressIndicator(
+                        value: tab.progress,
+                        minHeight: 2,
+                        backgroundColor: oled
+                            ? Colors.black
+                            : colors.surfaceContainerHighest,
+                        color: tab.isPrivate
+                            ? Colors.deepPurpleAccent
+                            : colors.primary,
+                      ),
+                    if (_showFindBar) _buildFindBar(colors),
+                    if (tab.isTranslating || tab.isTranslated)
+                      _buildTranslateBanner(colors, tab),
+                    if (tab.zapperActive) _buildZapperBanner(colors),
+                    if (tab.isChallengeActive || widget.autoCloseOnClearance)
+                      _buildCloudflareBanner(colors),
+                    Expanded(
+                      child: Container(
+                        color: oled ? Colors.black : colors.surface,
+                        child: IndexedStack(
+                          index: _activeIndex,
+                          children: [
+                            for (final t in _tabs)
+                              KeyedSubtree(
+                                key: ValueKey(t.id),
+                                child: t.isNewTabPage || t.controller == null
+                                    ? _buildStartPage(colors, t)
+                                    : WebViewWidget(controller: t.controller!),
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
-                  if (_showFindBar) _buildFindBar(colors),
-                  if (tab.zapperActive) _buildZapperBanner(colors),
-                  if (tab.isChallengeActive || widget.autoCloseOnClearance)
-                    _buildCloudflareBanner(colors),
-                  Expanded(
-                    child: IndexedStack(
-                      index: _activeIndex,
-                      children: [
-                        for (final t in _tabs)
-                          KeyedSubtree(
-                            key: ValueKey(t.id),
-                            child: t.isNewTabPage || t.controller == null
-                                ? _buildStartPage(colors, t)
-                                : WebViewWidget(controller: t.controller!),
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -1434,9 +1858,12 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
   }
 
   Widget _buildTabStrip(ColorScheme colors) {
+    final oled = _settings.pureOledBlack;
     return Container(
       height: 38,
-      color: colors.surfaceContainerHighest.withValues(alpha: 0.65),
+      color: oled
+          ? Colors.black
+          : colors.surfaceContainerHighest.withValues(alpha: 0.65),
       padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
       child: Row(
         children: [
@@ -1662,12 +2089,16 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
             child: Container(
               height: 36,
               decoration: BoxDecoration(
-                color: colors.surfaceContainerHighest.withValues(alpha: 0.55),
+                color: _settings.pureOledBlack
+                    ? const Color(0xFF0A0A0E)
+                    : colors.surfaceContainerHighest.withValues(alpha: 0.55),
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(
                   color: tab.isPrivate
-                      ? Colors.deepPurpleAccent.withValues(alpha: 0.45)
-                      : colors.outlineVariant.withValues(alpha: 0.3),
+                      ? Colors.deepPurpleAccent.withValues(alpha: 0.5)
+                      : (_settings.pureOledBlack
+                          ? Colors.white.withValues(alpha: 0.16)
+                          : colors.outlineVariant.withValues(alpha: 0.3)),
                 ),
               ),
               child: Row(
@@ -1783,6 +2214,122 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
               ),
             ),
           ),
+          const SizedBox(width: 5),
+          // Translate Web Button
+          Tooltip(
+            message: tab.isTranslating
+                ? 'Translating web page...'
+                : (tab.isTranslated
+                    ? 'Translated to ${WebTranslateLanguage.displayNameForCode(tab.translatedTargetLang)} (click for options)'
+                    : 'Translate Web Page (Alt+T)'),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: _openTranslateSheet,
+              child: Container(
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: (tab.isTranslated || tab.isTranslating)
+                      ? colors.primary.withValues(alpha: 0.16)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: (tab.isTranslated || tab.isTranslating)
+                        ? colors.primary.withValues(alpha: 0.5)
+                        : colors.outlineVariant.withValues(alpha: 0.28),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (tab.isTranslating)
+                      SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colors.primary,
+                        ),
+                      )
+                    else
+                      Icon(
+                        Icons.translate_rounded,
+                        size: 16,
+                        color: tab.isTranslated
+                            ? colors.primary
+                            : colors.onSurface,
+                      ),
+                    if (tab.isTranslated) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        (tab.translatedTargetLang ?? _settings.translateTargetLang)
+                            .split('-')
+                            .first
+                            .toUpperCase(),
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          // Pure OLED Black Mode Toggle Button
+          Tooltip(
+            message: _settings.pureOledBlack
+                ? 'Pure OLED Black Mode ON (#000000) — click to turn off'
+                : 'Enable Pure OLED Black Mode (#000000)',
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              onTap: _togglePureOledBlack,
+              child: Container(
+                height: 34,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                decoration: BoxDecoration(
+                  color: _settings.pureOledBlack
+                      ? Colors.white.withValues(alpha: 0.12)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: _settings.pureOledBlack
+                        ? Colors.white.withValues(alpha: 0.45)
+                        : colors.outlineVariant.withValues(alpha: 0.28),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      _settings.pureOledBlack
+                          ? Icons.contrast_rounded
+                          : Icons.dark_mode_outlined,
+                      size: 16,
+                      color: _settings.pureOledBlack
+                          ? Colors.white
+                          : colors.onSurface,
+                    ),
+                    if (_settings.pureOledBlack) ...[
+                      const SizedBox(width: 4),
+                      const Text(
+                        'OLED',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                          letterSpacing: 0.4,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
           const SizedBox(width: 6),
           // Sync Cookies to AnymeX pill button
           Tooltip(
@@ -1839,6 +2386,12 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                 case 'new_private':
                   await _createNewTab(isPrivate: true);
                   break;
+                case 'translate':
+                  await _openTranslateSheet();
+                  break;
+                case 'oled':
+                  await _togglePureOledBlack();
+                  break;
                 case 'find':
                   setState(() => _showFindBar = !_showFindBar);
                   if (_showFindBar) {
@@ -1894,6 +2447,35 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                     Icon(Icons.visibility_off_outlined, size: 18),
                     SizedBox(width: 10),
                     Text('New Private Tab'),
+                  ],
+                ),
+              ),
+              const PopupMenuItem(
+                value: 'translate',
+                child: Row(
+                  children: [
+                    Icon(Icons.translate_rounded, size: 18),
+                    SizedBox(width: 10),
+                    Text('Translate Web Page'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'oled',
+                child: Row(
+                  children: [
+                    Icon(
+                      _settings.pureOledBlack
+                          ? Icons.contrast_rounded
+                          : Icons.dark_mode_outlined,
+                      size: 18,
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      _settings.pureOledBlack
+                          ? 'Pure OLED Black: ON'
+                          : 'Pure OLED Black: OFF',
+                    ),
                   ],
                 ),
               ),
@@ -2067,6 +2649,79 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     );
   }
 
+  Widget _buildTranslateBanner(ColorScheme colors, _BrowserTab tab) {
+    final targetName = WebTranslateLanguage.displayNameForCode(
+      tab.translatedTargetLang ?? _settings.translateTargetLang,
+    );
+    final sourceName = tab.detectedSourceLang != null
+        ? WebTranslateLanguage.displayNameForCode(tab.detectedSourceLang)
+        : 'Auto';
+    final progressText = tab.isTranslating
+        ? (tab.totalTranslateNodes > 0
+            ? 'Translating to $targetName (${tab.translatedNodeCount}/${tab.totalTranslateNodes})...'
+            : 'Translating page to $targetName...')
+        : 'Translated ($sourceName → $targetName)${_settings.translateBilingual ? ' · Bilingual' : ''}';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+      decoration: BoxDecoration(
+        color: _settings.pureOledBlack
+            ? const Color(0xFF0A0A0E)
+            : colors.primaryContainer.withValues(alpha: 0.25),
+        border: Border(
+          bottom: BorderSide(
+            color: colors.outlineVariant.withValues(alpha: 0.35),
+          ),
+        ),
+      ),
+      child: Row(
+        children: [
+          if (tab.isTranslating)
+            SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: colors.primary,
+              ),
+            )
+          else
+            Icon(Icons.translate_rounded, size: 15, color: colors.primary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              progressText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: colors.onSurface,
+              ),
+            ),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: _openTranslateSheet,
+            child: const Text('Options', style: TextStyle(fontSize: 12)),
+          ),
+          TextButton(
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            onPressed: () => _restoreOriginalTab(tab),
+            child: const Text('Show Original', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildZapperBanner(ColorScheme colors) {
     return Container(
       width: double.infinity,
@@ -2198,7 +2853,21 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                       'Search privately with ${_settings.searchEngine.label} or enter URL...',
                   prefixIcon: const Icon(Icons.search_rounded),
                   filled: true,
-                  fillColor: colors.surfaceContainer,
+                  fillColor: _settings.pureOledBlack
+                      ? const Color(0xFF0A0A0E)
+                      : colors.surfaceContainer,
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: _settings.pureOledBlack
+                        ? BorderSide(color: Colors.white.withValues(alpha: 0.16))
+                        : BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    borderSide: BorderSide(
+                      color: colors.primary.withValues(alpha: 0.65),
+                    ),
+                  ),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(16),
                     borderSide: BorderSide.none,
@@ -2252,6 +2921,20 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                     Icons.block_rounded,
                     'Popunder Block',
                     _settings.blockPopups,
+                  ),
+                  _shieldBadge(
+                    colors,
+                    Icons.contrast_rounded,
+                    'Pure OLED Black',
+                    _settings.pureOledBlack,
+                    onTap: _togglePureOledBlack,
+                  ),
+                  _shieldBadge(
+                    colors,
+                    Icons.translate_rounded,
+                    'Translate (${WebTranslateLanguage.fromCode(_settings.translateTargetLang).name})',
+                    true,
+                    onTap: _openTranslateSheet,
                   ),
                 ],
               ),
@@ -2321,11 +3004,12 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     ColorScheme colors,
     IconData icon,
     String label,
-    bool active,
-  ) {
+    bool active, {
+    VoidCallback? onTap,
+  }) {
     return InkWell(
       borderRadius: BorderRadius.circular(20),
-      onTap: _openShieldPanel,
+      onTap: onTap ?? _openShieldPanel,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(

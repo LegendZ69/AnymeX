@@ -60,6 +60,7 @@ class NativeBrowserPrivacyBridge {
     required bool fraudWarning,
     bool backForwardGestures = true,
     double? pageZoom,
+    bool? pureOledBlack,
   }) async {
     if (!isMacOsSupported) return false;
     final webViewId = extractWebViewId(controller);
@@ -73,10 +74,29 @@ class NativeBrowserPrivacyBridge {
             'fraudWarning': fraudWarning,
             'backForwardGestures': backForwardGestures,
             if (pageZoom != null) 'pageZoom': pageZoom,
+            if (pureOledBlack != null) 'pureOledBlack': pureOledBlack,
           }) ??
           false;
     } catch (e) {
       debugPrint('NativeBrowserPrivacyBridge.configureWebView failed: $e');
+      return false;
+    }
+  }
+
+  static Future<bool> setOledDarkAppearance(
+    WebViewController controller,
+    bool enabled,
+  ) async {
+    if (!isMacOsSupported) return false;
+    final webViewId = extractWebViewId(controller);
+    if (webViewId == null) return false;
+    try {
+      return await _channel.invokeMethod<bool>('setOledDarkAppearance', {
+            'webViewId': webViewId,
+            'enabled': enabled,
+          }) ??
+          false;
+    } catch (_) {
       return false;
     }
   }

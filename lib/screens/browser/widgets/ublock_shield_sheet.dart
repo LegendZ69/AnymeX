@@ -124,97 +124,127 @@ class _UblockShieldSheetState extends State<UblockShieldSheet>
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final baseTheme = Theme.of(context);
+    final oled = _settings.pureOledBlack;
+    final cs = oled
+        ? baseTheme.colorScheme.copyWith(
+            brightness: Brightness.dark,
+            surface: Colors.black,
+            surfaceContainerLowest: Colors.black,
+            surfaceContainerLow: const Color(0xFF07070A),
+            surfaceContainer: Colors.black,
+            surfaceContainerHigh: const Color(0xFF0C0C10),
+            surfaceContainerHighest: const Color(0xFF14141A),
+            onSurface: Colors.white,
+            onSurfaceVariant: const Color(0xFFA8A8B3),
+            outlineVariant: const Color(0xFF24242C),
+          )
+        : baseTheme.colorScheme;
     final snapshot = UblockEngine.instance.currentSnapshot;
     final totalRules = snapshot?.totalRuleCount ?? 0;
 
-    return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 560, maxHeight: 680),
-      child: Material(
-        color: cs.surface,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
-              color: cs.surfaceContainer,
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: _isSiteProtected
-                              ? const Color(0xFFD32F2F).withValues(alpha: 0.16)
-                              : cs.surfaceContainerHighest,
-                          borderRadius: BorderRadius.circular(10),
+    return Theme(
+      data: oled
+          ? baseTheme.copyWith(
+              brightness: Brightness.dark,
+              colorScheme: cs,
+              scaffoldBackgroundColor: Colors.black,
+              canvasColor: Colors.black,
+            )
+          : baseTheme,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560, maxHeight: 680),
+        child: Material(
+          color: cs.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+            side: oled
+                ? BorderSide(color: Colors.white.withValues(alpha: 0.16))
+                : BorderSide.none,
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 8),
+                color: cs.surfaceContainer,
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: _isSiteProtected
+                                ? const Color(0xFFD32F2F).withValues(alpha: 0.16)
+                                : cs.surfaceContainerHighest,
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.shield_rounded,
+                            size: 20,
+                            color: _isSiteProtected
+                                ? const Color(0xFFE53935)
+                                : cs.onSurfaceVariant,
+                          ),
                         ),
-                        child: Icon(
-                          Icons.shield_rounded,
-                          size: 20,
-                          color: _isSiteProtected
-                              ? const Color(0xFFE53935)
-                              : cs.onSurfaceVariant,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'uBlock Origin & Max Privacy',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'uBlock Origin & Max Privacy',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
-                            ),
-                            Text(
-                              _normalizedHost.isEmpty
-                                  ? '${NumberFormat.decimalPattern().format(totalRules)} active rules'
-                                  : '$_normalizedHost · ${NumberFormat.decimalPattern().format(totalRules)} rules',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: cs.onSurfaceVariant,
+                              Text(
+                                _normalizedHost.isEmpty
+                                    ? '${NumberFormat.decimalPattern().format(totalRules)} active rules'
+                                    : '$_normalizedHost · ${NumberFormat.decimalPattern().format(totalRules)} rules',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: cs.onSurfaceVariant,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 20),
-                        onPressed: () => Navigator.of(context).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  TabBar(
-                    controller: _tabController,
-                    tabs: [
-                      const Tab(text: 'Shield'),
-                      const Tab(text: 'Filter Lists'),
-                      Tab(text: 'Log (${widget.blockedLog.length})'),
-                    ],
-                  ),
-                ],
+                        IconButton(
+                          icon: const Icon(Icons.close_rounded, size: 20),
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    TabBar(
+                      controller: _tabController,
+                      tabs: [
+                        const Tab(text: 'Shield'),
+                        const Tab(text: 'Filter Lists'),
+                        Tab(text: 'Log (${widget.blockedLog.length})'),
+                      ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-            Expanded(
-              child: TabBarView(
-                controller: _tabController,
-                children: [
-                  _buildShieldTab(cs, totalRules),
-                  _buildFilterListsTab(cs),
-                  _buildBlockedLogTab(cs),
-                ],
+              Expanded(
+                child: TabBarView(
+                  controller: _tabController,
+                  children: [
+                    _buildShieldTab(cs, totalRules),
+                    _buildFilterListsTab(cs),
+                    _buildBlockedLogTab(cs),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -439,6 +469,61 @@ class _UblockShieldSheetState extends State<UblockShieldSheet>
           onChanged: (v) =>
               _applySettings(_settings.copyWith(privateTabsByDefault: v)),
         ),
+        const SizedBox(height: 14),
+        Text(
+          'APPEARANCE · PURE OLED BLACK',
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.8,
+            color: cs.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 6),
+        SwitchListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Pure OLED Black Mode'),
+          subtitle: const Text(
+            'True #000000 browser UI, native dark WebKit backing, and zero white flash',
+          ),
+          value: _settings.pureOledBlack,
+          onChanged: (v) =>
+              _applySettings(_settings.copyWith(pureOledBlack: v)),
+        ),
+        if (_settings.pureOledBlack)
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Darken Web Pages to Pure #000000'),
+            subtitle: const Text(
+              'Adapts light & gray websites to true OLED black while preserving manga, images & video',
+            ),
+            value: _settings.oledDarkenWebPages,
+            onChanged: (v) =>
+                _applySettings(_settings.copyWith(oledDarkenWebPages: v)),
+          ),
+        if (_settings.pureOledBlack &&
+            _settings.oledDarkenWebPages &&
+            _normalizedHost.isNotEmpty)
+          SwitchListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('Disable OLED page darkening on $_normalizedHost'),
+            subtitle: const Text(
+              'Keep original page colors for this host only',
+            ),
+            value: _settings.isHostOledExcluded(_normalizedHost),
+            onChanged: (exclude) {
+              final next = Set<String>.from(_settings.oledExcludedHosts);
+              if (exclude) {
+                next.add(_normalizedHost);
+              } else {
+                next.remove(_normalizedHost);
+              }
+              _applySettings(_settings.copyWith(oledExcludedHosts: next));
+            },
+          ),
         const SizedBox(height: 12),
         Text(
           'PRIVATE SEARCH ENGINE',
