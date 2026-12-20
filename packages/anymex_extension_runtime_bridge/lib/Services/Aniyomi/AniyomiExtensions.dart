@@ -94,6 +94,37 @@ class AniyomiExtensions extends Extension {
   Source parseSourceJson(Map<String, dynamic> json) => ASource.fromJson(json);
 
   @override
+  bool shouldRefreshCachedAvailable(ItemType type, List<Source> cached) =>
+      Extension.cachedNeedsBaseUrlRefresh(cached);
+
+  static String? _extractSourceBaseUrl(
+    Map<String, dynamic> map,
+    String cleanName,
+  ) {
+    final direct = (map['baseUrl'] ?? map['homeUrl'])?.toString().trim() ?? '';
+    if (direct.isNotEmpty) return direct;
+
+    final rawSources = map['sources'];
+    if (rawSources is List && rawSources.isNotEmpty) {
+      final cleanLower = cleanName.trim().toLowerCase();
+      String? fallback;
+      for (final entry in rawSources) {
+        if (entry is! Map) continue;
+        final candidate =
+            (entry['baseUrl'] ?? entry['homeUrl'])?.toString().trim() ?? '';
+        if (candidate.isEmpty) continue;
+        final entryName = entry['name']?.toString().trim().toLowerCase() ?? '';
+        if (cleanLower.isNotEmpty && entryName == cleanLower) {
+          return candidate;
+        }
+        fallback ??= candidate;
+      }
+      if (fallback != null) return fallback;
+    }
+    return null;
+  }
+
+  @override
   Future<void> fetchInstalledAnimeExtensions() async {
     final path =
         getVal<String>('custom_anime_apk_path', defaultValue: '') ?? '';
@@ -372,6 +403,8 @@ class AniyomiExtensions extends Extension {
           cleanName = cleanName.substring(10);
         }
 
+        final rawBaseUrl = _extractSourceBaseUrl(map, cleanName);
+
         sources.add(
           ASource(
             id: map["sources"] != null &&
@@ -380,6 +413,7 @@ class AniyomiExtensions extends Extension {
                 ? (map["sources"] as List).first['id']?.toString() ?? ''
                 : '',
             name: cleanName,
+            baseUrl: rawBaseUrl,
             pkgName: map['pkg']?.toString(),
             apkName: (rawApkUrl.startsWith('http') ? rawApkUrl : map['apk'])?.toString(),
             lang: map['lang'] is List
@@ -408,6 +442,15 @@ class AniyomiExtensions extends Extension {
           final allSource = group.firstWhere((s) => s.lang == 'all',
               orElse: () => group.firstWhere((s) => s.lang == 'en',
                   orElse: () => group.first));
+          if (allSource.baseUrl?.trim().isEmpty ?? true) {
+            for (final s in group) {
+              final candidate = s.baseUrl?.trim() ?? '';
+              if (candidate.isNotEmpty) {
+                allSource.baseUrl = candidate;
+                break;
+              }
+            }
+          }
           for (final s in group) {
             s.langs = group;
           }

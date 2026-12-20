@@ -219,10 +219,20 @@ abstract class Extension {
     }
   }
 
+  static bool cachedNeedsBaseUrlRefresh(List<Source> cached) =>
+      cached.isNotEmpty &&
+      cached.every((s) => (s.baseUrl ?? '').trim().isEmpty);
+
+  bool shouldRefreshCachedAvailable(ItemType type, List<Source> cached) =>
+      false;
+
   bool _shouldFetchRepoOnInit(ItemType type) {
-    if (getAvailableRx(type).value.isEmpty) {
+    final cached = getAvailableRx(type).value;
+    if (cached.isEmpty) {
       final rawStr = getVal<String>(_cacheKey(type));
       if (rawStr == null || rawStr.isEmpty) return true;
+    } else if (shouldRefreshCachedAvailable(type, cached)) {
+      return true;
     }
     final lastMs = getVal<int>(_repoFetchTsKey(type)) ?? 0;
     if (lastMs <= 0) return true;

@@ -476,8 +476,11 @@ class SourceController extends GetxController implements BaseService {
     await initExtensions();
   }
 
-  Future<void> refreshSourceState(Source source) async {
-    final type = source.itemType;
+  Future<void> refreshSourceState(
+    Source source, {
+    ItemType? fallbackType,
+  }) async {
+    final type = source.itemType ?? fallbackType;
     if (type == null) return;
 
     final managerId = getSourceManager(source).id;

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive_io.dart';
 import 'package:collection/collection.dart';
 import '../Aniyomi/PbDecoder.dart';
 import 'package:flutter/foundation.dart';
@@ -23,6 +24,8 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
   final _client = MClient.init();
   final Set<String> _pkgsNeedingRepair = <String>{};
   final Set<String> _repairAttemptedPkgs = <String>{};
+  final Map<String, Set<String>> _loadedJarPathsByPkg = <String, Set<String>>{};
+  final Map<String, Set<String>> _loadedJarPathsById = <String, Set<String>>{};
   bool _isRepairingDamaged = false;
   bool _repairRepoRefreshTriggered = false;
 
@@ -55,6 +58,125 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
   @override
   Source parseSourceJson(Map<String, dynamic> json) => ASource.fromJson(json);
+
+  @override
+  bool shouldRefreshCachedAvailable(ItemType type, List<Source> cached) =>
+      Extension.cachedNeedsBaseUrlRefresh(cached);
+
+  static String? readEmbeddedJarPkgName(File jarFile) {
+    InputFileStream? input;
+    try {
+      input = InputFileStream(jarFile.path);
+      final archive = ZipDecoder().decodeStream(input);
+      for (final name in const [
+        'META-INF/anymex-extension.json',
+        'META-INF/miwayomi-extension.json',
+      ]) {
+        final entry = archive.findFile(name);
+        if (entry != null) {
+          final bytes = entry.readBytes();
+          if (bytes != null && bytes.isNotEmpty) {
+            final decoded = jsonDecode(utf8.decode(bytes));
+            if (decoded is Map) {
+              final pkg = decoded['pkgName']?.toString().trim();
+              if (pkg != null && pkg.isNotEmpty) return pkg;
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Ignore unreadable or non-zip files
+    } finally {
+      try {
+        input?.closeSync();
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static List<File> findMatchingExtensionJars(
+    String extPath, {
+    String? pkgName,
+    String? jarPath,
+    Iterable<String> extraJarPaths = const [],
+  }) {
+    final extDir = Directory(extPath);
+    if (!extDir.existsSync()) return const [];
+
+    final normalizedExtDir = p.normalize(extDir.absolute.path);
+    final matchesByNormalizedPath = <String, File>{};
+
+    bool isSafeJarPath(String candidatePath) {
+      final trimmed = candidatePath.trim();
+      if (trimmed.isEmpty) return false;
+      final normalized = p.normalize(File(trimmed).absolute.path);
+      if (!p.equals(p.dirname(normalized), normalizedExtDir)) return false;
+      return normalized.toLowerCase().endsWith('.jar');
+    }
+
+    void addIfExists(String? candidatePath) {
+      if (candidatePath == null || !isSafeJarPath(candidatePath)) return;
+      final file = File(candidatePath);
+      if (file.existsSync()) {
+        matchesByNormalizedPath[p.normalize(file.absolute.path)] = file;
+      }
+    }
+
+    addIfExists(jarPath);
+    for (final extra in extraJarPaths) {
+      addIfExists(extra);
+    }
+
+    final cleanPkg = pkgName?.trim() ?? '';
+    if (cleanPkg.isNotEmpty) {
+      addIfExists(p.join(extPath, '$cleanPkg.jar'));
+
+      try {
+        for (final entity in extDir.listSync(followLinks: false)) {
+          if (entity is! File) continue;
+          final normalized = p.normalize(entity.absolute.path);
+          if (!normalized.toLowerCase().endsWith('.jar')) continue;
+          if (matchesByNormalizedPath.containsKey(normalized)) continue;
+
+          final embeddedPkg = readEmbeddedJarPkgName(entity);
+          if (embeddedPkg != null && embeddedPkg == cleanPkg) {
+            matchesByNormalizedPath[normalized] = entity;
+          }
+        }
+      } catch (e) {
+        Logger.log('Error scanning extension jars in $extPath: $e');
+      }
+    }
+
+    return matchesByNormalizedPath.values.toList(growable: false);
+  }
+
+  static String? extractSourceBaseUrl(
+    Map<String, dynamic> map,
+    String cleanName,
+  ) {
+    final direct = (map['baseUrl'] ?? map['homeUrl'])?.toString().trim() ?? '';
+    if (direct.isNotEmpty) return direct;
+
+    final rawSources = map['sources'];
+    if (rawSources is List && rawSources.isNotEmpty) {
+      final cleanLower = cleanName.trim().toLowerCase();
+      String? fallback;
+      for (final entry in rawSources) {
+        if (entry is! Map) continue;
+        final candidate =
+            (entry['baseUrl'] ?? entry['homeUrl'])?.toString().trim() ?? '';
+        if (candidate.isEmpty) continue;
+        final entryName = entry['name']?.toString().trim().toLowerCase() ?? '';
+        if (cleanLower.isNotEmpty && entryName == cleanLower) {
+          return candidate;
+        }
+        fallback ??= candidate;
+      }
+      if (fallback != null) return fallback;
+    }
+    return null;
+  }
 
   @override
   Future<void> fetchInstalledAnimeExtensions() async {
@@ -141,8 +263,6 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         'folderPath': extPath,
       });
 
-      final parsed = <ASource>[];
-
       List<dynamic> list = [];
       if (result is List) {
         list = result;
@@ -159,6 +279,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         list = result['data'] as List;
       }
 
+      final parsedById =
+          <String, ({ASource source, String rawVersion, bool needsRepair, String? jarStem})>{};
+      final typePkgsSeen = <String>{};
+
       for (final e in list) {
         final map = e as Map<String, dynamic>;
         final detectedType =
@@ -171,19 +295,42 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             : (className.contains('.')
                 ? className.substring(0, className.lastIndexOf('.'))
                 : className);
+        final rawJarPath = (map['jarPath'] as String?)?.trim() ?? '';
+        final rawJarFileName = (map['jarFileName'] as String?)?.trim() ?? '';
+        final effectiveJarPath = rawJarPath.isNotEmpty
+            ? rawJarPath
+            : (rawJarFileName.isNotEmpty ? p.join(extPath, rawJarFileName) : null);
+        final jarStem = effectiveJarPath != null && effectiveJarPath.isNotEmpty
+            ? p.basenameWithoutExtension(effectiveJarPath)
+            : null;
         final iconUrl = getVal<String>('desktop_ext_icon_$pkgName') ??
+            (jarStem != null ? getVal<String>('desktop_ext_icon_$jarStem') : null) ??
             'https://aniyomi.org/img/logo-128px.png';
-        final savedVersion = getVal<String>('desktop_ext_version_$pkgName');
-        final version = savedVersion ?? map['version'] as String? ?? '1.0.0';
+        final rawVersion = (map['version'] as String?)?.trim();
+        final effectiveRawVersion =
+            (rawVersion != null && rawVersion.isNotEmpty) ? rawVersion : '1.0.0';
+        final savedVersion = getVal<String>('desktop_ext_version_$pkgName') ??
+            (jarStem != null ? getVal<String>('desktop_ext_version_$jarStem') : null);
+        final version = (savedVersion != null &&
+                savedVersion.isNotEmpty &&
+                compareVersions(savedVersion, effectiveRawVersion) >= 0)
+            ? savedVersion
+            : effectiveRawVersion;
         final needsRepair = map['needsRepair'] == true;
-        if (needsRepair) {
-          _pkgsNeedingRepair.add(pkgName);
-        } else {
-          _pkgsNeedingRepair.remove(pkgName);
+        final sourceId = map['id']?.toString() ?? className;
+
+        typePkgsSeen.add(pkgName);
+        if (effectiveJarPath != null && effectiveJarPath.isNotEmpty) {
+          _loadedJarPathsByPkg
+              .putIfAbsent(pkgName, () => <String>{})
+              .add(effectiveJarPath);
+          _loadedJarPathsById
+              .putIfAbsent(sourceId, () => <String>{})
+              .add(effectiveJarPath);
         }
 
         final aSource = ASource(
-          id: map['id']?.toString() ?? className,
+          id: sourceId,
           name: map['name'] as String?,
           lang: map['lang'] as String?,
           pkgName: pkgName,
@@ -192,13 +339,52 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           baseUrl: map['baseUrl'] as String?,
           itemType: detectedType,
           iconUrl: iconUrl,
+          jarPath: effectiveJarPath,
         );
         aSource.managerId = id;
 
-        parsed.add(aSource);
+        final existing = parsedById[sourceId];
+        if (existing == null) {
+          parsedById[sourceId] = (
+            source: aSource,
+            rawVersion: effectiveRawVersion,
+            needsRepair: needsRepair,
+            jarStem: jarStem,
+          );
+        } else {
+          final verCmp =
+              compareVersions(effectiveRawVersion, existing.rawVersion);
+          final candidateCanonical = jarStem == pkgName;
+          final existingCanonical = existing.jarStem == existing.source.pkgName;
+          final shouldReplace = verCmp > 0 ||
+              (verCmp == 0 && !needsRepair && existing.needsRepair) ||
+              (verCmp == 0 &&
+                  needsRepair == existing.needsRepair &&
+                  candidateCanonical &&
+                  !existingCanonical);
+          if (shouldReplace) {
+            parsedById[sourceId] = (
+              source: aSource,
+              rawVersion: effectiveRawVersion,
+              needsRepair: needsRepair,
+              jarStem: jarStem,
+            );
+          }
+        }
       }
 
-      return parsed;
+      for (final pkg in typePkgsSeen) {
+        final anyWinningNeedsRepair = parsedById.values.any(
+          (entry) => entry.source.pkgName == pkg && entry.needsRepair,
+        );
+        if (anyWinningNeedsRepair) {
+          _pkgsNeedingRepair.add(pkg);
+        } else {
+          _pkgsNeedingRepair.remove(pkg);
+        }
+      }
+
+      return parsedById.values.map((e) => e.source).toList(growable: false);
     } catch (e) {
       Logger.log('Failed to load desktop extensions: $e');
       return [];
@@ -401,10 +587,13 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             map['nsfw'] == true ||
             map['nsfw']?.toString() == '1';
 
+        final rawBaseUrl = extractSourceBaseUrl(map, cleanName);
+
         sources.add(
           ASource(
             id: resolvedId,
             name: cleanName,
+            baseUrl: rawBaseUrl,
             pkgName: pkg.isNotEmpty ? pkg : null,
             apkName: (rawApkUrl.startsWith('http') ? rawApkUrl : map['apk'])?.toString(),
             lang: map['lang'] is List
@@ -433,6 +622,14 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           final allSource = group.firstWhere((s) => s.lang == 'all',
               orElse: () => group.firstWhere((s) => s.lang == 'en',
                   orElse: () => group.first));
+          if ((allSource.baseUrl?.trim().isEmpty ?? true)) {
+            final fallbackUrl = group
+                .map((s) => s.baseUrl?.trim() ?? '')
+                .firstWhereOrNull((u) => u.isNotEmpty);
+            if (fallbackUrl != null) {
+              allSource.baseUrl = fallbackUrl;
+            }
+          }
           for (final s in group) {
             s.langs = group;
           }
@@ -522,11 +719,40 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             }
           }
 
+          if (!_pkgsNeedingRepair.contains(pkgName)) {
+            await tempJarFile.delete();
+            Logger.log(
+              '[AutoRepair] Skipped writing $pkgName.jar because it was uninstalled during repair',
+            );
+            continue;
+          }
+
           final targetFile = File(outJarPath);
           if (await targetFile.exists()) {
             await targetFile.delete();
           }
           await tempJarFile.rename(outJarPath);
+
+          // Remove any stale mismatched-filename JARs for the same package
+          final normalizedTarget = p.normalize(targetFile.absolute.path);
+          final staleJars = findMatchingExtensionJars(
+            extDir,
+            pkgName: pkgName,
+            extraJarPaths: _loadedJarPathsByPkg[pkgName] ?? const [],
+          );
+          for (final stale in staleJars) {
+            if (p.equals(p.normalize(stale.absolute.path), normalizedTarget)) {
+              continue;
+            }
+            try {
+              if (await stale.exists()) {
+                await stale.delete();
+                Logger.log(
+                  '[AutoRepair] Removed stale duplicate JAR ${p.basename(stale.path)} for $pkgName',
+                );
+              }
+            } catch (_) {}
+          }
 
           if (repoMatch.version != null && repoMatch.version!.isNotEmpty) {
             setVal('desktop_ext_version_$pkgName', repoMatch.version);
@@ -840,6 +1066,29 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         throw Exception("Conversion finished but output JAR was not created at $outJarPath");
       }
 
+      // Remove any older mismatched-filename JARs belonging to the same package
+      final normalizedOutJar = p.normalize(File(outJarPath).absolute.path);
+      final staleJars = findMatchingExtensionJars(
+        extDir,
+        pkgName: pkgName,
+        jarPath: aSource.jarPath,
+        extraJarPaths: _loadedJarPathsByPkg[pkgName] ?? const [],
+      );
+      for (final stale in staleJars) {
+        if (p.equals(p.normalize(stale.absolute.path), normalizedOutJar)) {
+          continue;
+        }
+        try {
+          if (await stale.exists()) {
+            await stale.delete();
+            Logger.log(
+              'Removed stale mismatched extension JAR: ${p.basename(stale.path)}',
+            );
+          }
+        } catch (_) {}
+      }
+      _pkgsNeedingRepair.remove(pkgName);
+
       if (aSource.iconUrl != null) {
         setVal('desktop_ext_icon_$pkgName', aSource.iconUrl);
       }
@@ -848,11 +1097,12 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         setVal('desktop_ext_version_$pkgName', versionToSave);
       }
 
-      final avail = getAvailableRx(aSource.itemType!);
+      final targetType = aSource.itemType ?? ItemType.manga;
+      final avail = getAvailableRx(targetType);
       avail.value = avail.value.where((e) => e.id != aSource.id).toList();
-      saveCachedSources(aSource.itemType!, avail.value);
+      saveCachedSources(targetType, avail.value);
 
-      if (aSource.itemType == ItemType.anime) {
+      if (targetType == ItemType.anime) {
         await fetchInstalledAnimeExtensions();
       } else {
         await fetchInstalledMangaExtensions();
@@ -865,40 +1115,113 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
   @override
   Future<void> uninstallSource(Source source) async {
-    final s = source as ASource;
-    final pkgName = s.pkgName;
-    if (pkgName == null || pkgName.isEmpty) {
+    final s = source is ASource ? source : ASource.fromJson(source.toJson());
+    final pkgName = s.pkgName?.trim() ?? '';
+    final sourceId = s.id?.trim() ?? '';
+    final jarPath = s.jarPath?.trim() ?? '';
+    if (pkgName.isEmpty && sourceId.isEmpty && jarPath.isEmpty) {
       throw Exception('Source ID required');
     }
 
+    final type = s.itemType ?? ItemType.manga;
+
     try {
-      try {
-        await BridgeDispatcher()
-            .invokeMethod('unloadExtension', {'sourceId': s.id});
-      } catch (e) {
-        Logger.log('Warning: Could not natively unload extension from JVM: $e');
+      final extPath = await _getExtensionsPath();
+      final currentInstalled = getInstalledRx(type).value;
+
+      final extraPaths = <String>{
+        if (pkgName.isNotEmpty) ...?_loadedJarPathsByPkg[pkgName],
+        if (sourceId.isNotEmpty) ...?_loadedJarPathsById[sourceId],
+      };
+
+      final matchingJars = findMatchingExtensionJars(
+        extPath,
+        pkgName: pkgName.isNotEmpty ? pkgName : null,
+        jarPath: jarPath.isNotEmpty ? jarPath : null,
+        extraJarPaths: extraPaths,
+      );
+      final deletedJarNormalizedPaths =
+          matchingJars.map((f) => p.normalize(f.absolute.path)).toSet();
+
+      final idsToUnload = <String>{
+        if (sourceId.isNotEmpty) sourceId,
+      };
+      for (final inst in currentInstalled) {
+        final instId = inst.id?.trim() ?? '';
+        if (instId.isEmpty) continue;
+        final matchesPkg =
+            pkgName.isNotEmpty && inst is ASource && inst.pkgName == pkgName;
+        final matchesJar = inst is ASource &&
+            (inst.jarPath?.trim().isNotEmpty ?? false) &&
+            deletedJarNormalizedPaths
+                .contains(p.normalize(File(inst.jarPath!).absolute.path));
+        if (matchesPkg || matchesJar) {
+          idsToUnload.add(instId);
+        }
       }
 
-      final extPath = await _getExtensionsPath();
-      final jarPath = p.join(extPath, '$pkgName.jar');
+      for (final idToUnload in idsToUnload) {
+        try {
+          await BridgeDispatcher()
+              .invokeMethod('unloadExtension', {'sourceId': idToUnload});
+        } catch (e) {
+          Logger.log(
+              'Warning: Could not natively unload extension $idToUnload from JVM: $e');
+        }
+      }
 
-      if (File(jarPath).existsSync()) File(jarPath).deleteSync();
-      KvStore.remove('desktop_ext_icon_$pkgName');
-      KvStore.remove('desktop_ext_version_$pkgName');
+      final stemsToClear = <String>{
+        if (pkgName.isNotEmpty) pkgName,
+      };
+      for (final jarFile in matchingJars) {
+        stemsToClear.add(p.basenameWithoutExtension(jarFile.path));
+        if (await jarFile.exists()) {
+          await jarFile.delete();
+          Logger.log('Deleted desktop extension JAR: ${jarFile.path}');
+        }
+      }
 
-      final raw = getRawAvailableRx(s.itemType!).value;
-      final installed =
-          getInstalledRx(s.itemType!).value.where((e) => e.id != s.id).toList();
-      getInstalledRx(s.itemType!).value = installed;
+      for (final jarFile in matchingJars) {
+        if (await jarFile.exists()) {
+          throw Exception(
+              'Failed to remove extension file: ${p.basename(jarFile.path)}');
+        }
+      }
 
-      final installedIds = installed.map((e) => e.id).toSet();
-      getAvailableRx(s.itemType!).value = List.unmodifiable(
-        raw.where((e) => !installedIds.contains(e.id)),
-      );
+      for (final stem in stemsToClear) {
+        await KvStore.remove('desktop_ext_icon_$stem');
+        await KvStore.remove('desktop_ext_version_$stem');
+        _pkgsNeedingRepair.remove(stem);
+        _repairAttemptedPkgs.remove(stem);
+        _loadedJarPathsByPkg.remove(stem);
+      }
+      for (final idToUnload in idsToUnload) {
+        _loadedJarPathsById.remove(idToUnload);
+      }
 
-      Logger.log('Successfully uninstalled desktop package: $pkgName');
+      final installed = currentInstalled.where((e) {
+        if (e.id != null && idsToUnload.contains(e.id)) return false;
+        if (pkgName.isNotEmpty && e is ASource && e.pkgName == pkgName) {
+          return false;
+        }
+        if (e is ASource && (e.jarPath?.trim().isNotEmpty ?? false)) {
+          if (deletedJarNormalizedPaths
+              .contains(p.normalize(File(e.jarPath!).absolute.path))) {
+            return false;
+          }
+        }
+        return true;
+      }).toList(growable: false);
+      getInstalledRx(type).value = List.unmodifiable(installed);
+
+      _filterCachedAvailable(type);
+      saveCachedSources(type, getAvailableRx(type).value);
+
+      Logger.log(
+          'Successfully uninstalled desktop package: ${pkgName.isNotEmpty ? pkgName : sourceId}');
     } catch (e) {
-      Logger.log('Error uninstalling $pkgName: $e');
+      Logger.log(
+          'Error uninstalling ${pkgName.isNotEmpty ? pkgName : sourceId}: $e');
       rethrow;
     }
   }

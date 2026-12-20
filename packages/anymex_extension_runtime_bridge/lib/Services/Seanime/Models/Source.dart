@@ -40,7 +40,7 @@ class SeanimeSource extends Source {
     return SeanimeSource(
       id: json['id']?.toString(),
       name: json['name']?.toString(),
-      baseUrl: json['baseUrl']?.toString() ?? '',
+      baseUrl: (json['baseUrl'] ?? json['website'])?.toString() ?? '',
       lang: json['lang']?.toString() ?? 'all',
       isNsfw: json['isNSFW'] == true || json['isNsfw'] == true,
       iconUrl: json['icon']?.toString() ?? json['iconUrl']?.toString() ?? '',

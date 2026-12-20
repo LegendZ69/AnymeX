@@ -13,6 +13,7 @@ import '../../Extensions/SourceMethods.dart';
 import '../../Runtime/Bridge/BridgeDispatcher.dart';
 import '../../Runtime/DesktopExtensionBase.dart';
 import '../Aniyomi/Models/Source.dart';
+import '../AniyomiDesktop/DesktopAniyomiExtensions.dart';
 import '../AniyomiDesktop/DesktopAniyomiSourceMethods.dart';
 import '../Mangayomi/http/m_client.dart';
 import 'Models/Source.dart';
@@ -92,6 +93,10 @@ class DesktopTsundokuExtensions extends DesktopExtensionBase {
       TsundokuSource.fromJson(json);
 
   @override
+  bool shouldRefreshCachedAvailable(ItemType type, List<Source> cached) =>
+      Extension.cachedNeedsBaseUrlRefresh(cached);
+
+  @override
   Future<void> addRepo(String repoUrl, ItemType type) async {
     if (type != ItemType.novel) return;
     final rx = getReposRx(type);
@@ -146,11 +151,25 @@ class DesktopTsundokuExtensions extends DesktopExtensionBase {
           final nsfw = map['nsfw'] == 1 || map['nsfw'] == true;
           final iconUrl = pkg.isNotEmpty ? '$baseUrl/icon/$pkg.png' : '';
           final apkUrl = apk.isNotEmpty ? '$baseUrl/apk/$apk' : '';
+          String sourceSiteUrl = map['baseUrl']?.toString().trim() ?? '';
+          if (sourceSiteUrl.isEmpty && map['sources'] is List) {
+            for (final src in (map['sources'] as List)) {
+              if (src is Map) {
+                final candidate =
+                    (src['baseUrl'] ?? src['homeUrl'])?.toString().trim() ?? '';
+                if (candidate.isNotEmpty) {
+                  sourceSiteUrl = candidate;
+                  break;
+                }
+              }
+            }
+          }
 
           allSources.add(
             TsundokuSource(
               id: pkg,
               name: map['name']?.toString() ?? pkg,
+              baseUrl: sourceSiteUrl,
               lang: lang,
               isNsfw: nsfw,
               iconUrl: iconUrl,
@@ -249,15 +268,21 @@ class DesktopTsundokuExtensions extends DesktopExtensionBase {
     final aSource = source is ASource ? source : ASource.fromJson(source.toJson());
     final extPath = await getExtensionsPath('Tsundoku');
     final baseName = aSource.pkgName ?? aSource.id ?? '';
-    if (baseName.isNotEmpty) {
-      final jarFile = File(p.join(extPath, '$baseName.jar'));
+    if (source.id != null) {
+      try {
+        await BridgeDispatcher()
+            .invokeMethod('unloadExtension', {'sourceId': source.id});
+      } catch (_) {}
+    }
+    final matchingJars = DesktopAniyomiExtensions.findMatchingExtensionJars(
+      extPath,
+      pkgName: baseName.isNotEmpty ? baseName : null,
+      jarPath: aSource.jarPath,
+    );
+    for (final jarFile in matchingJars) {
       if (await jarFile.exists()) {
         await jarFile.delete();
       }
-    }
-    if (source.id != null) {
-      await BridgeDispatcher()
-          .invokeMethod('unloadExtension', {'sourceId': source.id});
     }
     await fetchInstalledNovelExtensions();
   }

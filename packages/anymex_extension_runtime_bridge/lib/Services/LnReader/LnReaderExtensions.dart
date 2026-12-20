@@ -194,9 +194,12 @@ class LnReaderExtensions extends Extension {
 
       final installedIds = list.map((e) => e.id).toSet();
       final raw = getRawAvailableRx(type).value;
-      getAvailableRx(type).value = List.unmodifiable(
-        raw.where((e) => !installedIds.contains(e.id)),
-      );
+      if (raw.isNotEmpty) {
+        getAvailableRx(type).value = List.unmodifiable(
+          raw.where((e) => !installedIds.contains(e.id)),
+        );
+        saveCachedSources(type, getAvailableRx(type).value);
+      }
     } catch (e) {
       Logger.log("Uninstall failed ${s.id}: $e");
     }

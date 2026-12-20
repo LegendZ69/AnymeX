@@ -1,3 +1,4 @@
+import 'package:anymex/utils/extension_browser_url.dart';
 import 'package:anymex_extension_runtime_bridge/Services/Aniyomi/Models/Source.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 
@@ -273,18 +274,28 @@ class InstalledSourceMatcher {
 
 class ExtensionRepoLookup {
   final Map<String, List<({String norm, String raw})>> _entries = {};
+  final Map<String, String> _baseUrls = {};
 
   ExtensionRepoLookup(Iterable<Source> availableSources) {
     for (final s in availableSources) {
+      final keys = _keysForSource(s).toList(growable: false);
+
       final raw = s.repo?.trim() ?? '';
       final norm = normalizeExtensionRepoUrl(raw);
-      if (norm.isEmpty) continue;
-      final entry = (norm: norm, raw: raw);
+      if (norm.isNotEmpty) {
+        final entry = (norm: norm, raw: raw);
+        for (final key in keys) {
+          final list = _entries.putIfAbsent(key, () => []);
+          if (!list.any((existing) => existing.norm == norm)) {
+            list.add(entry);
+          }
+        }
+      }
 
-      for (final key in _keysForSource(s)) {
-        final list = _entries.putIfAbsent(key, () => []);
-        if (!list.any((existing) => existing.norm == norm)) {
-          list.add(entry);
+      final browserUrl = resolveExtensionBrowserUrl(s);
+      if (browserUrl != null) {
+        for (final key in keys) {
+          _baseUrls.putIfAbsent(key, () => browserUrl);
         }
       }
     }
@@ -334,6 +345,18 @@ class ExtensionRepoLookup {
     return null;
   }
 
+  String? resolveBaseUrl(Source source) {
+    final direct = resolveExtensionBrowserUrl(source);
+    if (direct != null) return direct;
+    for (final key in _keysForSource(source)) {
+      final matched = _baseUrls[key];
+      if (matched != null && matched.isNotEmpty) {
+        return matched;
+      }
+    }
+    return null;
+  }
+
   bool matchesNormalizedRepo(Source source, String normalizedSelectedRepo) {
     if (normalizedSelectedRepo.isEmpty) return true;
     final direct = normalizeExtensionRepoUrl(source.repo);
@@ -353,11 +376,13 @@ class ExtensionRepoLookup {
 class AvailableExtensionEntry {
   final Source source;
   final String? resolvedRepoUrl;
+  final String? resolvedBaseUrl;
   final bool isInstalled;
 
   const AvailableExtensionEntry({
     required this.source,
     required this.resolvedRepoUrl,
+    this.resolvedBaseUrl,
     required this.isInstalled,
   });
 }
@@ -367,6 +392,7 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
   required List<Source> filteredAvailable,
   required List<Source> filteredInstalled,
   required String? Function(Source source) resolveRepoUrl,
+  String? Function(Source source)? resolveBaseUrl,
 }) {
   final matcher = InstalledSourceMatcher(installedSources);
   final emittedInstalled = Set<Source>.identity();
@@ -379,6 +405,14 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
     final repoUrl = directRepo.isNotEmpty
         ? directRepo
         : resolveRepoUrl(installedMatch ?? avail);
+    final baseUrl = resolveExtensionBrowserUrl(
+      installedMatch ?? avail,
+      fallbackBaseUrl: resolveExtensionBrowserUrl(
+        avail,
+        fallbackBaseUrl: resolveBaseUrl?.call(installedMatch ?? avail) ??
+            resolveBaseUrl?.call(avail),
+      ),
+    );
 
     if (installedMatch != null) {
       if (emittedInstalled.add(installedMatch)) {
@@ -386,6 +420,7 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
           AvailableExtensionEntry(
             source: installedMatch,
             resolvedRepoUrl: repoUrl,
+            resolvedBaseUrl: baseUrl,
             isInstalled: true,
           ),
         );
@@ -398,6 +433,7 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
           AvailableExtensionEntry(
             source: avail,
             resolvedRepoUrl: repoUrl,
+            resolvedBaseUrl: baseUrl,
             isInstalled: false,
           ),
         );
@@ -411,6 +447,10 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
         AvailableExtensionEntry(
           source: inst,
           resolvedRepoUrl: resolveRepoUrl(inst),
+          resolvedBaseUrl: resolveExtensionBrowserUrl(
+            inst,
+            fallbackBaseUrl: resolveBaseUrl?.call(inst),
+          ),
           isInstalled: true,
         ),
       );

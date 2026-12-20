@@ -334,11 +334,13 @@ class SoraExtensions extends Extension {
       getInstalledRx(type).value = List.unmodifiable(installed);
 
       final raw = getRawAvailableRx(type).value;
-      final installedIds = installed.map((e) => e.id).toSet();
-
-      getAvailableRx(type).value = List.unmodifiable(
-        raw.where((e) => !installedIds.contains(e.id)),
-      );
+      if (raw.isNotEmpty) {
+        final installedIds = installed.map((e) => e.id).toSet();
+        getAvailableRx(type).value = List.unmodifiable(
+          raw.where((e) => !installedIds.contains(e.id)),
+        );
+        saveCachedSources(type, getAvailableRx(type).value);
+      }
     } catch (e) {
       Logger.log("Uninstall failed ${s.id}: $e");
     }

@@ -104,6 +104,10 @@ class AidokuExtensions extends Extension {
   Future<void> fetchInstalledNovelExtensions() async {}
 
   @override
+  bool shouldRefreshCachedAvailable(ItemType type, List<Source> cached) =>
+      Extension.cachedNeedsBaseUrlRefresh(cached);
+
+  @override
   Future<void> fetchMangaExtensions() async {
     final targetRepos = getReposRx(ItemType.manga).value;
     final List<Source> allSources = [];
@@ -139,11 +143,28 @@ class AidokuExtensions extends Extension {
           final iconUrl = icon.startsWith('http')
               ? icon
               : (icon.isNotEmpty ? '$baseUrl/$icon' : '');
+          String sourceSiteUrl = (map['baseURL'] ??
+                      map['baseUrl'] ??
+                      map['url'] ??
+                      map['website'])
+                  ?.toString()
+                  .trim() ??
+              '';
+          if (sourceSiteUrl.isEmpty && map['urls'] is List) {
+            for (final u in (map['urls'] as List)) {
+              final candidate = u?.toString().trim() ?? '';
+              if (candidate.isNotEmpty) {
+                sourceSiteUrl = candidate;
+                break;
+              }
+            }
+          }
 
           allSources.add(
             AidokuSource(
               id: extId,
               name: map['name']?.toString() ?? extId,
+              baseUrl: sourceSiteUrl,
               lang: map['lang']?.toString() ?? 'en',
               isNsfw: (map['nsfw'] is num && (map['nsfw'] as num) >= 2) ||
                   map['nsfw'] == true,

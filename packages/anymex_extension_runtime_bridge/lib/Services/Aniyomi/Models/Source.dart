@@ -3,6 +3,7 @@ import '../../../Models/Source.dart';
 class ASource extends Source {
   String? pkgName;
   String? apkName;
+  String? jarPath;
   List<ASource>? langs;
 
   ASource({
@@ -22,6 +23,7 @@ class ASource extends Source {
     super.supportsPopular,
     this.pkgName,
     this.apkName,
+    this.jarPath,
   });
   factory ASource.fromJson(Map<String, dynamic> json) {
     final rawLang = json['lang'];
@@ -51,6 +53,7 @@ class ASource extends Source {
       itemType: ItemType.values[itemTypeIndex.clamp(0, ItemType.values.length - 1)],
       pkgName: json['pkgName']?.toString(),
       apkName: (json['apkName'] ?? json['apkUrl'])?.toString(),
+      jarPath: json['jarPath']?.toString(),
     );
   }
 
@@ -60,6 +63,9 @@ class ASource extends Source {
     map['apkName'] = apkName;
     map['apkUrl'] = apkName;
     map['pkgName'] = pkgName;
+    if (jarPath != null) {
+      map['jarPath'] = jarPath;
+    }
     return map;
   }
 

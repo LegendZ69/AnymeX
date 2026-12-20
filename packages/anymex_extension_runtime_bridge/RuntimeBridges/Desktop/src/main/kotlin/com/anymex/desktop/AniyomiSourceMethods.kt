@@ -1290,7 +1290,8 @@ object AniyomiSourceMethods {
         className: String,
         classLoader: java.net.URLClassLoader,
         jsonArray: com.google.gson.JsonArray,
-        needsRepair: Boolean = false
+        needsRepair: Boolean = false,
+        jarFile: java.io.File? = null
     ) {
         when (instance) {
             is eu.kanade.tachiyomi.animesource.AnimeSource -> {
@@ -1304,6 +1305,10 @@ object AniyomiSourceMethods {
                     addProperty("isNsfw", false)
                     addProperty("version", extractedVersion)
                     addProperty("pkgName", extractedPkgName)
+                    if (jarFile != null) {
+                        addProperty("jarFileName", jarFile.name)
+                        addProperty("jarPath", jarFile.absolutePath)
+                    }
                     addProperty("className", className)
                     addProperty("itemType", 1)
                     addProperty("hasUpdate", false)
@@ -1330,6 +1335,10 @@ object AniyomiSourceMethods {
                             addProperty("isNsfw", false)
                             addProperty("version", extractedVersion)
                             addProperty("pkgName", extractedPkgName)
+                            if (jarFile != null) {
+                                addProperty("jarFileName", jarFile.name)
+                                addProperty("jarPath", jarFile.absolutePath)
+                            }
                             addProperty("className", src.javaClass.name)
                             addProperty("itemType", 1)
                             addProperty("hasUpdate", false)
@@ -1359,6 +1368,10 @@ object AniyomiSourceMethods {
                     addProperty("isNsfw", false)
                     addProperty("version", extractedVersion)
                     addProperty("pkgName", extractedPkgName)
+                    if (jarFile != null) {
+                        addProperty("jarFileName", jarFile.name)
+                        addProperty("jarPath", jarFile.absolutePath)
+                    }
                     addProperty("className", className)
                     addProperty("itemType", if (isNovel) 2 else 0)
                     addProperty("hasUpdate", false)
@@ -1386,6 +1399,10 @@ object AniyomiSourceMethods {
                             addProperty("isNsfw", false)
                             addProperty("version", extractedVersion)
                             addProperty("pkgName", extractedPkgName)
+                            if (jarFile != null) {
+                                addProperty("jarFileName", jarFile.name)
+                                addProperty("jarPath", jarFile.absolutePath)
+                            }
                             addProperty("className", src.javaClass.name)
                             addProperty("itemType", if (isNovel) 2 else 0)
                             addProperty("hasUpdate", false)
@@ -1472,7 +1489,7 @@ object AniyomiSourceMethods {
                             val clazz = Class.forName(fqcn, false, classLoader)
                             val instance = instantiateSource(clazz)
                             if (instance != null) {
-                                registerLoadedSource(instance, meta.versionName, meta.pkgName, fqcn, classLoader, jsonArray, needsRepair)
+                                registerLoadedSource(instance, meta.versionName, meta.pkgName, fqcn, classLoader, jsonArray, needsRepair, jar)
                             }
                         } catch (e: Throwable) {
                             System.err.println("    [LOAD ERROR] $fqcn: ${e.message}")
@@ -1482,65 +1499,65 @@ object AniyomiSourceMethods {
                     var extractedVersion = "1.0.0"
                     var extractedPkgName = jar.nameWithoutExtension
 
-                    val zipFile1 = java.util.zip.ZipFile(jar)
-                    for (entry in zipFile1.entries()) {
-                        if (entry.name.endsWith("BuildConfig.class")) {
-                            val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
-                            try {
-                                val clazz = Class.forName(className, false, classLoader)
-                                try { extractedVersion = clazz.getField("VERSION_NAME").get(null) as String } catch(_: Throwable) {}
-                                try { 
-                                    val appId = clazz.getField("APPLICATION_ID").get(null) as String 
-                                    if (appId.isNotEmpty()) {
-                                        extractedPkgName = appId
-                                    }
-                                } catch(_: Throwable) {}
-                            } catch (e: Throwable) {
-                                System.err.println("    [BUILDCONFIG] Could not parse BuildConfig: ${e.javaClass.simpleName}: ${e.message}")
-                            }
-                            break
-                        }
-                    }
-                    zipFile1.close()
-
-                    val zipFile = java.util.zip.ZipFile(jar)
-                    val entries = zipFile.entries()
-                    
-                    while (entries.hasMoreElements()) {
-                        val entry = entries.nextElement()
-                        if (entry.name.endsWith(".class") && !entry.name.contains("$")) {
-                            val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
-
-                            if (className.startsWith("kotlin.") || className.startsWith("kotlinx.") || className.startsWith("android.") || className.startsWith("androidx.")) continue
-                            if (className.contains(".dto.")) continue
-
-                            try {
-                                val clazz = try {
-                                    Class.forName(className, false, classLoader)
+                    java.util.zip.ZipFile(jar).use { zipFile1 ->
+                        for (entry in zipFile1.entries()) {
+                            if (entry.name.endsWith("BuildConfig.class")) {
+                                val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
+                                try {
+                                    val clazz = Class.forName(className, false, classLoader)
+                                    try { extractedVersion = clazz.getField("VERSION_NAME").get(null) as String } catch(_: Throwable) {}
+                                    try { 
+                                        val appId = clazz.getField("APPLICATION_ID").get(null) as String 
+                                        if (appId.isNotEmpty()) {
+                                            extractedPkgName = appId
+                                        }
+                                    } catch(_: Throwable) {}
                                 } catch (e: Throwable) {
-                                    System.err.println("    [CLASS LOAD FAIL] $className: ${e.javaClass.simpleName}: ${e.message}")
-                                    continue
+                                    System.err.println("    [BUILDCONFIG] Could not parse BuildConfig: ${e.javaClass.simpleName}: ${e.message}")
                                 }
-
-                                if (clazz.isInterface || java.lang.reflect.Modifier.isAbstract(clazz.modifiers)) continue
-
-                                val isAnimeType = try { isAssignableByClassName(clazz, animeTargetNames) } catch (e: Throwable) { false }
-                                val isAnimeFactory = if (!isAnimeType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.animesource.AnimeSourceFactory")) } catch (e: Throwable) { false } else false
-                                val isMangaType = if (!isAnimeType && !isAnimeFactory) try { isAssignableByClassName(clazz, mangaTargetNames) } catch (e: Throwable) { false } else false
-                                val isMangaFactory = if (!isAnimeType && !isAnimeFactory && !isMangaType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.source.SourceFactory")) } catch (e: Throwable) { false } else false
-
-                                if (isAnimeType || isAnimeFactory || isMangaType || isMangaFactory) {
-                                    val instance = try { instantiateSource(clazz) } catch (e: Throwable) { null }
-                                    if (instance != null) {
-                                        registerLoadedSource(instance, extractedVersion, extractedPkgName, className, classLoader, jsonArray, needsRepair)
-                                    }
-                                }
-                            } catch (e: Throwable) {
-                                System.err.println("    [SKIP] $className: ${e.javaClass.simpleName}: ${e.message}")
+                                break
                             }
                         }
                     }
-                    zipFile.close()
+
+                    java.util.zip.ZipFile(jar).use { zipFile ->
+                        val entries = zipFile.entries()
+                        
+                        while (entries.hasMoreElements()) {
+                            val entry = entries.nextElement()
+                            if (entry.name.endsWith(".class") && !entry.name.contains("$")) {
+                                val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
+
+                                if (className.startsWith("kotlin.") || className.startsWith("kotlinx.") || className.startsWith("android.") || className.startsWith("androidx.")) continue
+                                if (className.contains(".dto.")) continue
+
+                                try {
+                                    val clazz = try {
+                                        Class.forName(className, false, classLoader)
+                                    } catch (e: Throwable) {
+                                        System.err.println("    [CLASS LOAD FAIL] $className: ${e.javaClass.simpleName}: ${e.message}")
+                                        continue
+                                    }
+
+                                    if (clazz.isInterface || java.lang.reflect.Modifier.isAbstract(clazz.modifiers)) continue
+
+                                    val isAnimeType = try { isAssignableByClassName(clazz, animeTargetNames) } catch (e: Throwable) { false }
+                                    val isAnimeFactory = if (!isAnimeType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.animesource.AnimeSourceFactory")) } catch (e: Throwable) { false } else false
+                                    val isMangaType = if (!isAnimeType && !isAnimeFactory) try { isAssignableByClassName(clazz, mangaTargetNames) } catch (e: Throwable) { false } else false
+                                    val isMangaFactory = if (!isAnimeType && !isAnimeFactory && !isMangaType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.source.SourceFactory")) } catch (e: Throwable) { false } else false
+
+                                    if (isAnimeType || isAnimeFactory || isMangaType || isMangaFactory) {
+                                        val instance = try { instantiateSource(clazz) } catch (e: Throwable) { null }
+                                        if (instance != null) {
+                                            registerLoadedSource(instance, extractedVersion, extractedPkgName, className, classLoader, jsonArray, needsRepair, jar)
+                                        }
+                                    }
+                                } catch (e: Throwable) {
+                                    System.err.println("    [SKIP] $className: ${e.javaClass.simpleName}: ${e.message}")
+                                }
+                            }
+                        }
+                    }
                 }
             } catch (e: Throwable) {
                 System.err.println("    [JAR ERROR] Failed to process ${jar.name}: ${e.javaClass.simpleName}: ${e.message}")

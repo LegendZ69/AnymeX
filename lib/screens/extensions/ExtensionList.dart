@@ -150,6 +150,7 @@ class _ExtensionListState extends State<ExtensionList>
       filteredAvailable: filteredAvailable,
       filteredInstalled: filteredInstalled,
       resolveRepoUrl: (source) => resolveSourceRepoUrl(source, repoLookup),
+      resolveBaseUrl: (source) => repoLookup.resolveBaseUrl(source),
     );
   }
 
@@ -530,6 +531,7 @@ class _ExtensionListState extends State<ExtensionList>
         source: source,
         mediaType: widget.itemType,
         resolvedRepoUrl: resolveSourceRepoUrl(source, repoLookup),
+        resolvedBaseUrl: repoLookup.resolveBaseUrl(source),
       ),
     );
   }
@@ -575,6 +577,7 @@ class _ExtensionListState extends State<ExtensionList>
             source: entry.source,
             mediaType: widget.itemType,
             resolvedRepoUrl: entry.resolvedRepoUrl,
+            resolvedBaseUrl: entry.resolvedBaseUrl,
             showInstalledBadge: true,
           );
         },
@@ -616,6 +619,7 @@ class _ExtensionListState extends State<ExtensionList>
             source: source,
             mediaType: widget.itemType,
             resolvedRepoUrl: resolveSourceRepoUrl(source, repoLookup),
+            resolvedBaseUrl: repoLookup.resolveBaseUrl(source),
           );
         },
         childCount: updates.length + 1,
@@ -659,6 +663,7 @@ class _ExtensionListState extends State<ExtensionList>
             source: entry.source,
             mediaType: widget.itemType,
             resolvedRepoUrl: entry.resolvedRepoUrl,
+            resolvedBaseUrl: entry.resolvedBaseUrl,
             showInstalledBadge: true,
           );
         },

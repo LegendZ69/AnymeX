@@ -7,6 +7,7 @@ import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/screens/extensions/ExtensionList.dart';
 import 'package:anymex/screens/extensions/ExtensionSettings/ExtensionSettings.dart';
+import 'package:anymex/utils/extension_browser_url.dart';
 import 'package:anymex/utils/extension_matching.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/language.dart';
@@ -15,6 +16,7 @@ import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_dialog.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_progress.dart';
+import 'package:anymex/widgets/common/cloudflare_webview.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/Services/CloudStream/CloudStreamSourceMethods.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
@@ -23,12 +25,14 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:iconsax/iconsax.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class ExtensionListTileWidget extends StatefulWidget {
   final Source source;
   final ItemType mediaType;
   final VoidCallback? onUpdate;
   final String? resolvedRepoUrl;
+  final String? resolvedBaseUrl;
   final bool showInstalledBadge;
 
   const ExtensionListTileWidget({
@@ -37,6 +41,7 @@ class ExtensionListTileWidget extends StatefulWidget {
     required this.mediaType,
     this.onUpdate,
     this.resolvedRepoUrl,
+    this.resolvedBaseUrl,
     this.showInstalledBadge = false,
   });
 
@@ -62,7 +67,10 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
     _setLoading(true);
     try {
       await widget.source.install();
-      await sourceController.refreshSourceState(widget.source);
+      await sourceController.refreshSourceState(
+        widget.source,
+        fallbackType: widget.mediaType,
+      );
       widget.onUpdate?.call();
     } catch (e) {
       Logger.i(e.toString());
@@ -78,7 +86,10 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
       final target = _findInstalledMatch() ?? widget.source;
       final manager = getSourceManager(target);
       await manager.updateSource(target);
-      await sourceController.refreshSourceState(target);
+      await sourceController.refreshSourceState(
+        target,
+        fallbackType: widget.mediaType,
+      );
       widget.onUpdate?.call();
     } catch (e) {
       Logger.i(e.toString());
@@ -88,17 +99,48 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
   }
 
   Future<void> _handleUninstall() async {
+    if (_isLoading) return;
     _setLoading(true);
     try {
       final target = _findInstalledMatch() ?? widget.source;
       Logger.i("Uninstalling => ${target.id}");
       await target.uninstall();
-      await sourceController.refreshSourceState(target);
+      await sourceController.refreshSourceState(
+        target,
+        fallbackType: widget.mediaType,
+      );
       widget.onUpdate?.call();
     } catch (e) {
       Logger.i("Uninstall Failed => ${e.toString()}");
+      errorSnackBar(
+        'Failed to delete ${widget.source.name ?? 'extension'}',
+      );
     } finally {
       _setLoading(false);
+    }
+  }
+
+  void _handleOpenInBrowser(String url) {
+    if (_isLoading) return;
+    context.openPrivacyBrowser(url: url);
+  }
+
+  Future<void> _handleOpenInExternalBrowser(String url) async {
+    if (_isLoading) return;
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    final unavailableMsg = context.l10n.baseUrlNotAvailableForThis;
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched) {
+        errorSnackBar(unavailableMsg);
+      }
+    } catch (e) {
+      Logger.i('Failed to open external browser for $url: $e');
+      errorSnackBar('Failed to open browser');
     }
   }
 
@@ -190,6 +232,13 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
       final repoCreator = (showRepoBadge && repoUrl.isNotEmpty)
           ? formatExtensionRepoCreator(repoUrl)
           : '';
+      final browserUrl = resolveExtensionBrowserUrl(
+        effectiveSource,
+        fallbackBaseUrl: resolveExtensionBrowserUrl(
+          widget.source,
+          fallbackBaseUrl: widget.resolvedBaseUrl,
+        ),
+      );
       final isUpdating = _isLoading ||
           sourceController.updatingSourceIds
               .contains(widget.source.id?.toString()) ||
@@ -406,94 +455,141 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
                     ),
                   )
                 : _buildTrailing(
-                    effectiveSource, isInstalled, updateAvailable, theme),
+                    effectiveSource,
+                    isInstalled,
+                    updateAvailable,
+                    browserUrl,
+                    theme,
+                  ),
           ],
         ),
       );
     });
   }
 
-  Widget _buildTrailing(Source effectiveSource, bool isInstalled,
-      bool updateAvailable, ColorScheme theme) {
-    if (!isInstalled) {
-      return _actionButton(
-        icon: Icons.download_rounded,
-        color: theme.primary,
-        tooltip: context.l10n.download,
-        onTap: _handleInstall,
-        borderRadius: BorderRadius.circular(30),
-      );
-    }
+  Widget _buildTrailing(
+    Source effectiveSource,
+    bool isInstalled,
+    bool updateAvailable,
+    String? browserUrl,
+    ColorScheme theme,
+  ) {
+    final host = browserUrl != null ? Uri.tryParse(browserUrl)?.host : null;
+    final browserTooltip = (host != null && host.isNotEmpty)
+        ? '${context.l10n.openInBrowser} ($host)'
+        : context.l10n.openInBrowser;
 
-    if (updateAvailable) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _actionButton(
+    final actions = <_ActionSpec>[];
+
+    if (!isInstalled) {
+      if (browserUrl != null) {
+        actions.add(
+          _ActionSpec(
+            icon: Icons.public_rounded,
+            color: theme.secondary,
+            tooltip: browserTooltip,
+            iconSize: 18,
+            onTap: () => _handleOpenInBrowser(browserUrl),
+            onSecondaryTap: () => _handleOpenInExternalBrowser(browserUrl),
+            onLongPress: () => _handleOpenInExternalBrowser(browserUrl),
+          ),
+        );
+      }
+      actions.add(
+        _ActionSpec(
+          icon: Icons.download_rounded,
+          color: theme.primary,
+          tooltip: context.l10n.download,
+          onTap: _handleInstall,
+        ),
+      );
+    } else {
+      final hasSettings =
+          (effectiveSource is CloudStreamSource && Platform.isAndroid) ||
+              effectiveSource is CloudStreamSource == false;
+
+      if (updateAvailable) {
+        actions.add(
+          _ActionSpec(
             icon: Icons.refresh_rounded,
             color: theme.tertiary,
             tooltip: context.l10n.update,
             onTap: _handleUpdate,
-            borderRadius: const BorderRadius.horizontal(
-              left: Radius.circular(20),
-              right: Radius.circular(8),
-            ),
           ),
-          const SizedBox(width: 2),
-          _actionButton(
-            icon: Iconsax.trash,
-            color: theme.error,
-            tooltip: context.l10n.delete,
-            iconSize: 17,
-            onTap: () => _onActionTap(false),
-            borderRadius: BorderRadius.circular(5),
+        );
+      }
+      if (browserUrl != null) {
+        actions.add(
+          _ActionSpec(
+            icon: Icons.public_rounded,
+            color: theme.primary,
+            tooltip: browserTooltip,
+            iconSize: 18,
+            onTap: () => _handleOpenInBrowser(browserUrl),
+            onSecondaryTap: () => _handleOpenInExternalBrowser(browserUrl),
           ),
-          const SizedBox(width: 2),
-          _actionButton(
-            icon: Iconsax.setting,
-            color: theme.secondary,
-            tooltip: context.l10n.settings,
-            iconSize: 17,
-            onTap: _handleOpenSettings,
-            borderRadius: const BorderRadius.horizontal(
-              left: Radius.circular(8),
-              right: Radius.circular(20),
-            ),
-          ),
-        ],
-      );
-    }
-
-    final hasSettings =
-        (effectiveSource is CloudStreamSource && Platform.isAndroid) ||
-            effectiveSource is CloudStreamSource == false;
-
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _actionButton(
+        );
+      }
+      actions.add(
+        _ActionSpec(
           icon: Iconsax.trash,
           color: theme.error,
           tooltip: context.l10n.delete,
           iconSize: 17,
           onTap: () => _onActionTap(false),
-          borderRadius: BorderRadius.horizontal(
-            left: const Radius.circular(16),
-            right: Radius.circular(hasSettings ? 5 : 16),
-          ),
         ),
-        if (hasSettings) ...[
-          const SizedBox(width: 2),
-          _actionButton(
+      );
+      if (hasSettings) {
+        actions.add(
+          _ActionSpec(
             icon: Iconsax.setting,
             color: theme.secondary,
             tooltip: context.l10n.settings,
             iconSize: 17,
             onTap: _handleOpenSettings,
-            borderRadius: const BorderRadius.horizontal(
-              left: Radius.circular(5),
-              right: Radius.circular(16),
-            ),
+          ),
+        );
+      }
+    }
+
+    if (actions.length == 1) {
+      final action = actions.first;
+      return _actionButton(
+        icon: action.icon,
+        color: action.color,
+        tooltip: action.tooltip,
+        onTap: action.onTap,
+        onSecondaryTap: action.onSecondaryTap,
+        onLongPress: action.onLongPress,
+        iconSize: action.iconSize,
+        borderRadius: BorderRadius.circular(30),
+      );
+    }
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < actions.length; i++) ...[
+          if (i > 0) const SizedBox(width: 2),
+          _actionButton(
+            icon: actions[i].icon,
+            color: actions[i].color,
+            tooltip: actions[i].tooltip,
+            onTap: actions[i].onTap,
+            onSecondaryTap: actions[i].onSecondaryTap,
+            onLongPress: actions[i].onLongPress,
+            iconSize: actions[i].iconSize,
+            borderRadius: i == 0
+                ? const BorderRadius.horizontal(
+                    left: Radius.circular(18),
+                    right: Radius.circular(5),
+                  )
+                : (i == actions.length - 1
+                    ? const BorderRadius.horizontal(
+                        left: Radius.circular(5),
+                        right: Radius.circular(18),
+                      )
+                    : BorderRadius.circular(5)),
           ),
         ],
       ],
@@ -517,11 +613,33 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
   }
 }
 
+class _ActionSpec {
+  final IconData icon;
+  final Color color;
+  final String tooltip;
+  final VoidCallback onTap;
+  final VoidCallback? onSecondaryTap;
+  final VoidCallback? onLongPress;
+  final double iconSize;
+
+  const _ActionSpec({
+    required this.icon,
+    required this.color,
+    required this.tooltip,
+    required this.onTap,
+    this.onSecondaryTap,
+    this.onLongPress,
+    this.iconSize = 19,
+  });
+}
+
 Widget _actionButton({
   required IconData icon,
   required Color color,
   required String tooltip,
   required VoidCallback onTap,
+  VoidCallback? onSecondaryTap,
+  VoidCallback? onLongPress,
   double iconSize = 19,
   required BorderRadius borderRadius,
 }) {
@@ -533,6 +651,8 @@ Widget _actionButton({
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onSecondaryTap: onSecondaryTap,
+        onLongPress: onLongPress,
         borderRadius: borderRadius,
         child: SizedBox(
           height: 38,

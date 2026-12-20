@@ -166,11 +166,19 @@ class ShosetsuExtensions extends Extension {
               : (imageUrl.isNotEmpty ? '$baseUrl/icons/$imageUrl' : '');
           final luaUrl =
               fileName.isNotEmpty ? '$baseUrl/src/$lang/$fileName.lua' : '';
+          final sourceSiteUrl = (map['baseURL'] ??
+                      map['baseUrl'] ??
+                      map['site'] ??
+                      map['url'])
+                  ?.toString()
+                  .trim() ??
+              '';
 
           allSources.add(
             ShosetsuSource(
               id: extId,
               name: map['name']?.toString() ?? extId,
+              baseUrl: sourceSiteUrl,
               lang: lang,
               iconUrl: iconUrl,
               version: map['ver']?.toString() ?? '1.0.0',
