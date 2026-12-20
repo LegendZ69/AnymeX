@@ -24,7 +24,7 @@ import java.util.jar.JarOutputStream
 
 object JarFixer {
 
-    private const val FIX_MARKER = "META-INF/anymex-jarfixed-v4"
+    private const val FIX_MARKER = "META-INF/anymex-jarfixed-v5"
     private const val GRAPHICS_OK_MARKER = "META-INF/anymex-graphics-v1"
 
     fun isFixed(jar: File): Boolean = try {
@@ -164,6 +164,7 @@ object JarFixer {
                 fixWrongInitOwner(cn, needInit, classes)
             }
             fixBogusInterceptors(classes)
+            fixInterfaceMethodRefs(classes, appLoader)
 
             classes.values.forEach { cn ->
                 cn.methods.forEach { mn ->
@@ -484,6 +485,52 @@ object JarFixer {
                         }
                     }
                     i++
+                }
+            }
+        }
+    }
+
+    /**
+     * Fixes dex2jar's incorrect `itf=false` flag on INVOKESTATIC / INVOKESPECIAL calls
+     * targeting interfaces (e.g. Kotlin default/companion interface methods like
+     * `kotlinx/coroutines/Job.cancel$default` or Java 8+ static interface methods like
+     * `java/util/Comparator.comparing`). Without `itf=true`, HotSpot throws
+     * `IncompatibleClassChangeError: Method '...' must be InterfaceMethodref constant`.
+     */
+    private fun fixInterfaceMethodRefs(classes: Map<String, ClassNode>, appLoader: ClassLoader) {
+        val interfaceCache = HashMap<String, Boolean?>()
+
+        fun resolveIsInterface(owner: String): Boolean? {
+            if (interfaceCache.containsKey(owner)) return interfaceCache[owner]
+            val local = classes["$owner.class"]
+            if (local != null) {
+                val isItf = (local.access and Opcodes.ACC_INTERFACE) != 0
+                interfaceCache[owner] = isItf
+                return isItf
+            }
+            val result = try {
+                Class.forName(owner.replace('/', '.'), false, appLoader).isInterface
+            } catch (_: Throwable) {
+                null
+            }
+            interfaceCache[owner] = result
+            return result
+        }
+
+        classes.values.forEach { cn ->
+            cn.methods.forEach { mn ->
+                val insns = mn.instructions
+                for (idx in 0 until insns.size()) {
+                    val insn = insns[idx]
+                    if (insn is MethodInsnNode &&
+                        (insn.opcode == Opcodes.INVOKESTATIC || insn.opcode == Opcodes.INVOKESPECIAL) &&
+                        insn.name != "<init>"
+                    ) {
+                        val actualIsInterface = resolveIsInterface(insn.owner)
+                        if (actualIsInterface != null && actualIsInterface != insn.itf) {
+                            insn.itf = actualIsInterface
+                        }
+                    }
                 }
             }
         }

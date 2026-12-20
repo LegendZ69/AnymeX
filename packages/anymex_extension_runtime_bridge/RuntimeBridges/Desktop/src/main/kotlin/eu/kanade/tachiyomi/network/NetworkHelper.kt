@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.network
 import android.content.Context
 import android.webkit.CookieManager as WebKitCookieManager
 import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
-import eu.kanade.tachiyomi.network.interceptor.IgnoreGzipInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
 import okhttp3.Cache
@@ -14,7 +13,6 @@ import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
-import okhttp3.brotli.BrotliInterceptor
 import java.io.File
 import java.net.HttpCookie
 import java.net.URI
@@ -43,7 +41,7 @@ class NetworkHelper(
 
         fun defaultUserAgentProvider() =
             System.getProperty("anymex.ua.default")?.takeIf { it.isNotBlank() }
-                ?: "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/112.0.0.0 Mobile Safari/537.36"
+                ?: "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
         fun setUserAgent(url: String?, userAgent: String) {
             if (userAgent.isBlank()) return
@@ -423,7 +421,7 @@ class NetworkHelper(
             .writeTimeout(30, TimeUnit.SECONDS)
             .callTimeout(2, TimeUnit.MINUTES)
             .retryOnConnectionFailure(true)
-            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
             .cache(
                 Cache(
                     directory = File(context.cacheDir, "network_cache"),
@@ -432,12 +430,6 @@ class NetworkHelper(
             )
             .addInterceptor(UncaughtExceptionInterceptor())
             .addInterceptor(CloudflareInterceptor(context))
-            .addInterceptor(object : Interceptor {
-                override fun intercept(chain: Interceptor.Chain): Response {
-                    return BrotliInterceptor.intercept(chain)
-                }
-            })
-            .addInterceptor(IgnoreGzipInterceptor())
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
             .addInterceptor(object : Interceptor {
                 override fun intercept(chain: Interceptor.Chain): Response {
@@ -466,6 +458,13 @@ class NetworkHelper(
                     }
                 }
             })
+            // Leave Accept-Encoding unset on the default client so:
+            // 1. OkHttp's BridgeInterceptor transparently handles gzip BEFORE
+            //    extension application interceptors (such as image descramblers
+            //    like Corona EX) read the response body.
+            // 2. Keiyoushi extensions that attach their own CompressionInterceptor
+            //    (and assert IgnoreGzipInterceptor/BrotliInterceptor are absent
+            //    from networkInterceptors) work without conflict.
         builder.build()
     }
 

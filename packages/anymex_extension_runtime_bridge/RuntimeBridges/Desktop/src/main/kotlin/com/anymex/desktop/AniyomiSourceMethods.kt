@@ -911,23 +911,37 @@ object AniyomiSourceMethods {
                 false
             }
 
-            val useProxy = !isBypassed && (isWhitelisted || hasCustomGetImage || overridesClient)
-            System.err.println("Source '${className}': isBypassed=$isBypassed, isWhitelisted=$isWhitelisted, hasCustomGetImage=$hasCustomGetImage, overridesClient=$overridesClient -> useProxy=$useProxy")
+            val hasLazyPages = pages.any { it.imageUrl.isNullOrBlank() }
+            // Route all HttpSource extensions through MangaImageProxy so every extension
+            // gets OkHttp cookies, DoH, AIA TLS resolution, Brotli/gzip handling, lazy
+            // getImageUrl() resolution, custom imageRequest()/descramblers, and AVIF transcoding.
+            // Keep fast direct CDN bypass only for explicitly bypassed sources (e.g. MangaDex)
+            // when all pages already carry direct image URLs.
+            val useProxy = httpSource != null && (!isBypassed || hasLazyPages || isWhitelisted || hasCustomGetImage)
+            System.err.println("Source '${className}': isBypassed=$isBypassed, isWhitelisted=$isWhitelisted, hasCustomGetImage=$hasCustomGetImage, overridesClient=$overridesClient, hasLazyPages=$hasLazyPages -> useProxy=$useProxy")
             val proxyPort = if (useProxy) MangaImageProxy.start() else 0
 
             return gson.toJson(pages.map { page ->
-                val imageUrl = try {
-                    if (source is HttpSource) {
-                        source.imageRequest(page).url.toString()
-                    } else {
-                        page.imageUrl ?: ""
+                val rawPageImageUrl = page.imageUrl?.trim().orEmpty()
+                val imageUrl = if (rawPageImageUrl.isEmpty()) {
+                    ""
+                } else {
+                    try {
+                        if (source is HttpSource) {
+                            source.imageRequest(page).url.toString()
+                        } else {
+                            rawPageImageUrl
+                        }
+                    } catch (e: Exception) {
+                        System.err.println("Error getting imageRequest URL: ${e.message}")
+                        if (source is HttpSource) {
+                            eu.kanade.tachiyomi.network.resolveUrl(source.baseUrl, rawPageImageUrl)
+                        } else {
+                            rawPageImageUrl
+                        }
                     }
-                } catch (e: Exception) {
-                    System.err.println("Error getting imageRequest URL: ${e.message}")
-                    e.printStackTrace()
-                    page.imageUrl ?: ""
                 }
-                
+
                 if (useProxy && proxyPort > 0) {
                     val proxyUrl = if (imageUrl.isNotEmpty() || page.url.isNotEmpty()) {
                         "http://127.0.0.1:$proxyPort/image?sourceId=${java.net.URLEncoder.encode(className, "UTF-8")}&imageUrl=${java.net.URLEncoder.encode(imageUrl, "UTF-8")}&pageUrl=${java.net.URLEncoder.encode(page.url ?: "", "UTF-8")}&pageNumber=${page.index}"
@@ -937,7 +951,7 @@ object AniyomiSourceMethods {
                     mapOf("url" to proxyUrl, "headers" to emptyMap<String, String>())
                 } else {
                     val headersMap = try {
-                        if (source is HttpSource) {
+                        if (source is HttpSource && rawPageImageUrl.isNotEmpty()) {
                             val req = source.imageRequest(page)
                             val reqHeaders = req.headers
                             val map = mutableMapOf<String, String>()
@@ -1264,7 +1278,14 @@ object AniyomiSourceMethods {
     @JvmStatic
     fun initialize() {
         if (initialized) return
-        
+
+        // Enable JSSE Authority Information Access (AIA) intermediate CA certificate fetching
+        // for CDNs serving incomplete TLS chains (e.g. pubg-img.si used by Rawfree/RawLazy/Klmanga).
+        System.setProperty("com.sun.security.enableAIAcaIssuers", "true")
+        if (System.getProperty("http.agent").isNullOrBlank()) {
+            System.setProperty("http.agent", NetworkHelper.defaultUserAgentProvider())
+        }
+
         val context = Application()
         
         Injekt.addSingletonFactory<Application> { context }

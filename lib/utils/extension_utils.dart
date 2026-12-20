@@ -66,9 +66,6 @@ Map<String, String> getPageImageHeaders(
   final referer = effectiveBaseUrl.isNotEmpty
       ? (effectiveBaseUrl.endsWith('/') ? effectiveBaseUrl : '$effectiveBaseUrl/')
       : '';
-  final origin = effectiveBaseUrl.endsWith('/')
-      ? effectiveBaseUrl.substring(0, effectiveBaseUrl.length - 1)
-      : effectiveBaseUrl;
 
   final syncedUa = _lookupSyncedUserAgent(imageUri?.host) ??
       _lookupSyncedUserAgent(baseUri?.host) ??
@@ -78,8 +75,7 @@ Map<String, String> getPageImageHeaders(
     'User-Agent': syncedUa ??
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     if (referer.isNotEmpty) 'Referer': referer,
-    if (origin.isNotEmpty) 'Origin': origin,
-    'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+    'Accept': 'image/webp,image/apng,image/jpeg,image/png,image/*,*/*;q=0.8',
   };
 
   if (headers != null) {

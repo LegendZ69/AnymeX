@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:isolate';
 import 'dart:async';
 import 'dart:io';
+import 'package:anymex/utils/image_header_inspector.dart';
 import 'package:anymex_extension_runtime_bridge/Models/Source.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -91,6 +92,7 @@ class DownloadIsolatePool {
     required List<PageUrl> pageUrls,
     required int concurrentDownloads,
     required ItemType itemType,
+    bool skipExistingValid = false,
     required void Function(DownloadProgress) onProgress,
     required void Function() onComplete,
     required void Function(Exception) onError,
@@ -111,6 +113,7 @@ class DownloadIsolatePool {
         pageUrls: pageUrls,
         concurrentDownloads: concurrentDownloads,
         itemType: itemType,
+        skipExistingValid: skipExistingValid,
       ),
       sendPort: receivePort.sendPort,
     );
@@ -292,12 +295,14 @@ class FileDownloadParams {
   final List<PageUrl> pageUrls;
   final int concurrentDownloads;
   final ItemType itemType;
+  final bool skipExistingValid;
 
   FileDownloadParams({
     required this.taskId,
     required this.pageUrls,
     required this.concurrentDownloads,
     required this.itemType,
+    this.skipExistingValid = false,
   });
 }
 
@@ -501,7 +506,7 @@ Future<void> _processFileDownload(
   final total = params.pageUrls.length;
   final queue = Queue<PageUrl>.from(params.pageUrls);
   final List<PageUrl> failedPages = [];
-  const int maxPasses = 2;
+  const int maxPasses = 3;
   final int zeroProgressFailThreshold = total <= 6 ? total : 6;
   int zeroProgressFailures = 0;
   bool abortZeroProgress = false;
@@ -515,7 +520,7 @@ Future<void> _processFileDownload(
         if (kDebugMode) {
           print('[DownloadIsolate] Pass ${pass - 1} finished with ${failedPages.length} failed pages. Retrying Pass $pass...');
         }
-        await Future.delayed(const Duration(seconds: 1));
+        await Future.delayed(Duration(milliseconds: 1500 * (pass - 1)));
         queue.addAll(failedPages);
         failedPages.clear();
       }
@@ -541,6 +546,8 @@ Future<void> _processFileDownload(
               params.itemType,
               replyPort,
               taskId: params.taskId,
+              skipExistingValid: params.skipExistingValid,
+              shouldAbort: () => abortZeroProgress,
             );
             if (params.itemType != ItemType.anime) {
               completed++;
@@ -634,12 +641,32 @@ class _NonRetryableDownloadException implements Exception {
   String toString() => message;
 }
 
+class _BackoffDownloadException implements Exception {
+  final String message;
+  final Duration delay;
+  _BackoffDownloadException(this.message, this.delay);
+
+  @override
+  String toString() => message;
+}
+
+Duration? _parseRetryAfter(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return null;
+  final seconds = int.tryParse(raw.trim());
+  if (seconds != null && seconds > 0) {
+    return Duration(seconds: seconds.clamp(1, 8));
+  }
+  return null;
+}
+
 Future<int> _downloadFile(
   PageUrl pageUrl,
   http.Client client,
   ItemType itemType,
   SendPort replyPort, {
   String? taskId,
+  bool skipExistingValid = false,
+  bool Function()? shouldAbort,
 }) async {
   try {
     if (taskId != null && downloadTaskCancellation[taskId] == true) {
@@ -647,14 +674,35 @@ Future<int> _downloadFile(
     }
 
     if (itemType != ItemType.anime) {
+      final filePath = pageUrl.fileName;
+      if (filePath == null || filePath.isEmpty) {
+        throw _NonRetryableDownloadException('Missing target file path');
+      }
+      final targetFile = File(filePath);
+      if (skipExistingValid &&
+          await ImageHeaderInspector.isValidImageFile(
+            targetFile,
+            requireKnownMagic: true,
+          )) {
+        return await targetFile.length();
+      }
+
+      final parsedUri = Uri.tryParse(pageUrl.url);
+      if (parsedUri == null || !parsedUri.hasScheme) {
+        throw _NonRetryableDownloadException('Invalid image URL');
+      }
+
       final response = await _withRetry(
         (_) async {
           if (taskId != null && downloadTaskCancellation[taskId] == true) {
             throw _NonRetryableDownloadException('Cancelled');
           }
+          if (shouldAbort?.call() == true) {
+            throw _NonRetryableDownloadException('Aborted');
+          }
           final res = await client
-              .get(Uri.parse(pageUrl.url), headers: pageUrl.headers)
-              .timeout(const Duration(seconds: 30));
+              .get(parsedUri, headers: pageUrl.headers)
+              .timeout(const Duration(seconds: 60));
           if (res.statusCode != 200) {
             String detail = '';
             final ct = res.headers['content-type']?.toLowerCase() ?? '';
@@ -669,26 +717,56 @@ Future<int> _downloadFile(
                 res.statusCode == 410) {
               throw _NonRetryableDownloadException(msg);
             }
+            if (res.statusCode == 429 || res.statusCode == 503) {
+              final delay = _parseRetryAfter(res.headers['retry-after']) ??
+                  const Duration(seconds: 2);
+              throw _BackoffDownloadException(msg, delay);
+            }
             throw DownloadPoolException(msg);
           }
           if (res.bodyBytes.isEmpty) {
             throw DownloadPoolException('Empty image response (0 bytes)');
           }
           final contentType = res.headers['content-type']?.toLowerCase() ?? '';
-          if (contentType.startsWith('text/html')) {
+          if (contentType.startsWith('text/html') ||
+              contentType.startsWith('application/xhtml')) {
             throw _NonRetryableDownloadException(
               'Expected image but received HTML page',
+            );
+          }
+          if (ImageHeaderInspector.looksLikeNonImagePayload(
+            res.bodyBytes,
+            contentType: contentType,
+          )) {
+            throw _NonRetryableDownloadException(
+              'Expected image but received non-image response (HTML/XML/JSON)',
             );
           }
           return res;
         },
         2,
         tag: pageUrl.fileName,
+        shouldAbort: () =>
+            (taskId != null && downloadTaskCancellation[taskId] == true) ||
+            (shouldAbort?.call() == true),
       );
 
-      final file = File(pageUrl.fileName!);
-      await file.parent.create(recursive: true);
-      await file.writeAsBytes(response.bodyBytes);
+      await targetFile.parent.create(recursive: true);
+      final tmpFile = File('$filePath.part');
+      try {
+        await tmpFile.writeAsBytes(response.bodyBytes, flush: true);
+        if (await targetFile.exists()) {
+          await targetFile.delete();
+        }
+        await tmpFile.rename(targetFile.path);
+      } catch (_) {
+        if (await tmpFile.exists()) {
+          try {
+            await tmpFile.delete();
+          } catch (_) {}
+        }
+        rethrow;
+      }
       return response.bodyBytes.length;
     } else {
       int received = 0;
@@ -931,6 +1009,7 @@ Future<T> _withRetry<T>(
   Future<T> Function(int attempt) operation,
   int maxRetries, {
   String? tag,
+  bool Function()? shouldAbort,
 }) async {
   int attempts = 0;
   while (true) {
@@ -944,13 +1023,16 @@ Future<T> _withRetry<T>(
       if (kDebugMode && tag != null) {
         print('[DownloadIsolate] Attempt $attempts/$maxRetries failed for $tag: $e');
       }
-      if (attempts >= maxRetries) {
+      if (attempts >= maxRetries || shouldAbort?.call() == true) {
         throw DownloadPoolException(
-          'Operation failed after $maxRetries attempts for ${tag ?? "task"}',
+          'Operation failed after $attempts attempts for ${tag ?? "task"}',
           e,
         );
       }
-      await Future.delayed(Duration(milliseconds: 500 * (1 << (attempts - 1))));
+      final delay = e is _BackoffDownloadException
+          ? e.delay
+          : Duration(milliseconds: 500 * (1 << (attempts - 1)));
+      await Future.delayed(delay);
     }
   }
 }

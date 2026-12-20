@@ -28,9 +28,9 @@ public class WebView {
     }
 
     public void evaluateJavascript(String script, ValueCallback<String> callback) {
-        if (callback != null) {
-            callback.onReceiveValue(null);
-        }
+        throw new UnsupportedOperationException(
+            "Android WebView JavaScript execution is not supported on desktop"
+        );
     }
 
     public void addJavascriptInterface(Object object, String name) {
@@ -79,6 +79,19 @@ public class WebView {
     }
 
     public void onResume() {
+    }
+
+    public void setLayoutParams(android.view.ViewGroup.LayoutParams params) {
+    }
+
+    public void setBackgroundColor(int color) {
+    }
+
+    public void removeAllViews() {
+    }
+
+    public static ClassLoader getWebViewClassLoader() {
+        return WebView.class.getClassLoader();
     }
 
     public static void setWebContentsDebuggingEnabled(boolean enabled) {

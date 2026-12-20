@@ -9,6 +9,7 @@ import 'package:anymex/services/koharu/koharu_models.dart';
 import 'package:anymex/services/koharu/koharu_native_reader_service.dart';
 import 'package:anymex/services/local_library/local_archive_service.dart';
 import 'package:anymex/utils/extension_utils.dart';
+import 'package:anymex/utils/image_header_inspector.dart';
 import 'package:anymex/utils/reveal_in_file_manager.dart' as file_reveal;
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:get/get.dart';
@@ -141,15 +142,24 @@ class KoharuBridgeService {
                   remotePages.length,
                   'Downloading page ${i + 1}/${remotePages.length}...',
                 );
-                final res = await client.get(
-                  Uri.parse(pageUrl.url),
-                  headers: getPageImageHeaders(
-                    pageUrl.headers,
-                    remoteSource.baseUrl,
-                    pageUrl.url,
-                  ),
-                );
-                if (res.statusCode != 200 || res.bodyBytes.isEmpty) continue;
+                final res = await client
+                    .get(
+                      Uri.parse(pageUrl.url),
+                      headers: getPageImageHeaders(
+                        pageUrl.headers,
+                        remoteSource.baseUrl,
+                        pageUrl.url,
+                      ),
+                    )
+                    .timeout(const Duration(seconds: 60));
+                if (res.statusCode != 200 ||
+                    res.bodyBytes.isEmpty ||
+                    ImageHeaderInspector.looksLikeNonImagePayload(
+                      res.bodyBytes,
+                      contentType: res.headers['content-type'],
+                    )) {
+                  continue;
+                }
                 final ext =
                     KoharuNativeReaderService.detectImageExtension(res.bodyBytes);
                 final num = (i + 1).toString().padLeft(4, '0');

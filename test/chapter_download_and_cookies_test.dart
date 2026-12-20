@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
 import 'package:anymex/utils/download_isolate_pool.dart' as dl;
 import 'package:anymex/utils/extension_utils.dart';
+import 'package:anymex/utils/image_header_inspector.dart';
 import 'package:anymex_extension_runtime_bridge/AnymeXBridge.dart';
 import 'package:anymex_extension_runtime_bridge/Models/Source.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -212,6 +214,93 @@ void main() {
       );
       expect(proxyHeaders, isEmpty);
     });
+
+    test('omits image/avif from Accept and avoids unsolicited Origin header', () {
+      final headers = getPageImageHeaders(
+        null,
+        'https://rawfree.bio',
+        'https://cdn.example.com/page_001.jpg',
+      );
+      expect(headers['Accept'], isNot(contains('image/avif')));
+      expect(headers['Accept'], contains('image/webp'));
+      expect(headers.containsKey('Origin'), isFalse);
+      expect(headers['Referer'], equals('https://rawfree.bio/'));
+
+      final explicitOrigin = getPageImageHeaders(
+        const {'Origin': 'https://custom.example'},
+        'https://rawfree.bio',
+        'https://cdn.example.com/page_001.jpg',
+      );
+      expect(explicitOrigin['Origin'], equals('https://custom.example'));
+    });
+  });
+
+  group('ImageHeaderInspector magic validation and dimension parsing', () {
+    test('recognizes valid image headers and rejects HTML/XML/JSON error payloads', () {
+      expect(
+        ImageHeaderInspector.looksLikeNonImagePayload(
+          const [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10],
+          contentType: 'application/octet-stream',
+        ),
+        isFalse,
+      );
+      expect(
+        ImageHeaderInspector.looksLikeNonImagePayload(
+          '<?xml version="1.0"?><Error><Code>AccessDenied</Code></Error>'.codeUnits,
+          contentType: 'application/octet-stream',
+        ),
+        isTrue,
+      );
+      expect(
+        ImageHeaderInspector.looksLikeNonImagePayload(
+          '  <!DOCTYPE html><html><body>Cloudflare</body></html>'.codeUnits,
+          contentType: 'image/jpeg',
+        ),
+        isTrue,
+      );
+      expect(
+        ImageHeaderInspector.looksLikeNonImagePayload(
+          '{"error":"unauthorized"}'.codeUnits,
+          contentType: 'application/json',
+        ),
+        isTrue,
+      );
+    });
+
+    test('parses JPEG SOF dimensions including ultra-tall single-page strips', () {
+      // Minimal valid JPEG SOI + SOF0 marker with width=800 (0x0320), height=30510 (0x772E)
+      final jpegBytes = <int>[
+        0xFF, 0xD8, // SOI
+        0xFF, 0xC0, // SOF0
+        0x00, 0x11, // length 17
+        0x08, // precision
+        0x77, 0x2E, // height = 30510
+        0x03, 0x20, // width = 800
+        0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+      ];
+      final dims = ImageHeaderInspector.readDimensionsFromBytes(
+        Uint8List.fromList(jpegBytes),
+      );
+      expect(dims, isNotNull);
+      expect(dims!.width, equals(800));
+      expect(dims.height, equals(30510));
+    });
+
+    test('parses PNG IHDR dimensions', () {
+      final pngBytes = <int>[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, // IHDR
+        0x00, 0x00, 0x04, 0x00, // width = 1024
+        0x00, 0x00, 0x07, 0x80, // height = 1920
+      ];
+      final dims = ImageHeaderInspector.readDimensionsFromBytes(
+        Uint8List.fromList(pngBytes),
+      );
+      expect(dims, isNotNull);
+      expect(dims!.width, equals(1024));
+      expect(dims.height, equals(1920));
+    });
   });
 
   group('DownloadIsolatePool manga resilience and fast-fail', () {
@@ -353,6 +442,75 @@ void main() {
       for (final page in okPages) {
         expect(File(page.fileName!).lengthSync(), equals(6));
       }
+    });
+
+    test('rejects disguised XML error payloads and skips already-valid files on resume', () async {
+      int validHits = 0;
+      server.listen((req) {
+        if (req.uri.path == '/s3_error.jpg') {
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType('application', 'octet-stream');
+          req.response.write('<?xml version="1.0" encoding="UTF-8"?><Error><Code>AccessDenied</Code></Error>');
+          req.response.close();
+        } else {
+          validHits++;
+          req.response.statusCode = 200;
+          req.response.headers.contentType = ContentType('image', 'jpeg');
+          req.response.add(const [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+          req.response.close();
+        }
+      });
+
+      final xmlTarget = File(p.join(tempDir.path, 's3_error.jpg'));
+      final xmlErr = Completer<Object>();
+      await dl.DownloadIsolatePool.instance.submitFileDownload(
+        taskId: 'test_disguised_xml',
+        pageUrls: [
+          dl.PageUrl(
+            url: 'http://127.0.0.1:${server.port}/s3_error.jpg',
+            fileName: xmlTarget.path,
+          ),
+        ],
+        concurrentDownloads: 1,
+        itemType: ItemType.manga,
+        onProgress: (_) {},
+        onComplete: () => xmlErr.complete('unexpected'),
+        onError: (e) => xmlErr.complete(e),
+      );
+      expect(
+        await xmlErr.future.timeout(const Duration(seconds: 10)),
+        isA<dl.DownloadPoolException>(),
+      );
+      expect(xmlTarget.existsSync(), isFalse);
+
+      // Pre-populate page_1.jpg with valid JPEG bytes; only page_2.jpg should be fetched.
+      final existingPage = File(p.join(tempDir.path, 'resume_1.jpg'));
+      await existingPage.writeAsBytes(const [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
+      final missingPage = File(p.join(tempDir.path, 'resume_2.jpg'));
+
+      final resumeDone = Completer<void>();
+      await dl.DownloadIsolatePool.instance.submitFileDownload(
+        taskId: 'test_resume_skip',
+        pageUrls: [
+          dl.PageUrl(
+            url: 'http://127.0.0.1:${server.port}/resume_1.jpg',
+            fileName: existingPage.path,
+          ),
+          dl.PageUrl(
+            url: 'http://127.0.0.1:${server.port}/resume_2.jpg',
+            fileName: missingPage.path,
+          ),
+        ],
+        concurrentDownloads: 2,
+        itemType: ItemType.manga,
+        skipExistingValid: true,
+        onProgress: (_) {},
+        onComplete: () => resumeDone.complete(),
+        onError: (e) => resumeDone.completeError(e),
+      );
+      await resumeDone.future.timeout(const Duration(seconds: 10));
+      expect(validHits, equals(1));
+      expect(missingPage.existsSync(), isTrue);
     });
   });
 }

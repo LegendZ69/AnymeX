@@ -512,13 +512,16 @@ class DownloadController extends GetxController {
       bool changed = false;
       for (final task in activeMangaTasks) {
         if (_runningMangaTaskIds.contains(task.taskId)) continue;
+        if (_mangaScrapeQueue.any((r) => r.task.taskId == task.taskId)) {
+          continue;
+        }
         if (task.status == MangaDownloadStatus.downloading ||
             task.status == MangaDownloadStatus.queued ||
             task.status == MangaDownloadStatus.fetchingPages) {
           final source = findMatchingSource(
               sourceController.installedMangaExtensions, task.extensionName);
           if (source != null) {
-            _runChapterDownload(task: task, source: source);
+            _queueMangaChapterRun(task: task, source: source);
           } else {
             task.status = MangaDownloadStatus.failed;
             task.errorMessage =
@@ -546,7 +549,7 @@ class DownloadController extends GetxController {
         final source = findMatchingSource(
             sourceController.installedMangaExtensions, task.extensionName);
         if (source != null) {
-          _runChapterDownload(task: task, source: source);
+          _queueMangaChapterRun(task: task, source: source);
         }
       }
     }
@@ -1419,17 +1422,44 @@ class DownloadController extends GetxController {
     activeMangaTasks.add(task);
     _saveMangaActiveTasks();
 
-    _mangaScrapeQueue.add(_MangaScrapeRequest(task: task, source: source));
+    _queueMangaChapterRun(task: task, source: source);
+  }
+
+  void _queueMangaChapterRun({
+    required ActiveMangaDownloadTask task,
+    required Source source,
+    bool forceCookieSync = false,
+  }) {
+    if (_runningMangaTaskIds.contains(task.taskId)) return;
+    if (_mangaScrapeQueue.any((r) => r.task.taskId == task.taskId)) return;
+    _mangaScrapeQueue.add(_MangaScrapeRequest(
+      task: task,
+      source: source,
+      forceCookieSync: forceCookieSync,
+    ));
     _processMangaScrapeQueue();
   }
 
   void _processMangaScrapeQueue() {
     if (_mangaScrapeQueue.isEmpty) return;
 
-    while (_mangaScrapeQueue.isNotEmpty) {
+    final configured = Get.isRegistered<Settings>()
+        ? Get.find<Settings>().concurrentDownloads.value
+        : DownloadKeys.concurrentDownloads.get<int>(3);
+    final maxConcurrent = configured.clamp(1, 5);
+
+    while (_mangaScrapeQueue.isNotEmpty &&
+        _runningMangaTaskIds.length < maxConcurrent) {
       final request = _mangaScrapeQueue.removeFirst();
-      if (request.task.status == MangaDownloadStatus.cancelled) continue;
-      _runChapterDownload(task: request.task, source: request.source);
+      if (request.task.status == MangaDownloadStatus.cancelled ||
+          request.task.status == MangaDownloadStatus.paused) {
+        continue;
+      }
+      _runChapterDownload(
+        task: request.task,
+        source: request.source,
+        forceCookieSync: request.forceCookieSync,
+      );
     }
   }
 
@@ -1496,9 +1526,19 @@ class DownloadController extends GetxController {
     return msg.trim();
   }
 
+  bool _looksLikeExpiredOrAuthError(Object error) {
+    final msg = _formatDownloadError(error);
+    return msg.contains('HTTP 401') ||
+        msg.contains('HTTP 403') ||
+        msg.contains('HTTP 404') ||
+        msg.contains('HTTP 410') ||
+        msg.contains('HTML');
+  }
+
   Future<void> _runChapterDownload({
     required ActiveMangaDownloadTask task,
     required Source source,
+    bool forceCookieSync = false,
   }) async {
     if (!_runningMangaTaskIds.add(task.taskId)) return;
     Directory? createdChapterDir;
@@ -1507,6 +1547,7 @@ class DownloadController extends GetxController {
           task.status == MangaDownloadStatus.paused) {
         return;
       }
+      task.errorMessage = null;
       task.status = MangaDownloadStatus.fetchingPages;
       activeMangaTasks.refresh();
 
@@ -1519,38 +1560,6 @@ class DownloadController extends GetxController {
         return;
       }
 
-      // Ensure any login/Cloudflare cookies stored in the built-in WebView
-      // (including sessions persisted from earlier launches) are synced into
-      // the runtime bridge before fetching pages.
-      if (Get.isRegistered<NetworkManager>()) {
-        await Get.find<NetworkManager>()
-            .syncWebViewCookiesForUrl(source.baseUrl);
-      }
-
-      final pages = await source.methods.getPageList(
-        DEpisode(
-          episodeNumber: task.chapter.number?.toString() ?? '1',
-          name: task.chapter.title,
-          url: chapterUrl,
-        ),
-      );
-
-      if (task.status == MangaDownloadStatus.cancelled ||
-          task.status == MangaDownloadStatus.paused) {
-        return;
-      }
-
-      if (pages.isEmpty) {
-        task.status = MangaDownloadStatus.failed;
-        task.errorMessage = Get.context!.l10n.noPagesFoundForChapter;
-        snackBar(Get.context!.l10n.downloadFailedNoPagesFoundFor(task.chapterDisplay.toString()));
-        activeMangaTasks.refresh();
-        return;
-      }
-
-      task.status = MangaDownloadStatus.downloading;
-      activeMangaTasks.refresh();
-
       final mediaDir = await _getMangaMediaDirPath(
         task.mediaTitle,
         task.extensionName,
@@ -1559,47 +1568,112 @@ class DownloadController extends GetxController {
       final chapterDir = await _resolveChapterDir(mediaDir, task);
       task.chapterDirPath = chapterDir.path;
 
-      await chapterDir.create(recursive: true);
-      createdChapterDir = chapterDir;
+      int totalPageCount = 0;
 
-      final pageUrls = pages.asMap().entries.map((entry) {
-        final idx = entry.key;
-        final page = entry.value;
-        final ext = _imageExtension(page.url);
-        final fileName = 'page_${(idx + 1).toString().padLeft(3, '0')}$ext';
-        final Map<String, String> rawHeaders =
-            page.headers?.map((k, v) => MapEntry(k, v.toString())) ?? {};
-        final headers = getPageImageHeaders(rawHeaders, source.baseUrl, page.url);
-        return dl.PageUrl(
-          url: page.url,
-          headers: headers,
-          fileName: p.join(chapterDir.path, fileName),
-        );
-      }).toList();
-
-      final mDownloader = MediaDownloader(
-        taskId: task.taskId,
-        itemType: ItemType.manga,
-        pageUrls: pageUrls,
-        concurrentDownloads: 3,
-      );
-
-      await mDownloader.download((progress) {
+      for (var pageListAttempt = 0; pageListAttempt < 2; pageListAttempt++) {
         if (task.status == MangaDownloadStatus.cancelled ||
             task.status == MangaDownloadStatus.paused) {
           return;
         }
-        task.progress = progress.completed / progress.total;
-        _updateSpeed(task.taskId, task.progress,
-            bytes: progress.bytes, isManga: true);
-        final now = DateTime.now();
-        final last = _lastProgressUpdate[task.taskId];
-        if (last == null ||
-            now.difference(last).inMilliseconds > _progressThrottleMs) {
-          _lastProgressUpdate[task.taskId] = now;
-          activeMangaTasks.refresh();
+
+        // Ensure any login/Cloudflare cookies stored in the built-in WebView
+        // (including sessions persisted from earlier launches) are synced into
+        // the runtime bridge before fetching pages.
+        if (Get.isRegistered<NetworkManager>()) {
+          await Get.find<NetworkManager>().syncWebViewCookiesForUrl(
+            source.baseUrl,
+            force: forceCookieSync || pageListAttempt > 0,
+          );
         }
-      });
+
+        task.status = MangaDownloadStatus.fetchingPages;
+        activeMangaTasks.refresh();
+
+        final pages = await source.methods.getPageList(
+          DEpisode(
+            episodeNumber: task.chapter.number?.toString() ?? '1',
+            name: task.chapter.title,
+            url: chapterUrl,
+          ),
+        );
+
+        if (task.status == MangaDownloadStatus.cancelled ||
+            task.status == MangaDownloadStatus.paused) {
+          return;
+        }
+
+        if (pages.isEmpty) {
+          task.status = MangaDownloadStatus.failed;
+          task.errorMessage = Get.context!.l10n.noPagesFoundForChapter;
+          snackBar(Get.context!.l10n.downloadFailedNoPagesFoundFor(task.chapterDisplay.toString()));
+          activeMangaTasks.refresh();
+          return;
+        }
+
+        totalPageCount = pages.length;
+        task.status = MangaDownloadStatus.downloading;
+        activeMangaTasks.refresh();
+
+        await chapterDir.create(recursive: true);
+        createdChapterDir = chapterDir;
+
+        final pageUrls = pages.asMap().entries.map((entry) {
+          final idx = entry.key;
+          final page = entry.value;
+          final ext = _imageExtension(page.url);
+          final fileName = 'page_${(idx + 1).toString().padLeft(3, '0')}$ext';
+          final Map<String, String> rawHeaders =
+              page.headers?.map((k, v) => MapEntry(k, v.toString())) ?? {};
+          final headers = getPageImageHeaders(rawHeaders, source.baseUrl, page.url);
+          return dl.PageUrl(
+            url: page.url,
+            headers: headers,
+            fileName: p.join(chapterDir.path, fileName),
+          );
+        }).toList();
+
+        var completedInAttempt = 0;
+        final mDownloader = MediaDownloader(
+          taskId: task.taskId,
+          itemType: ItemType.manga,
+          pageUrls: pageUrls,
+          concurrentDownloads: 3,
+          skipExistingValid: forceCookieSync || pageListAttempt > 0,
+        );
+
+        try {
+          await mDownloader.download((progress) {
+            if (task.status == MangaDownloadStatus.cancelled ||
+                task.status == MangaDownloadStatus.paused) {
+              return;
+            }
+            completedInAttempt = progress.completed;
+            task.progress = progress.completed / progress.total;
+            _updateSpeed(task.taskId, task.progress,
+                bytes: progress.bytes, isManga: true);
+            final now = DateTime.now();
+            final last = _lastProgressUpdate[task.taskId];
+            if (last == null ||
+                now.difference(last).inMilliseconds > _progressThrottleMs) {
+              _lastProgressUpdate[task.taskId] = now;
+              activeMangaTasks.refresh();
+            }
+          });
+          break;
+        } catch (downloadErr) {
+          if (task.status == MangaDownloadStatus.cancelled ||
+              task.status == MangaDownloadStatus.paused) {
+            return;
+          }
+          final canRefreshSignedUrls = pageListAttempt == 0 &&
+              completedInAttempt > 0 &&
+              _looksLikeExpiredOrAuthError(downloadErr);
+          if (canRefreshSignedUrls) {
+            continue;
+          }
+          rethrow;
+        }
+      }
 
       if (task.status == MangaDownloadStatus.cancelled ||
           task.status == MangaDownloadStatus.paused) {
@@ -1612,7 +1686,7 @@ class DownloadController extends GetxController {
       task.progress = 1.0;
       await _onForegroundMangaTaskFinished(
         task,
-        pages.length,
+        totalPageCount,
         chapterDirPath: chapterDir.path,
       );
     } catch (e) {
@@ -1625,12 +1699,20 @@ class DownloadController extends GetxController {
       final cleanError = _formatDownloadError(e);
       task.status = MangaDownloadStatus.failed;
       task.errorMessage = cleanError;
-      // Remove empty chapter directory if zero pages were saved.
+      // Clean up temporary .part files and remove empty chapter directory if zero pages were saved.
       if (createdChapterDir != null) {
         try {
           if (await createdChapterDir.exists()) {
             final entries = await createdChapterDir.list().toList();
-            if (entries.isEmpty) {
+            for (final entity in entries) {
+              if (entity is File && entity.path.endsWith('.part')) {
+                try {
+                  await entity.delete();
+                } catch (_) {}
+              }
+            }
+            final remaining = await createdChapterDir.list().toList();
+            if (remaining.isEmpty) {
               await createdChapterDir.delete();
             }
           }
@@ -1648,6 +1730,7 @@ class DownloadController extends GetxController {
       _runningMangaTaskIds.remove(task.taskId);
       activeMangaTasks.refresh();
       _saveMangaActiveTasks();
+      _processMangaScrapeQueue();
     }
   }
 
@@ -1797,8 +1880,10 @@ class DownloadController extends GetxController {
       activeTasks.refresh();
     } else if (mangaTask != null) {
       dl.DownloadIsolatePool.instance.cancelTask(taskId);
+      _mangaScrapeQueue.removeWhere((r) => r.task.taskId == taskId);
       mangaTask.status = MangaDownloadStatus.paused;
       activeMangaTasks.refresh();
+      _processMangaScrapeQueue();
     }
 
     // Also stop the copy running in the background service, otherwise a
@@ -1829,12 +1914,17 @@ class DownloadController extends GetxController {
       _runEpisodeDownload(task: task);
     } else if (mangaTask != null) {
       mangaTask.status = MangaDownloadStatus.queued;
+      mangaTask.errorMessage = null;
       activeMangaTasks.refresh();
       final source = findMatchingSource(
           Get.find<SourceController>().installedMangaExtensions,
           mangaTask.extensionName);
       if (source != null) {
-        _runChapterDownload(task: mangaTask, source: source);
+        _queueMangaChapterRun(
+          task: mangaTask,
+          source: source,
+          forceCookieSync: true,
+        );
       }
     }
 
@@ -1878,6 +1968,14 @@ class DownloadController extends GetxController {
     if (task != null) {
       task.status = DownloadStatus.cancelled;
       activeTasks.refresh();
+    }
+    final mangaTask =
+        activeMangaTasks.firstWhereOrNull((t) => t.taskId == taskId);
+    if (mangaTask != null) {
+      _mangaScrapeQueue.removeWhere((r) => r.task.taskId == taskId);
+      mangaTask.status = MangaDownloadStatus.cancelled;
+      activeMangaTasks.refresh();
+      _processMangaScrapeQueue();
     }
   }
 
@@ -1924,8 +2022,15 @@ class DownloadController extends GetxController {
       _saveActiveTasks();
       _updateNotification();
     } else {
+      for (final t in activeMangaTasks) {
+        if (taskIds.contains(t.taskId)) {
+          t.status = MangaDownloadStatus.cancelled;
+        }
+      }
+      _mangaScrapeQueue.removeWhere((r) => taskIds.contains(r.task.taskId));
       activeMangaTasks.removeWhere((t) => taskIds.contains(t.taskId));
       _saveMangaActiveTasks();
+      _processMangaScrapeQueue();
     }
 
     try {
@@ -3465,8 +3570,13 @@ class _ScrapeRequest {
 class _MangaScrapeRequest {
   final ActiveMangaDownloadTask task;
   final Source source;
+  final bool forceCookieSync;
 
-  _MangaScrapeRequest({required this.task, required this.source});
+  _MangaScrapeRequest({
+    required this.task,
+    required this.source,
+    this.forceCookieSync = false,
+  });
 }
 
 class _EarlyExitException implements Exception {}

@@ -17,10 +17,25 @@ private val DEFAULT_BODY: RequestBody = FormBody.Builder().build()
 
 private val GLUED_DOMAIN_REGEX = Regex("^(https?://[a-zA-Z0-9.-]+\\.(?:com|net|org|top|me|to|ru|cc|io|tv|co|xyz|info|app|dev|site|online|club|fun|vip|pro|mobi|live|link|one|ws|is|li|la|sh|moe|lat|bio))([0-9].*)$")
 
+private fun findDuplicateSchemeIndex(url: String): Int {
+    // Only inspect the authority+path before any query (?) or fragment (#) so proxy/redirect URLs
+    // like https://wsrv.nl/?url=https://cdn.example.com/1.jpg are never truncated.
+    val qIdx = url.indexOf('?')
+    val hIdx = url.indexOf('#')
+    val limit = when {
+        qIdx >= 0 && hIdx >= 0 -> minOf(qIdx, hIdx)
+        qIdx >= 0 -> qIdx
+        hIdx >= 0 -> hIdx
+        else -> url.length
+    }
+    val prefix = url.substring(0, limit)
+    return maxOf(prefix.lastIndexOf("https://"), prefix.lastIndexOf("http://"))
+}
+
 fun String.normalizeUrl(): String {
     if (isBlank()) return this
     val trimmed = trim()
-    val lastHttp = maxOf(trimmed.lastIndexOf("https://"), trimmed.lastIndexOf("http://"))
+    val lastHttp = findDuplicateSchemeIndex(trimmed)
     var target = if (lastHttp > 0) trimmed.substring(lastHttp) else trimmed
     if (target.startsWith("//")) {
         target = "https:$target"
@@ -39,7 +54,7 @@ fun String.normalizeUrl(): String {
 fun normalizeMediaUrl(url: String, baseUrl: String? = null): String {
     if (url.isBlank()) return url
     val trimmed = url.trim()
-    val lastHttp = maxOf(trimmed.lastIndexOf("https://"), trimmed.lastIndexOf("http://"))
+    val lastHttp = findDuplicateSchemeIndex(trimmed)
     val cleanUrl = if (lastHttp > 0) trimmed.substring(lastHttp) else trimmed
 
     if (!baseUrl.isNullOrBlank()) {
@@ -62,7 +77,7 @@ fun normalizeMediaUrl(url: String, baseUrl: String? = null): String {
 fun resolveUrl(base: String, path: String): String {
     if (path.isBlank()) return base
     val trimmedPath = path.trim()
-    val lastHttp = maxOf(trimmedPath.lastIndexOf("https://"), trimmedPath.lastIndexOf("http://"))
+    val lastHttp = findDuplicateSchemeIndex(trimmedPath)
     if (lastHttp > 0) {
         return trimmedPath.substring(lastHttp)
     }

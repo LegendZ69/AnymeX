@@ -155,6 +155,8 @@ object BytecodeEditor {
             skipMissingUiCalls(cn, classNodes.keys, runtimeLoader, resolved, jarLabel)
         }
 
+        fixInterfaceMethodRefs(classNodes, runtimeLoader, jarLabel)
+
         val constructorsNeeded = LinkedHashSet<Pair<String, String>>() // (owner, desc)
         for (cn in classNodes.values) {
             repairMalformedConstructions(cn, classNodes, loader, constructorsNeeded, jarLabel, dexNewInstances)
@@ -541,6 +543,54 @@ object BytecodeEditor {
         }
         if (skipped > 0) {
             Logger.log("[$jarLabel] ${cn.name}: skipped $skipped call(s) to missing Android UI members", LogLevel.INFO)
+        }
+    }
+
+    private fun fixInterfaceMethodRefs(
+        classNodes: Map<String, ClassNode>,
+        runtimeLoader: ClassLoader,
+        jarLabel: String,
+    ) {
+        val cache = HashMap<String, Boolean?>()
+        var fixedCount = 0
+
+        fun isInterface(owner: String): Boolean? {
+            if (cache.containsKey(owner)) return cache[owner]
+            val local = classNodes[owner]
+            if (local != null) {
+                val res = (local.access and Opcodes.ACC_INTERFACE) != 0
+                cache[owner] = res
+                return res
+            }
+            val res = try {
+                Class.forName(owner.replace('/', '.'), false, runtimeLoader).isInterface
+            } catch (_: Throwable) {
+                null
+            }
+            cache[owner] = res
+            return res
+        }
+
+        for (cn in classNodes.values) {
+            for (method in cn.methods) {
+                var node = method.instructions.first
+                while (node != null) {
+                    if (node is MethodInsnNode &&
+                        (node.opcode == Opcodes.INVOKESTATIC || node.opcode == Opcodes.INVOKESPECIAL) &&
+                        node.name != "<init>"
+                    ) {
+                        val actualItf = isInterface(node.owner)
+                        if (actualItf != null && actualItf != node.itf) {
+                            node.itf = actualItf
+                            fixedCount++
+                        }
+                    }
+                    node = node.next
+                }
+            }
+        }
+        if (fixedCount > 0) {
+            Logger.log("[$jarLabel] Fixed $fixedCount interface methodref flag(s)", LogLevel.INFO)
         }
     }
 

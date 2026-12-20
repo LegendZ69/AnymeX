@@ -90,7 +90,27 @@ public class BitmapFactory {
     }
 
     private static Bitmap decodeInternal(InputStream is, Options opts) throws IOException {
-        try (ImageInputStream iis = ImageIO.createImageInputStream(is)) {
+        byte[] bytes = is.readAllBytes();
+        if (bytes.length == 0) {
+            return null;
+        }
+        Bitmap decoded = decodeBytesWithImageIO(bytes, opts);
+        if (decoded != null || (opts != null && opts.inJustDecodeBounds && opts.outWidth > 0)) {
+            return decoded;
+        }
+        // Fallback for formats not supported by ImageIO (e.g. AVIF / HEIF / JXL).
+        if (com.anymex.desktop.ImageTranscoder.isAvifOrHeifOrJxl(bytes, null)) {
+            com.anymex.desktop.ImageTranscoder.TranscodedImage transcoded =
+                com.anymex.desktop.ImageTranscoder.transcodeToStandardImage(bytes, null);
+            if (transcoded != null && transcoded.getBytes().length > 0) {
+                return decodeBytesWithImageIO(transcoded.getBytes(), opts);
+            }
+        }
+        return null;
+    }
+
+    private static Bitmap decodeBytesWithImageIO(byte[] bytes, Options opts) throws IOException {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             if (iis == null) {
                 return null;
             }

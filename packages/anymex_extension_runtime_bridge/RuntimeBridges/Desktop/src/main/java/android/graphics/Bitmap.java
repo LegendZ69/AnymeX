@@ -146,6 +146,106 @@ public final class Bitmap {
         image.setRGB(x, y, width, height, pixels, offset, stride);
     }
 
+    public void copyPixelsFromBuffer(java.nio.Buffer src) {
+        if (image == null) throw new IllegalStateException("Bitmap is recycled");
+        if (src == null) throw new IllegalArgumentException("Buffer must not be null");
+        int totalPixels = width * height;
+        int[] argb = new int[totalPixels];
+        if (src instanceof java.nio.ByteBuffer) {
+            java.nio.ByteBuffer bb = (java.nio.ByteBuffer) src;
+            if (config == Config.ALPHA_8) {
+                for (int i = 0; i < totalPixels && bb.hasRemaining(); i++) {
+                    int a = bb.get() & 0xFF;
+                    argb[i] = (a << 24);
+                }
+            } else if (config == Config.RGB_565) {
+                for (int i = 0; i < totalPixels && bb.remaining() >= 2; i++) {
+                    int lo = bb.get() & 0xFF;
+                    int hi = bb.get() & 0xFF;
+                    int p = (hi << 8) | lo;
+                    int r = ((p >> 11) & 0x1F) * 255 / 31;
+                    int g = ((p >> 5) & 0x3F) * 255 / 63;
+                    int b = (p & 0x1F) * 255 / 31;
+                    argb[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                }
+            } else {
+                // Android ARGB_8888 ByteBuffer stores bytes in R, G, B, A order.
+                for (int i = 0; i < totalPixels && bb.remaining() >= 4; i++) {
+                    int r = bb.get() & 0xFF;
+                    int g = bb.get() & 0xFF;
+                    int b = bb.get() & 0xFF;
+                    int a = bb.get() & 0xFF;
+                    argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+                }
+            }
+        } else if (src instanceof java.nio.IntBuffer) {
+            java.nio.IntBuffer ib = (java.nio.IntBuffer) src;
+            for (int i = 0; i < totalPixels && ib.hasRemaining(); i++) {
+                int v = ib.get();
+                // Native little-endian RGBA_8888 int: 0xAABBGGRR -> Java ARGB 0xAARRGGBB
+                int r = v & 0xFF;
+                int g = (v >> 8) & 0xFF;
+                int b = (v >> 16) & 0xFF;
+                int a = (v >>> 24) & 0xFF;
+                argb[i] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        } else if (src instanceof java.nio.ShortBuffer) {
+            java.nio.ShortBuffer sb = (java.nio.ShortBuffer) src;
+            for (int i = 0; i < totalPixels && sb.hasRemaining(); i++) {
+                int p = sb.get() & 0xFFFF;
+                int r = ((p >> 11) & 0x1F) * 255 / 31;
+                int g = ((p >> 5) & 0x3F) * 255 / 63;
+                int b = (p & 0x1F) * 255 / 31;
+                argb[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+            }
+        }
+        image.setRGB(0, 0, width, height, argb, 0, width);
+    }
+
+    public void copyPixelsToBuffer(java.nio.Buffer dst) {
+        if (image == null) throw new IllegalStateException("Bitmap is recycled");
+        if (dst == null) throw new IllegalArgumentException("Buffer must not be null");
+        int totalPixels = width * height;
+        int[] argb = new int[totalPixels];
+        image.getRGB(0, 0, width, height, argb, 0, width);
+        if (dst instanceof java.nio.ByteBuffer) {
+            java.nio.ByteBuffer bb = (java.nio.ByteBuffer) dst;
+            if (config == Config.ALPHA_8) {
+                for (int i = 0; i < totalPixels && bb.hasRemaining(); i++) {
+                    bb.put((byte) ((argb[i] >>> 24) & 0xFF));
+                }
+            } else if (config == Config.RGB_565) {
+                for (int i = 0; i < totalPixels && bb.remaining() >= 2; i++) {
+                    int c = argb[i];
+                    int r = ((c >> 16) & 0xFF) >> 3;
+                    int g = ((c >> 8) & 0xFF) >> 2;
+                    int b = (c & 0xFF) >> 3;
+                    int p = (r << 11) | (g << 5) | b;
+                    bb.put((byte) (p & 0xFF));
+                    bb.put((byte) ((p >> 8) & 0xFF));
+                }
+            } else {
+                for (int i = 0; i < totalPixels && bb.remaining() >= 4; i++) {
+                    int c = argb[i];
+                    bb.put((byte) ((c >> 16) & 0xFF));
+                    bb.put((byte) ((c >> 8) & 0xFF));
+                    bb.put((byte) (c & 0xFF));
+                    bb.put((byte) ((c >>> 24) & 0xFF));
+                }
+            }
+        } else if (dst instanceof java.nio.IntBuffer) {
+            java.nio.IntBuffer ib = (java.nio.IntBuffer) dst;
+            for (int i = 0; i < totalPixels && ib.hasRemaining(); i++) {
+                int c = argb[i];
+                int a = (c >>> 24) & 0xFF;
+                int r = (c >> 16) & 0xFF;
+                int g = (c >> 8) & 0xFF;
+                int b = c & 0xFF;
+                ib.put((a << 24) | (b << 16) | (g << 8) | r);
+            }
+        }
+    }
+
     public Bitmap copy(Config config, boolean isMutable) {
         if (image == null) return null;
         Config targetConfig = config != null ? config : Config.ARGB_8888;

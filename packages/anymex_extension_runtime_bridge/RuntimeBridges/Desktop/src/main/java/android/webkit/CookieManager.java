@@ -123,6 +123,12 @@ public class CookieManager {
         );
     }
 
+    public void setAcceptCookie(boolean accept) {
+    }
+
+    public void setAcceptThirdPartyCookies(WebView webview, boolean accept) {
+    }
+
     public void flush() {
     }
 

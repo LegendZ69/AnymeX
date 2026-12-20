@@ -87,6 +87,14 @@ public class Uri {
         return parsedUri != null ? parsedUri.getHost() : null;
     }
 
+    public String getAuthority() {
+        return parsedUri != null ? parsedUri.getAuthority() : null;
+    }
+
+    public String getEncodedAuthority() {
+        return parsedUri != null ? parsedUri.getRawAuthority() : null;
+    }
+
     public String getPath() {
         return parsedUri != null ? parsedUri.getPath() : null;
     }
@@ -108,19 +116,16 @@ public class Uri {
     }
 
     public String getQueryParameter(String key) {
-        String query = getQuery();
+        String query = getEncodedQuery();
         if (query == null) return null;
         String[] pairs = query.split("&");
         for (String pair : pairs) {
             int idx = pair.indexOf("=");
-            String currentKey = idx > 0 ? pair.substring(0, idx) : pair;
-            if (currentKey.equals(key)) {
+            String rawKey = idx > 0 ? pair.substring(0, idx) : pair;
+            String currentKey = decode(rawKey);
+            if (currentKey != null && currentKey.equals(key)) {
                 String value = idx > 0 && pair.length() > idx + 1 ? pair.substring(idx + 1) : "";
-                try {
-                    return URLDecoder.decode(value, StandardCharsets.UTF_8.name());
-                } catch (Exception e) {
-                    return value;
-                }
+                return decode(value);
             }
         }
         return null;
@@ -128,19 +133,16 @@ public class Uri {
 
     public List<String> getQueryParameters(String key) {
         List<String> result = new ArrayList<>();
-        String query = getQuery();
+        String query = getEncodedQuery();
         if (query == null) return result;
         String[] pairs = query.split("&");
         for (String pair : pairs) {
             int idx = pair.indexOf("=");
-            String currentKey = idx > 0 ? pair.substring(0, idx) : pair;
-            if (currentKey.equals(key)) {
+            String rawKey = idx > 0 ? pair.substring(0, idx) : pair;
+            String currentKey = decode(rawKey);
+            if (currentKey != null && currentKey.equals(key)) {
                 String value = idx > 0 && pair.length() > idx + 1 ? pair.substring(idx + 1) : "";
-                try {
-                    result.add(URLDecoder.decode(value, StandardCharsets.UTF_8.name()));
-                } catch (Exception e) {
-                    result.add(value);
-                }
+                result.add(decode(value));
             }
         }
         return result;
@@ -237,6 +239,11 @@ public class Uri {
 
         public Builder query(String query) {
             this.query = query;
+            return this;
+        }
+
+        public Builder clearQuery() {
+            this.query = null;
             return this;
         }
 

@@ -109,6 +109,19 @@ public class Context {
         return getCacheDir();
     }
 
+    public File getCodeCacheDir() {
+        File dir = new File(getCacheDir(), "code_cache");
+        dir.mkdirs();
+        return dir;
+    }
+
+    public Context createDeviceProtectedStorageContext() {
+        return this;
+    }
+
+    public void startActivity(Intent intent) {
+    }
+
     public String getString(int resId) {
         return "";
     }

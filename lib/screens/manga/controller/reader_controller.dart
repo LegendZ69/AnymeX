@@ -2330,7 +2330,14 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
     }
   }
 
-  void retryFetchImages() {
+  void retryFetchImages() async {
+    final activeSource = sourceController.activeMangaSource.value;
+    if (activeSource?.baseUrl != null &&
+        activeSource!.baseUrl!.isNotEmpty &&
+        Get.isRegistered<NetworkManager>()) {
+      await Get.find<NetworkManager>()
+          .syncWebViewCookiesForUrl(activeSource.baseUrl, force: true);
+    }
     final chapter = currentChapter.value;
     if (chapter != null) {
       final key = _getChapterKey(chapter);

@@ -460,6 +460,11 @@ object DesktopExtensionLoader {
 fun main(args: Array<String>) = runBlocking {
     // Keep AWT/ImageIO headless so macOS never spawns a stray Java Dock icon.
     System.setProperty("java.awt.headless", "true")
+    // Allow JSSE to fetch missing intermediate CA certificates via AIA when servers serve partial chains.
+    System.setProperty("com.sun.security.enableAIAcaIssuers", "true")
+    if (System.getProperty("http.agent").isNullOrBlank()) {
+        System.setProperty("http.agent", NetworkHelper.defaultUserAgentProvider())
+    }
     val reader = System.`in`.bufferedReader(Charsets.UTF_8)
     val originalOut = System.`out`
     val cleanOut = java.io.PrintStream(originalOut, true, "UTF-8")

@@ -39,6 +39,7 @@ class MediaDownloader {
   final String? videoFileName;
   final Map<String, String>? headers;
   final String? episodeNumber;
+  final bool skipExistingValid;
 
   static var httpClient = http.Client();
 
@@ -53,6 +54,7 @@ class MediaDownloader {
     this.headers,
     this.concurrentDownloads = 1,
     this.episodeNumber,
+    this.skipExistingValid = false,
   });
 
   static Future<void> initializeIsolatePool({int poolSize = 6}) async {
@@ -159,6 +161,7 @@ class MediaDownloader {
       pageUrls: pageUrls,
       concurrentDownloads: concurrentDownloads,
       itemType: itemType,
+      skipExistingValid: skipExistingValid,
       onProgress: (progress) {
         onProgress(progress);
       },
