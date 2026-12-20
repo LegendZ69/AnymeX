@@ -164,9 +164,11 @@ class Settings extends GetxController {
   RxString customLogDirectory = ''.obs;
 
   RxString downloadPath = ''.obs;
-  RxInt concurrentDownloads = 3.obs;
-  RxInt downloadChunks = 1.obs;
-  RxInt hlsParallelSegments = 3.obs;
+  RxInt concurrentDownloads = 6.obs;
+  RxInt parallelSeries = 3.obs;
+  RxInt parallelPages = 6.obs;
+  RxInt downloadChunks = 4.obs;
+  RxInt hlsParallelSegments = 6.obs;
   RxBool enableJxlCompression = false.obs;
 
   RxBool isTV = false.obs;
@@ -269,9 +271,16 @@ class Settings extends GetxController {
     customLogDirectory.value = General.customLogDirectory.get<String>("");
 
     downloadPath.value = DownloadKeys.downloadPath.get<String>("");
-    concurrentDownloads.value = DownloadKeys.concurrentDownloads.get<int>(3);
-    downloadChunks.value = DownloadKeys.downloadChunks.get<int>(1);
-    hlsParallelSegments.value = DownloadKeys.hlsParallelSegments.get<int>(3);
+    concurrentDownloads.value =
+        DownloadKeys.concurrentDownloads.get<int>(6).clamp(1, 20);
+    parallelSeries.value =
+        DownloadKeys.parallelSeries.get<int>(3).clamp(1, 10);
+    parallelPages.value =
+        DownloadKeys.parallelPages.get<int>(6).clamp(1, 16);
+    downloadChunks.value =
+        DownloadKeys.downloadChunks.get<int>(4).clamp(1, 8);
+    hlsParallelSegments.value =
+        DownloadKeys.hlsParallelSegments.get<int>(6).clamp(1, 16);
     enableJxlCompression.value =
         DownloadKeys.enableJxlCompression.get<bool>(false);
 
@@ -516,18 +525,47 @@ class Settings extends GetxController {
   }
 
   void saveConcurrentDownloads(int value) {
-    concurrentDownloads.value = value;
-    DownloadKeys.concurrentDownloads.set(value);
+    final clamped = value.clamp(1, 20);
+    concurrentDownloads.value = clamped;
+    DownloadKeys.concurrentDownloads.set(clamped);
+  }
+
+  void saveParallelSeries(int value) {
+    final clamped = value.clamp(1, 10);
+    parallelSeries.value = clamped;
+    DownloadKeys.parallelSeries.set(clamped);
+  }
+
+  void saveParallelPages(int value) {
+    final clamped = value.clamp(1, 16);
+    parallelPages.value = clamped;
+    DownloadKeys.parallelPages.set(clamped);
   }
 
   void saveDownloadChunks(int value) {
-    downloadChunks.value = value;
-    DownloadKeys.downloadChunks.set(value);
+    final clamped = value.clamp(1, 8);
+    downloadChunks.value = clamped;
+    DownloadKeys.downloadChunks.set(clamped);
   }
 
   void saveHlsParallelSegments(int value) {
-    hlsParallelSegments.value = value;
-    DownloadKeys.hlsParallelSegments.set(value);
+    final clamped = value.clamp(1, 16);
+    hlsParallelSegments.value = clamped;
+    DownloadKeys.hlsParallelSegments.set(clamped);
+  }
+
+  void applyDownloadSpeedPreset({
+    required int concurrentTasks,
+    required int seriesConcurrency,
+    required int pagesPerChapter,
+    required int hlsSegments,
+    required int chunks,
+  }) {
+    saveConcurrentDownloads(concurrentTasks);
+    saveParallelSeries(seriesConcurrency);
+    saveParallelPages(pagesPerChapter);
+    saveHlsParallelSegments(hlsSegments);
+    saveDownloadChunks(chunks);
   }
 
   void saveEnableJxlCompression(bool value) {

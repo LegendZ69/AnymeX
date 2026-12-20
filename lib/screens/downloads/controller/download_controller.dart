@@ -4,7 +4,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
-import 'dart:collection';
 import 'dart:ui';
 
 import 'package:anymex/controllers/network/network_manager.dart';
@@ -14,10 +13,12 @@ import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/database/isar_models/track.dart' as hive;
 import 'package:anymex/screens/downloads/model/download_models.dart';
 import 'package:anymex/screens/downloads/services/download_paths.dart';
+import 'package:anymex/utils/download_speed_tracker.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/media_downloader.dart';
 import 'package:anymex/utils/download_isolate_pool.dart' as dl;
+import 'package:anymex/utils/parallel_download_scheduler.dart';
 import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/database/isar_models/episode.dart';
 import 'package:anymex/database/isar_models/offline_media.dart';
@@ -50,70 +51,230 @@ class DownloadController extends GetxController {
       <String, DownloadedMangaMeta>{}.obs;
 
   final RxMap<String, double> taskSpeedBytesPerSec = <String, double>{}.obs;
-  final Map<String, DateTime> _lastSpeedTimestamp = {};
+  final DownloadSpeedTracker _speedTracker = DownloadSpeedTracker();
   final Map<String, double> _lastSpeedProgress = {};
-  final Map<String, int> _lastSpeedBytes = {};
+  Timer? _speedTicker;
+  Timer? _indexResyncTimer;
+  final Map<String, Future<void>> _fileLocks = {};
+
+  void _ensureSpeedTickerRunning() {
+    if (_speedTicker?.isActive ?? false) return;
+    _speedTicker = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      _refreshLiveSpeeds();
+    });
+  }
+
+  void _refreshLiveSpeeds() {
+    final snapshots = _speedTracker.snapshotAll();
+    bool changed = false;
+    for (final entry in snapshots.entries) {
+      final prev = taskSpeedBytesPerSec[entry.key];
+      if (prev == null || (prev - entry.value).abs() > 1.0 ||
+          (prev > 0 && entry.value == 0.0)) {
+        taskSpeedBytesPerSec[entry.key] = entry.value;
+        changed = true;
+      }
+    }
+    if (changed) {
+      taskSpeedBytesPerSec.refresh();
+    }
+    _stopSpeedTickerIfIdle();
+  }
+
+  void _stopSpeedTickerIfIdle() {
+    final hasActive = activeTasks.any((t) =>
+            t.status == DownloadStatus.downloading ||
+            t.status == DownloadStatus.fetchingServer) ||
+        activeMangaTasks.any((t) =>
+            t.status == MangaDownloadStatus.downloading ||
+            t.status == MangaDownloadStatus.fetchingPages);
+    if (!hasActive && _speedTracker.trackedTaskIds.isEmpty) {
+      _speedTicker?.cancel();
+      _speedTicker = null;
+    }
+  }
+
+  void _markSpeedStarted(String taskId) {
+    _speedTracker.markStarted(taskId);
+    _lastSpeedProgress.remove(taskId);
+    taskSpeedBytesPerSec[taskId] = 0.0;
+    _ensureSpeedTickerRunning();
+  }
 
   void _updateSpeed(String taskId, double progress,
       {int? bytes, required bool isManga}) {
-    final now = DateTime.now();
-    final lastTime = _lastSpeedTimestamp[taskId];
-    final lastProg = _lastSpeedProgress[taskId];
-    final lastBytes = _lastSpeedBytes[taskId];
-
-    _lastSpeedTimestamp[taskId] = now;
+    double speed;
+    if (bytes != null && bytes >= 0) {
+      speed = _speedTracker.recordTotalBytes(taskId, bytes);
+    } else {
+      final lastProg = _lastSpeedProgress[taskId];
+      if (lastProg != null && progress > lastProg) {
+        final estimatedTotal =
+            isManga ? (25.0 * 1024 * 1024) : (180.0 * 1024 * 1024);
+        final deltaBytes = ((progress - lastProg) * estimatedTotal).round();
+        speed = _speedTracker.recordDeltaBytes(taskId, deltaBytes);
+      } else {
+        speed = _speedTracker.getSpeed(taskId);
+      }
+    }
     _lastSpeedProgress[taskId] = progress;
-    if (bytes != null) {
-      _lastSpeedBytes[taskId] = bytes;
-    }
-
-    if (lastTime == null) return;
-    final dtMs = now.difference(lastTime).inMilliseconds;
-    if (dtMs < 80) return;
-    final dtSec = dtMs / 1000.0;
-
-    double instantSpeed = 0.0;
-    if (bytes != null && lastBytes != null && bytes >= lastBytes) {
-      instantSpeed = (bytes - lastBytes) / dtSec;
-    } else if (lastProg != null && progress > lastProg) {
-      final estimatedTotal =
-          isManga ? (30.0 * 1024 * 1024) : (180.0 * 1024 * 1024);
-      instantSpeed = ((progress - lastProg) * estimatedTotal) / dtSec;
-    }
-
-    final currentSpeed = taskSpeedBytesPerSec[taskId] ?? 0.0;
-    final smoothed = currentSpeed == 0.0
-        ? instantSpeed
-        : (0.65 * instantSpeed + 0.35 * currentSpeed);
-    taskSpeedBytesPerSec[taskId] = smoothed;
+    taskSpeedBytesPerSec[taskId] = speed;
+    _ensureSpeedTickerRunning();
   }
 
   void _clearSpeed(String taskId) {
-    taskSpeedBytesPerSec[taskId] = 0.0;
-    _lastSpeedTimestamp.remove(taskId);
+    _speedTracker.clear(taskId);
     _lastSpeedProgress.remove(taskId);
-    _lastSpeedBytes.remove(taskId);
+    taskSpeedBytesPerSec.remove(taskId);
+    _stopSpeedTickerIfIdle();
   }
 
   double getTaskSpeed(String taskId) {
-    final last = _lastSpeedTimestamp[taskId];
-    if (last == null || DateTime.now().difference(last).inSeconds > 3) {
-      return 0.0;
+    // Reading taskSpeedBytesPerSec subscribes GetX Obx listeners to live ticks.
+    final cached = taskSpeedBytesPerSec[taskId];
+    if (!_speedTracker.hasTask(taskId)) return 0.0;
+    return cached ?? _speedTracker.getSpeed(taskId);
+  }
+
+  double get totalActiveSpeed {
+    var sum = 0.0;
+    for (final task in activeTasks) {
+      if (task.status == DownloadStatus.downloading) {
+        sum += getTaskSpeed(task.taskId);
+      }
     }
-    return taskSpeedBytesPerSec[taskId] ?? 0.0;
+    for (final task in activeMangaTasks) {
+      if (task.status == MangaDownloadStatus.downloading ||
+          task.status == MangaDownloadStatus.fetchingPages) {
+        sum += getTaskSpeed(task.taskId);
+      }
+    }
+    return sum;
+  }
+
+  double getSeriesSpeed({
+    required String mediaTitle,
+    required String extensionName,
+    required bool isManga,
+  }) {
+    final sTitle = MediaDownloader.sanitizePathSegment(mediaTitle).toLowerCase();
+    final sExt = MediaDownloader.sanitizePathSegment(extensionName).toLowerCase();
+    var sum = 0.0;
+    if (isManga) {
+      for (final task in activeMangaTasks) {
+        if ((task.status == MangaDownloadStatus.downloading ||
+                task.status == MangaDownloadStatus.fetchingPages) &&
+            task.mediaTitle.toLowerCase() == sTitle &&
+            (task.extensionName.toLowerCase() == sExt ||
+                task.extensionName.toLowerCase() == 'anymex' ||
+                sExt == 'anymex')) {
+          sum += getTaskSpeed(task.taskId);
+        }
+      }
+    } else {
+      for (final task in activeTasks) {
+        if (task.status == DownloadStatus.downloading &&
+            task.mediaTitle.toLowerCase() == sTitle &&
+            (task.extensionName.toLowerCase() == sExt ||
+                task.extensionName.toLowerCase() == 'anymex' ||
+                sExt == 'anymex')) {
+          sum += getTaskSpeed(task.taskId);
+        }
+      }
+    }
+    return sum;
+  }
+
+  int get activeDownloadingCount {
+    final animeActive = activeTasks
+        .where((t) =>
+            t.status == DownloadStatus.downloading ||
+            t.status == DownloadStatus.fetchingServer)
+        .length;
+    final mangaActive = activeMangaTasks
+        .where((t) =>
+            t.status == MangaDownloadStatus.downloading ||
+            t.status == MangaDownloadStatus.fetchingPages)
+        .length;
+    return animeActive + mangaActive;
+  }
+
+  int get activeSeriesDownloadingCount {
+    final keys = <String>{};
+    for (final t in activeTasks) {
+      if (t.status == DownloadStatus.downloading ||
+          t.status == DownloadStatus.fetchingServer) {
+        keys.add('anime::${_seriesKey(t.extensionName, t.mediaTitle)}');
+      }
+    }
+    for (final t in activeMangaTasks) {
+      if (t.status == MangaDownloadStatus.downloading ||
+          t.status == MangaDownloadStatus.fetchingPages) {
+        keys.add('manga::${_seriesKey(t.extensionName, t.mediaTitle)}');
+      }
+    }
+    return keys.length;
   }
 
   static String formatSpeed(double bytesPerSec) {
-    if (bytesPerSec <= 0) {
-      return Get.context?.l10n.zeroKbPerSec ?? '0 KB/s';
+    return DownloadSpeedTracker.formatSpeed(
+      bytesPerSec,
+      zeroLabel: Get.context?.l10n.zeroKbPerSec ?? '0 KB/s',
+    );
+  }
+
+  static String formatBytes(int bytes) =>
+      DownloadSpeedTracker.formatBytes(bytes);
+
+  Future<T> _withFileLock<T>(String key, Future<T> Function() action) {
+    final prev = _fileLocks[key] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.catchError((_) {}).then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    _fileLocks[key] = next;
+    next.whenComplete(() {
+      if (identical(_fileLocks[key], next)) {
+        _fileLocks.remove(key);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<void> _atomicWriteFile(File file, String content) async {
+    await file.parent.create(recursive: true);
+    final tmp = File(
+        '${file.path}.tmp.${DateTime.now().microsecondsSinceEpoch}_${Random().nextInt(9999)}');
+    try {
+      await tmp.writeAsString(content, flush: true);
+      if (await file.exists()) {
+        try {
+          await tmp.rename(file.path);
+          return;
+        } catch (_) {
+          await file.delete();
+        }
+      }
+      await tmp.rename(file.path);
+    } catch (_) {
+      if (await tmp.exists()) {
+        try {
+          await tmp.delete();
+        } catch (_) {}
+      }
+      rethrow;
     }
-    if (bytesPerSec < 1024) {
-      return '${bytesPerSec.toStringAsFixed(0)} B/s';
-    } else if (bytesPerSec < 1024 * 1024) {
-      return '${(bytesPerSec / 1024).toStringAsFixed(1)} KB/s';
-    } else {
-      return '${(bytesPerSec / (1024 * 1024)).toStringAsFixed(2)} MB/s';
-    }
+  }
+
+  void _scheduleIndexResync() {
+    _indexResyncTimer?.cancel();
+    _indexResyncTimer = Timer(const Duration(seconds: 2), () {
+      unawaited(_loadIndex());
+    });
   }
 
   String _cacheKey(String ext, String title) =>
@@ -439,18 +600,57 @@ class DownloadController extends GetxController {
     return media.toOfflineMedia();
   }
 
-  final Queue<_ScrapeRequest> _scrapeQueue = Queue();
-  final Queue<_MangaScrapeRequest> _mangaScrapeQueue = Queue();
-  final Set<String> _runningMangaTaskIds = <String>{};
+  final ParallelSeriesScheduler<_ScrapeRequest> _animeScheduler =
+      ParallelSeriesScheduler<_ScrapeRequest>();
+  final ParallelSeriesScheduler<_MangaScrapeRequest> _mangaScheduler =
+      ParallelSeriesScheduler<_MangaScrapeRequest>();
   final Map<String, String> _scrapeTokens = {};
-  int _activeTaskCount = 0;
-  bool _isFetching = false;
+  int _activeAnimeScrapes = 0;
   final List<String> _activeFileTasks = [];
   SendPort? _bgSendPort;
 
   final Map<String, DateTime> _lastProgressUpdate = {};
-  static const _progressThrottleMs = 250;
+  static const _progressThrottleMs = 200;
   bool _receivePortListening = false;
+
+  String _seriesKey(String ext, String title) =>
+      '${MediaDownloader.sanitizePathSegment(ext).toLowerCase()}::${MediaDownloader.sanitizePathSegment(title).toLowerCase()}';
+
+  int get _configuredConcurrentDownloads => (Get.isRegistered<Settings>()
+          ? Get.find<Settings>().concurrentDownloads.value
+          : DownloadKeys.concurrentDownloads.get<int>(6))
+      .clamp(1, 20);
+
+  int get _configuredParallelSeries => (Get.isRegistered<Settings>()
+          ? Get.find<Settings>().parallelSeries.value
+          : DownloadKeys.parallelSeries.get<int>(3))
+      .clamp(1, 10);
+
+  int get _configuredParallelPages => (Get.isRegistered<Settings>()
+          ? Get.find<Settings>().parallelPages.value
+          : DownloadKeys.parallelPages.get<int>(6))
+      .clamp(1, 16);
+
+  int get _configuredHlsParallelSegments => (Get.isRegistered<Settings>()
+          ? Get.find<Settings>().hlsParallelSegments.value
+          : DownloadKeys.hlsParallelSegments.get<int>(6))
+      .clamp(1, 16);
+
+  int get _configuredDownloadChunks => (Get.isRegistered<Settings>()
+          ? Get.find<Settings>().downloadChunks.value
+          : DownloadKeys.downloadChunks.get<int>(4))
+      .clamp(1, 8);
+
+  void _syncIsolatePoolSize() {
+    final base = _configuredConcurrentDownloads;
+    final bothActive =
+        (_animeScheduler.runningCount > 0 || _animeScheduler.pendingCount > 0) &&
+            (_mangaScheduler.runningCount > 0 ||
+                _mangaScheduler.pendingCount > 0);
+    final desired = (bothActive ? base * 2 : base)
+        .clamp(1, dl.DownloadIsolatePool.maxPoolSize);
+    unawaited(MediaDownloader.resizeIsolatePool(desired));
+  }
 
   @override
   void onInit() {
@@ -458,20 +658,35 @@ class DownloadController extends GetxController {
     _initialize();
   }
 
+  @override
+  void onClose() {
+    _speedTicker?.cancel();
+    _indexResyncTimer?.cancel();
+    super.onClose();
+  }
+
   Future<void> _initialize() async {
-    final concurrency = DownloadKeys.concurrentDownloads.get<int>(3);
+    final concurrency = _configuredConcurrentDownloads;
     await MediaDownloader.initializeIsolatePool(poolSize: concurrency);
 
     await _loadIndex();
     await _loadActiveTasks();
     await _loadMangaActiveTasks();
 
-    ever(Get.find<Settings>().concurrentDownloads, (val) {
+    final settings = Get.find<Settings>();
+    ever(settings.concurrentDownloads, (val) {
+      _syncIsolatePoolSize();
       _processScrapeQueue();
       _processMangaScrapeQueue();
     });
 
-    ever(Get.find<Settings>().downloadPath, (val) async {
+    ever(settings.parallelSeries, (val) {
+      _syncIsolatePoolSize();
+      _processScrapeQueue();
+      _processMangaScrapeQueue();
+    });
+
+    ever(settings.downloadPath, (val) async {
       await _loadIndex();
       activeTasks.clear();
       await _loadActiveTasks();
@@ -497,9 +712,31 @@ class DownloadController extends GetxController {
         for (final task in activeTasks) {
           if (task.status == DownloadStatus.downloading ||
               task.status == DownloadStatus.queued) {
-            _runEpisodeDownload(task: task);
+            final source = findMatchingSource(
+              sourceController.installedExtensions,
+              task.extensionName,
+            );
+            if (source != null) {
+              _animeScheduler.enqueue(
+                taskId: task.taskId,
+                seriesKey: _seriesKey(task.extensionName, task.mediaTitle),
+                payload: _ScrapeRequest(
+                  task: task,
+                  source: source,
+                  preferredQuality: task.videoQuality,
+                ),
+              );
+            } else if (task.videoUrl.isNotEmpty) {
+              if (_animeScheduler.markRunning(
+                taskId: task.taskId,
+                seriesKey: _seriesKey(task.extensionName, task.mediaTitle),
+              )) {
+                _runEpisodeDownload(task: task);
+              }
+            }
           }
         }
+        _processScrapeQueue();
         _resumePendingMangaTasks(sourceController);
       }
     });
@@ -511,10 +748,7 @@ class DownloadController extends GetxController {
       if (sourceController.installedMangaExtensions.isEmpty) return;
       bool changed = false;
       for (final task in activeMangaTasks) {
-        if (_runningMangaTaskIds.contains(task.taskId)) continue;
-        if (_mangaScrapeQueue.any((r) => r.task.taskId == task.taskId)) {
-          continue;
-        }
+        if (_mangaScheduler.containsTask(task.taskId)) continue;
         if (task.status == MangaDownloadStatus.downloading ||
             task.status == MangaDownloadStatus.queued ||
             task.status == MangaDownloadStatus.fetchingPages) {
@@ -541,17 +775,26 @@ class DownloadController extends GetxController {
 
   void _resumePendingMangaTasks(SourceController sourceController) {
     if (sourceController.installedMangaExtensions.isEmpty) return;
+    bool enqueuedAny = false;
     for (final task in activeMangaTasks) {
-      if (_runningMangaTaskIds.contains(task.taskId)) continue;
+      if (_mangaScheduler.containsTask(task.taskId)) continue;
       if (task.status == MangaDownloadStatus.downloading ||
           task.status == MangaDownloadStatus.queued ||
           task.status == MangaDownloadStatus.fetchingPages) {
         final source = findMatchingSource(
             sourceController.installedMangaExtensions, task.extensionName);
         if (source != null) {
-          _queueMangaChapterRun(task: task, source: source);
+          _queueMangaChapterRun(
+            task: task,
+            source: source,
+            deferDispatch: true,
+          );
+          enqueuedAny = true;
         }
       }
+    }
+    if (enqueuedAny) {
+      _processMangaScrapeQueue();
     }
   }
 
@@ -651,10 +894,14 @@ class DownloadController extends GetxController {
               _saveActiveTasks();
               if (statusStr == 'completed') {
                 _activeFileTasks.remove(taskId);
-                _activeTaskCount--;
+                _animeScheduler.markFinished(taskId);
                 _onForegroundTaskFinished(task);
                 _processScrapeQueue();
                 _processMangaScrapeQueue();
+              } else if (statusStr == 'failed') {
+                _activeFileTasks.remove(taskId);
+                _animeScheduler.markFinished(taskId);
+                _processScrapeQueue();
               }
             } else {
               final now = DateTime.now();
@@ -677,13 +924,19 @@ class DownloadController extends GetxController {
 
             if (statusStr == 'downloading') {
               task.status = MangaDownloadStatus.downloading;
-              _updateSpeed(taskId, prog,
-                  bytes: payload['bytes'] as int?, isManga: true);
+              final donePages = payload['completedPages'] as int?;
+              final allPages = payload['totalPages'] as int?;
+              final dlBytes = payload['bytes'] as int?;
+              if (donePages != null) task.completedPages = donePages;
+              if (allPages != null) task.totalPages = allPages;
+              if (dlBytes != null) task.downloadedBytes = dlBytes;
+              _updateSpeed(taskId, prog, bytes: dlBytes, isManga: true);
             } else if (statusStr == 'completed') {
               task.status = MangaDownloadStatus.completed;
               _clearSpeed(taskId);
             } else if (statusStr == 'failed') {
               task.status = MangaDownloadStatus.failed;
+              task.errorMessage = payload['errorMessage'] as String?;
               _clearSpeed(taskId);
             }
             task.progress = prog;
@@ -735,10 +988,11 @@ class DownloadController extends GetxController {
       url: task.videoUrl,
     );
     await _writeEpisodeMeta(task, fileName);
-    await _loadIndex();
+    _scheduleIndexResync();
     _notifyDownloadComplete(
       title: task.mediaTitle,
-      subtitle: Get.context!.l10n.episode2(task.episode.number.toString()),
+      subtitle: Get.context?.l10n.episode2(task.episode.number.toString()) ??
+          'Episode ${task.episode.number}',
       posterUrl: task.media?.poster ?? task.media?.cover,
       isManga: false,
       mediaId: task.media?.id.toString(),
@@ -762,7 +1016,14 @@ class DownloadController extends GetxController {
         );
     final chapterDir = Directory(resolvedChapterPath);
     await _writeChapterMeta(task, chapterDir.path, pageCount);
-    await _loadIndex();
+    await _updateGlobalSummary(
+      title: task.media?.name ?? task.mediaTitle,
+      poster: task.media?.poster ?? task.media?.cover,
+      extensionName: task.extensionName,
+      folderName: p.basename(mediaDir),
+      mediaType: 'Manga',
+    );
+    _scheduleIndexResync();
     _notifyDownloadComplete(
       title: task.mediaTitle,
       subtitle: task.chapterDisplay,
@@ -786,7 +1047,7 @@ class DownloadController extends GetxController {
     if (!enabled) return;
     NotificationService.instance.showRichNotification(
       id: DateTime.now().millisecondsSinceEpoch ~/ 1000,
-      title: Get.context!.l10n.downloadCompleted,
+      title: Get.context?.l10n.downloadCompleted ?? 'Download Completed',
       body: '$title - $subtitle',
       imageUrl: posterUrl,
       channelId: 'downloads',
@@ -844,11 +1105,25 @@ class DownloadController extends GetxController {
 
   Future<void> _onTaskFinished(ActiveDownloadTask task, String fileName) async {
     await _writeEpisodeMeta(task, fileName);
-    await _loadIndex();
+    final mediaDir = await _getMediaDirPath(
+      task.mediaTitle,
+      task.extensionName,
+      mediaType: 'Anime',
+      mediaId: task.media?.mediaId,
+    );
+    await _updateGlobalSummary(
+      title: task.media?.name ?? task.mediaTitle,
+      poster: task.media?.poster ?? task.media?.cover,
+      extensionName: task.extensionName,
+      folderName: p.basename(mediaDir),
+      mediaType: 'Anime',
+    );
+    _scheduleIndexResync();
     _saveActiveTasks();
     _notifyDownloadComplete(
       title: task.mediaTitle,
-      subtitle: Get.context!.l10n.episode2(task.episode.number.toString()),
+      subtitle: Get.context?.l10n.episode2(task.episode.number.toString()) ??
+          'Episode ${task.episode.number}',
       posterUrl: task.media?.poster ?? task.media?.cover,
       isManga: false,
       mediaId: task.media?.id.toString(),
@@ -863,13 +1138,16 @@ class DownloadController extends GetxController {
         'active_tasks.json',
         rootPath: root.path,
       );
-      final json = activeTasks
-          .where((t) =>
-              t.status != DownloadStatus.completed &&
-              t.status != DownloadStatus.failed)
-          .map((t) => t.toJson())
-          .toList();
-      await file.writeAsString(jsonEncode(json));
+      await _withFileLock(file.path, () async {
+        final json = activeTasks
+            .where((t) =>
+                t.status != DownloadStatus.completed &&
+                t.status != DownloadStatus.failed &&
+                t.status != DownloadStatus.cancelled)
+            .map((t) => t.toJson())
+            .toList();
+        await _atomicWriteFile(file, jsonEncode(json));
+      });
     } catch (e) {
       debugPrint('Error saving active tasks: $e');
     }
@@ -882,14 +1160,16 @@ class DownloadController extends GetxController {
         'active_manga_tasks.json',
         rootPath: root.path,
       );
-      final json = activeMangaTasks
-          .where((t) =>
-              t.status != MangaDownloadStatus.completed &&
-              t.status != MangaDownloadStatus.failed &&
-              t.status != MangaDownloadStatus.cancelled)
-          .map((t) => t.toJson())
-          .toList();
-      await file.writeAsString(jsonEncode(json));
+      await _withFileLock(file.path, () async {
+        final json = activeMangaTasks
+            .where((t) =>
+                t.status != MangaDownloadStatus.completed &&
+                t.status != MangaDownloadStatus.failed &&
+                t.status != MangaDownloadStatus.cancelled)
+            .map((t) => t.toJson())
+            .toList();
+        await _atomicWriteFile(file, jsonEncode(json));
+      });
     } catch (e) {
       debugPrint('Error saving manga active tasks: $e');
     }
@@ -1033,8 +1313,11 @@ class DownloadController extends GetxController {
         videoHeaders: i == 0 ? firstEpisodeHeaders : null,
         videoSubtitles: i == 0 ? firstEpisodeSubtitles : null,
         media: media,
+        deferDispatch: true,
       );
     }
+    _saveActiveTasks();
+    _processScrapeQueue();
   }
 
   void _enqueueEpisode({
@@ -1047,7 +1330,18 @@ class DownloadController extends GetxController {
     Map<String, String>? videoHeaders,
     List<hive.Track>? videoSubtitles,
     required OfflineMedia media,
+    bool deferDispatch = false,
   }) {
+    final alreadyActive = activeTasks.any((t) =>
+        t.mediaTitle.toLowerCase() == sanitizedTitle.toLowerCase() &&
+        t.extensionName.toLowerCase() == sanitizedExt.toLowerCase() &&
+        t.episode.number == episode.number &&
+        _mapsEqual(t.episode.sortMap, episode.sortMap) &&
+        t.status != DownloadStatus.failed &&
+        t.status != DownloadStatus.completed &&
+        t.status != DownloadStatus.cancelled);
+    if (alreadyActive) return;
+
     activeTasks.removeWhere((t) =>
         t.mediaTitle.toLowerCase() == sanitizedTitle.toLowerCase() &&
         t.extensionName.toLowerCase() == sanitizedExt.toLowerCase() &&
@@ -1077,40 +1371,46 @@ class DownloadController extends GetxController {
     );
 
     activeTasks.add(placeholder);
-    _saveActiveTasks();
-
-    _scrapeQueue.add(_ScrapeRequest(
-      task: placeholder,
-      source: source,
-      preferredQuality: preferredQuality,
-    ));
-    _processScrapeQueue();
+    _animeScheduler.enqueue(
+      taskId: taskId,
+      seriesKey: _seriesKey(sanitizedExt, sanitizedTitle),
+      payload: _ScrapeRequest(
+        task: placeholder,
+        source: source,
+        preferredQuality: preferredQuality,
+      ),
+    );
+    if (!deferDispatch) {
+      _saveActiveTasks();
+      _processScrapeQueue();
+    }
   }
 
   void _processScrapeQueue() {
-    if (_scrapeQueue.isEmpty) return;
+    if (_animeScheduler.pendingCount == 0) return;
 
-    final maxConcurrent = Get.find<Settings>().concurrentDownloads.value;
+    final maxConcurrent = _configuredConcurrentDownloads;
+    final maxSeries = _configuredParallelSeries;
+    final maxConcurrentScrapes = maxConcurrent.clamp(1, 4);
+    _syncIsolatePoolSize();
 
-    while (_scrapeQueue.isNotEmpty && _activeTaskCount < maxConcurrent) {
-      final request = _scrapeQueue.first;
-      if (request.task.status == DownloadStatus.cancelled) {
-        _scrapeQueue.removeFirst();
-        continue;
-      }
-      final needsFetch = request.task.videoUrl.isEmpty;
-      if (needsFetch && _isFetching) break;
+    final batch = _animeScheduler.takeNextBatch(
+      maxConcurrentTasks: maxConcurrent,
+      maxParallelSeries: maxSeries,
+      shouldDrop: (req) =>
+          req.task.status == DownloadStatus.cancelled ||
+          req.task.status == DownloadStatus.paused,
+      canStart: (req) =>
+          req.task.videoUrl.isNotEmpty ||
+          _activeAnimeScrapes < maxConcurrentScrapes,
+    );
 
-      _scrapeQueue.removeFirst();
-      _activeTaskCount++;
+    for (final request in batch) {
       _runEpisodeDownload(
         task: request.task,
         source: request.source,
         preferredQuality: request.preferredQuality,
-      ).whenComplete(() {
-        if (_activeTaskCount < 0) _activeTaskCount = 0;
-        _processScrapeQueue();
-      });
+      );
     }
   }
 
@@ -1119,22 +1419,29 @@ class DownloadController extends GetxController {
     Source? source,
     String? preferredQuality,
   }) async {
-    if (task.status == DownloadStatus.paused) return;
-    if (task.status == DownloadStatus.awaitingServerSelection) return;
+    final seriesKey = _seriesKey(task.extensionName, task.mediaTitle);
+    _animeScheduler.markRunning(taskId: task.taskId, seriesKey: seriesKey);
 
     String? torrentHash;
+    bool countedScrape = false;
     try {
+      if (task.status == DownloadStatus.paused ||
+          task.status == DownloadStatus.cancelled ||
+          task.status == DownloadStatus.awaitingServerSelection) {
+        return;
+      }
+
       hive.Video? chosenVideo;
       if (task.videoUrl.isEmpty) {
         if (source == null) {
           task.status = DownloadStatus.failed;
-          task.errorMessage = Get.context!.l10n.sourceNotFoundResumingScrape;
-          activeTasks.refresh();
-          _activeTaskCount--;
+          task.errorMessage = Get.context?.l10n.sourceNotFoundResumingScrape ??
+              'Source not found';
           return;
         }
 
-        _isFetching = true;
+        _activeAnimeScrapes++;
+        countedScrape = true;
         task.status = DownloadStatus.fetchingServer;
         activeTasks.refresh();
         _saveActiveTasks();
@@ -1154,19 +1461,23 @@ class DownloadController extends GetxController {
             timeout: const Duration(seconds: 20),
           );
         } finally {
-          _isFetching = false;
+          if (countedScrape) {
+            _activeAnimeScrapes = (_activeAnimeScrapes - 1).clamp(0, 100);
+            countedScrape = false;
+          }
           _scrapeTokens.remove(task.taskId);
-          _processScrapeQueue();
+        }
+
+        if (task.status == DownloadStatus.paused ||
+            task.status == DownloadStatus.cancelled) {
+          return;
         }
 
         if (videos.isEmpty) {
           task.status = DownloadStatus.awaitingServerSelection;
-          task.errorMessage = Get.context!.l10n.noServersFoundSelectManually;
+          task.errorMessage = Get.context?.l10n.noServersFoundSelectManually ??
+              'No servers found. Select manually.';
           task.availableServers = [];
-          activeTasks.refresh();
-          _saveActiveTasks();
-          _activeTaskCount--;
-          _processScrapeQueue();
           return;
         }
 
@@ -1178,12 +1489,9 @@ class DownloadController extends GetxController {
 
         if (bestLabel.isEmpty) {
           task.status = DownloadStatus.awaitingServerSelection;
-          task.errorMessage = Get.context!.l10n
-              .noServerMatchedSelectManually(preferredQuality ?? '720p');
-          activeTasks.refresh();
-          _saveActiveTasks();
-          _activeTaskCount--;
-          _processScrapeQueue();
+          task.errorMessage = Get.context?.l10n
+                  .noServerMatchedSelectManually(preferredQuality ?? '720p') ??
+              'No server matched ${preferredQuality ?? '720p'}';
           return;
         }
 
@@ -1197,9 +1505,8 @@ class DownloadController extends GetxController {
 
       if (task.videoUrl.isEmpty) {
         task.status = DownloadStatus.failed;
-        task.errorMessage = Get.context!.l10n.emptyVideoUrl;
-        activeTasks.refresh();
-        _activeTaskCount--;
+        task.errorMessage =
+            Get.context?.l10n.emptyVideoUrl ?? 'Empty video URL';
         return;
       }
 
@@ -1223,6 +1530,9 @@ class DownloadController extends GetxController {
       final linkType = detectLinkType(task.videoUrl);
 
       task.status = DownloadStatus.downloading;
+      task.downloadedBytes = 0;
+      task.totalBytes = 0;
+      _markSpeedStarted(task.taskId);
       activeTasks.refresh();
       _saveActiveTasks();
       _updateNotification();
@@ -1259,7 +1569,8 @@ class DownloadController extends GetxController {
         m3u8Url: isHls ? task.videoUrl : null,
         videoFileName: fileName,
         headers: chosenVideo?.headers ?? task.videoHeaders,
-        concurrentDownloads: Get.find<Settings>().hlsParallelSegments.value,
+        concurrentDownloads: _configuredHlsParallelSegments,
+        chunkCount: _configuredDownloadChunks,
         episodeNumber: task.episode.number,
       );
 
@@ -1282,7 +1593,19 @@ class DownloadController extends GetxController {
       _activeFileTasks.add(task.taskId);
 
       await mDownloader.download((progress) {
-        task.progress = progress.completed / progress.total;
+        if (task.status == DownloadStatus.paused ||
+            task.status == DownloadStatus.cancelled) {
+          return;
+        }
+        if (progress.total > 0) {
+          task.progress = (progress.completed / progress.total).clamp(0.0, 1.0);
+        }
+        if (progress.bytes != null) {
+          task.downloadedBytes = progress.bytes!;
+        }
+        if (!isHls && progress.total > 0) {
+          task.totalBytes = progress.total;
+        }
         task.status = DownloadStatus.downloading;
         _updateSpeed(task.taskId, task.progress,
             bytes: progress.bytes, isManga: false);
@@ -1296,29 +1619,38 @@ class DownloadController extends GetxController {
         }
       });
 
+      if (task.status == DownloadStatus.paused ||
+          task.status == DownloadStatus.cancelled) {
+        return;
+      }
+
       _clearSpeed(task.taskId);
       _lastProgressUpdate.remove(task.taskId);
       task.status = DownloadStatus.completed;
       task.filePath = p.join(fullDirPath, fileName);
       task.progress = 1.0;
       await _onTaskFinished(task, fileName);
-
-      _activeFileTasks.remove(task.taskId);
-      _activeTaskCount--;
-      _processScrapeQueue();
-      _updateNotification();
     } catch (e) {
-      task.status = DownloadStatus.failed;
-      task.errorMessage = e.toString();
-      _activeFileTasks.remove(task.taskId);
-      _activeTaskCount--;
-      _processScrapeQueue();
+      if (task.status != DownloadStatus.paused &&
+          task.status != DownloadStatus.cancelled) {
+        task.status = DownloadStatus.failed;
+        task.errorMessage = _formatDownloadError(e);
+      }
     } finally {
+      if (countedScrape) {
+        _activeAnimeScrapes = (_activeAnimeScrapes - 1).clamp(0, 100);
+      }
+      _clearSpeed(task.taskId);
+      _lastProgressUpdate.remove(task.taskId);
+      _activeFileTasks.remove(task.taskId);
+      _animeScheduler.markFinished(task.taskId);
       if (torrentHash != null) {
         await TorrentService.instance.releaseDownload(torrentHash);
       }
       activeTasks.refresh();
       _saveActiveTasks();
+      _updateNotification();
+      _processScrapeQueue();
     }
   }
 
@@ -1335,26 +1667,32 @@ class DownloadController extends GetxController {
     if (downloading.isEmpty && queued == 0) {
       _sendToBackground({
         'type': 'UPDATE_NOTIFICATION',
-        'title': Get.context!.l10n.anymexDownloads,
-        'text': Get.context!.l10n.allDownloadsComplete
+        'title': Get.context?.l10n.anymexDownloads ?? 'AnymeX Downloads',
+        'text': Get.context?.l10n.allDownloadsComplete ?? 'All downloads complete',
       });
       return;
     }
     final active = downloading.isNotEmpty ? downloading.first : null;
     final title = active != null
-        ? Get.context!.l10n
-            .mediaTitleEp(active.mediaTitle, '${active.episode.number}')
-        : Get.context!.l10n.anymexDownloads;
+        ? (Get.context?.l10n
+                .mediaTitleEp(active.mediaTitle, active.episode.number) ??
+            '${active.mediaTitle} · Ep ${active.episode.number}')
+        : (Get.context?.l10n.anymexDownloads ?? 'AnymeX Downloads');
     final pct =
         active != null ? '${(active.progress * 100).toStringAsFixed(0)}%' : '';
+    final speed = totalActiveSpeed;
     final text = [
       if (pct.isNotEmpty) pct,
+      if (speed > 0) formatSpeed(speed),
+      if (downloading.length > 1) '${downloading.length} active',
       if (queued > 0) '$queued queued',
     ].join(' · ');
     _sendToBackground({
       'type': 'UPDATE_NOTIFICATION',
       'title': title,
-      'text': text.isNotEmpty ? text : Get.context!.l10n.downloading
+      'text': text.isNotEmpty
+          ? text
+          : (Get.context?.l10n.downloading ?? 'Downloading'),
     });
   }
 
@@ -1384,8 +1722,89 @@ class DownloadController extends GetxController {
         sanitizedTitle: sanitizedTitle,
         sanitizedExt: sanitizedExt,
         media: media,
+        deferDispatch: true,
       );
     }
+    _saveMangaActiveTasks();
+    _processMangaScrapeQueue();
+  }
+
+  /// Fetches chapter lists for multiple manga series concurrently and enqueues
+  /// their chapters into the fair parallel series scheduler immediately as each
+  /// series resolves.
+  Future<({int queuedSeries, int queuedChapters, int failedSeries})>
+      enqueueMangaSeriesBatch({
+    required List<({DMedia media, Source source})> items,
+    bool skipDownloaded = true,
+  }) async {
+    if (items.isEmpty) {
+      return (queuedSeries: 0, queuedChapters: 0, failedSeries: 0);
+    }
+
+    int queuedSeries = 0;
+    int queuedChapters = 0;
+    int failedSeries = 0;
+
+    final pending = List<({DMedia media, Source source})>.from(items);
+    final workerCount = _configuredParallelSeries.clamp(2, 6).clamp(1, pending.length);
+
+    Future<void> worker() async {
+      while (pending.isNotEmpty) {
+        final item = pending.removeAt(0);
+        try {
+          final detail = await item.source.methods.getDetail(item.media);
+          final chapters = DEpisodeToChapter(
+            detail.episodes?.reversed.toList() ?? [],
+            item.media.title ?? '',
+          );
+          if (chapters.isEmpty) {
+            failedSeries++;
+            continue;
+          }
+          final extName = (item.source.lang ?? '').isNotEmpty
+              ? '${item.source.name ?? 'unknown'} (${completeLanguageName(item.source.lang!)})'
+              : (item.source.name ?? 'unknown');
+          final title = item.media.title ?? 'Unknown';
+          await ensureMangaMetaLoaded(extName, title);
+          final toQueue = skipDownloaded
+              ? chapters
+                  .where((ch) => !isChapterDownloaded(
+                        extName,
+                        title,
+                        ch.number,
+                        chapterLink: ch.link,
+                        chapterTitle: ch.title,
+                      ))
+                  .toList()
+              : chapters;
+          if (toQueue.isEmpty) continue;
+
+          await enqueueMangaDownloadBatch(
+            chapters: toQueue,
+            source: item.source,
+            media: OfflineMedia(
+              name: item.media.title,
+              poster: item.media.cover,
+              cover: item.media.cover,
+            ),
+            isFromMetadataPage: false,
+          );
+          queuedSeries++;
+          queuedChapters += toQueue.length;
+        } catch (e) {
+          debugPrint(
+              'DownloadController: failed to queue series "${item.media.title}": $e');
+          failedSeries++;
+        }
+      }
+    }
+
+    await Future.wait(List.generate(workerCount, (_) => worker()));
+    return (
+      queuedSeries: queuedSeries,
+      queuedChapters: queuedChapters,
+      failedSeries: failedSeries,
+    );
   }
 
   void _enqueueMangaChapter({
@@ -1394,7 +1813,22 @@ class DownloadController extends GetxController {
     required String sanitizedTitle,
     required String sanitizedExt,
     required OfflineMedia media,
+    bool deferDispatch = false,
   }) {
+    final alreadyActive = activeMangaTasks.any((t) =>
+        t.mediaTitle.toLowerCase() == sanitizedTitle.toLowerCase() &&
+        t.extensionName.toLowerCase() == sanitizedExt.toLowerCase() &&
+        chaptersMatch(
+          t.chapter,
+          number: chapter.number,
+          link: chapter.link,
+          title: chapter.title,
+        ) &&
+        t.status != MangaDownloadStatus.failed &&
+        t.status != MangaDownloadStatus.completed &&
+        t.status != MangaDownloadStatus.cancelled);
+    if (alreadyActive) return;
+
     activeMangaTasks.removeWhere((t) =>
         t.mediaTitle.toLowerCase() == sanitizedTitle.toLowerCase() &&
         t.extensionName.toLowerCase() == sanitizedExt.toLowerCase() &&
@@ -1420,41 +1854,52 @@ class DownloadController extends GetxController {
     );
 
     activeMangaTasks.add(task);
-    _saveMangaActiveTasks();
-
-    _queueMangaChapterRun(task: task, source: source);
+    _queueMangaChapterRun(
+      task: task,
+      source: source,
+      deferDispatch: deferDispatch,
+    );
+    if (!deferDispatch) {
+      _saveMangaActiveTasks();
+    }
   }
 
   void _queueMangaChapterRun({
     required ActiveMangaDownloadTask task,
     required Source source,
     bool forceCookieSync = false,
+    bool deferDispatch = false,
   }) {
-    if (_runningMangaTaskIds.contains(task.taskId)) return;
-    if (_mangaScrapeQueue.any((r) => r.task.taskId == task.taskId)) return;
-    _mangaScrapeQueue.add(_MangaScrapeRequest(
-      task: task,
-      source: source,
-      forceCookieSync: forceCookieSync,
-    ));
-    _processMangaScrapeQueue();
+    final added = _mangaScheduler.enqueue(
+      taskId: task.taskId,
+      seriesKey: _seriesKey(task.extensionName, task.mediaTitle),
+      payload: _MangaScrapeRequest(
+        task: task,
+        source: source,
+        forceCookieSync: forceCookieSync,
+      ),
+    );
+    if (added && !deferDispatch) {
+      _processMangaScrapeQueue();
+    }
   }
 
   void _processMangaScrapeQueue() {
-    if (_mangaScrapeQueue.isEmpty) return;
+    if (_mangaScheduler.pendingCount == 0) return;
 
-    final configured = Get.isRegistered<Settings>()
-        ? Get.find<Settings>().concurrentDownloads.value
-        : DownloadKeys.concurrentDownloads.get<int>(3);
-    final maxConcurrent = configured.clamp(1, 5);
+    final maxConcurrent = _configuredConcurrentDownloads;
+    final maxSeries = _configuredParallelSeries;
+    _syncIsolatePoolSize();
 
-    while (_mangaScrapeQueue.isNotEmpty &&
-        _runningMangaTaskIds.length < maxConcurrent) {
-      final request = _mangaScrapeQueue.removeFirst();
-      if (request.task.status == MangaDownloadStatus.cancelled ||
-          request.task.status == MangaDownloadStatus.paused) {
-        continue;
-      }
+    final batch = _mangaScheduler.takeNextBatch(
+      maxConcurrentTasks: maxConcurrent,
+      maxParallelSeries: maxSeries,
+      shouldDrop: (req) =>
+          req.task.status == MangaDownloadStatus.cancelled ||
+          req.task.status == MangaDownloadStatus.paused,
+    );
+
+    for (final request in batch) {
       _runChapterDownload(
         task: request.task,
         source: request.source,
@@ -1540,7 +1985,10 @@ class DownloadController extends GetxController {
     required Source source,
     bool forceCookieSync = false,
   }) async {
-    if (!_runningMangaTaskIds.add(task.taskId)) return;
+    _mangaScheduler.markRunning(
+      taskId: task.taskId,
+      seriesKey: _seriesKey(task.extensionName, task.mediaTitle),
+    );
     Directory? createdChapterDir;
     try {
       if (task.status == MangaDownloadStatus.cancelled ||
@@ -1554,8 +2002,12 @@ class DownloadController extends GetxController {
       final chapterUrl = task.chapter.link;
       if (chapterUrl == null || chapterUrl.isEmpty) {
         task.status = MangaDownloadStatus.failed;
-        task.errorMessage = Get.context!.l10n.chapterHasNoUrl;
-        snackBar(Get.context!.l10n.downloadFailedHasNoUrl(task.chapterDisplay.toString()));
+        task.errorMessage =
+            Get.context?.l10n.chapterHasNoUrl ?? 'Chapter has no URL';
+        if (Get.context != null) {
+          snackBar(Get.context!.l10n
+              .downloadFailedHasNoUrl(task.chapterDisplay.toString()));
+        }
         activeMangaTasks.refresh();
         return;
       }
@@ -1604,14 +2056,22 @@ class DownloadController extends GetxController {
 
         if (pages.isEmpty) {
           task.status = MangaDownloadStatus.failed;
-          task.errorMessage = Get.context!.l10n.noPagesFoundForChapter;
-          snackBar(Get.context!.l10n.downloadFailedNoPagesFoundFor(task.chapterDisplay.toString()));
+          task.errorMessage = Get.context?.l10n.noPagesFoundForChapter ??
+              'No pages found for chapter';
+          if (Get.context != null) {
+            snackBar(Get.context!.l10n
+                .downloadFailedNoPagesFoundFor(task.chapterDisplay.toString()));
+          }
           activeMangaTasks.refresh();
           return;
         }
 
         totalPageCount = pages.length;
+        task.totalPages = totalPageCount;
+        task.completedPages = 0;
+        task.downloadedBytes = 0;
         task.status = MangaDownloadStatus.downloading;
+        _markSpeedStarted(task.taskId);
         activeMangaTasks.refresh();
 
         await chapterDir.create(recursive: true);
@@ -1624,7 +2084,8 @@ class DownloadController extends GetxController {
           final fileName = 'page_${(idx + 1).toString().padLeft(3, '0')}$ext';
           final Map<String, String> rawHeaders =
               page.headers?.map((k, v) => MapEntry(k, v.toString())) ?? {};
-          final headers = getPageImageHeaders(rawHeaders, source.baseUrl, page.url);
+          final headers =
+              getPageImageHeaders(rawHeaders, source.baseUrl, page.url);
           return dl.PageUrl(
             url: page.url,
             headers: headers,
@@ -1637,7 +2098,7 @@ class DownloadController extends GetxController {
           taskId: task.taskId,
           itemType: ItemType.manga,
           pageUrls: pageUrls,
-          concurrentDownloads: 3,
+          concurrentDownloads: _configuredParallelPages,
           skipExistingValid: forceCookieSync || pageListAttempt > 0,
         );
 
@@ -1648,7 +2109,14 @@ class DownloadController extends GetxController {
               return;
             }
             completedInAttempt = progress.completed;
-            task.progress = progress.completed / progress.total;
+            task.completedPages = progress.completed;
+            task.totalPages = progress.total;
+            if (progress.bytes != null) {
+              task.downloadedBytes = progress.bytes!;
+            }
+            task.progress = progress.total > 0
+                ? (progress.completed / progress.total).clamp(0.0, 1.0)
+                : 0.0;
             _updateSpeed(task.taskId, task.progress,
                 bytes: progress.bytes, isManga: true);
             final now = DateTime.now();
@@ -1683,6 +2151,8 @@ class DownloadController extends GetxController {
       _clearSpeed(task.taskId);
       _lastProgressUpdate.remove(task.taskId);
       task.status = MangaDownloadStatus.completed;
+      task.completedPages = totalPageCount;
+      task.totalPages = totalPageCount;
       task.progress = 1.0;
       await _onForegroundMangaTaskFinished(
         task,
@@ -1727,7 +2197,9 @@ class DownloadController extends GetxController {
         );
       }
     } finally {
-      _runningMangaTaskIds.remove(task.taskId);
+      _clearSpeed(task.taskId);
+      _lastProgressUpdate.remove(task.taskId);
+      _mangaScheduler.markFinished(task.taskId);
       activeMangaTasks.refresh();
       _saveMangaActiveTasks();
       _processMangaScrapeQueue();
@@ -1757,69 +2229,72 @@ class DownloadController extends GetxController {
     );
     final metaFile = File(p.join(mediaDir, 'metadata.json'));
 
-    DownloadedMangaMeta meta;
-    if (await metaFile.exists()) {
-      try {
-        final raw =
-            jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
-        meta = DownloadedMangaMeta.fromJson(raw, rootPath: root.path);
-      } catch (_) {
+    await _withFileLock(metaFile.path, () async {
+      DownloadedMangaMeta meta;
+      if (await metaFile.exists()) {
+        try {
+          final raw =
+              jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+          meta = DownloadedMangaMeta.fromJson(raw, rootPath: root.path);
+        } catch (_) {
+          meta = const DownloadedMangaMeta(chapters: []);
+        }
+      } else {
         meta = const DownloadedMangaMeta(chapters: []);
       }
-    } else {
-      meta = const DownloadedMangaMeta(chapters: []);
-    }
 
-    final existingIdx = meta.chapters.indexWhere(
-      (c) => chaptersMatch(
-        c.chapter,
-        number: task.chapter.number,
-        link: task.chapter.link,
-        title: task.chapter.title,
-      ),
-    );
+      final existingIdx = meta.chapters.indexWhere(
+        (c) => chaptersMatch(
+          c.chapter,
+          number: task.chapter.number,
+          link: task.chapter.link,
+          title: task.chapter.title,
+        ),
+      );
 
-    final newEntry = DownloadedChapterMeta(
-      chapter: task.chapter
-        ..localPath = imageDir
-        ..link = (task.chapter.link != null && task.chapter.link!.isNotEmpty)
-            ? task.chapter.link
-            : imageDir,
-      imageDir: imageDir,
-      pageCount: pageCount,
-      downloadedAt: DateTime.now().millisecondsSinceEpoch,
-    );
+      final newEntry = DownloadedChapterMeta(
+        chapter: task.chapter
+          ..localPath = imageDir
+          ..link = (task.chapter.link != null && task.chapter.link!.isNotEmpty)
+              ? task.chapter.link
+              : imageDir,
+        imageDir: imageDir,
+        pageCount: pageCount,
+        downloadedAt: DateTime.now().millisecondsSinceEpoch,
+      );
 
-    final updatedChapters = [...meta.chapters];
-    if (existingIdx != -1) {
-      updatedChapters[existingIdx] = newEntry;
-    } else {
-      updatedChapters.add(newEntry);
-    }
-    updatedChapters.sort(
-        (a, b) => (a.chapter.number ?? 0).compareTo(b.chapter.number ?? 0));
-    meta = DownloadedMangaMeta(
-      chapters: updatedChapters,
-      media: meta.media ?? task.media,
-      layoutVersion: meta.layoutVersion,
-    );
+      final updatedChapters = [...meta.chapters];
+      if (existingIdx != -1) {
+        updatedChapters[existingIdx] = newEntry;
+      } else {
+        updatedChapters.add(newEntry);
+      }
+      updatedChapters.sort(
+          (a, b) => (a.chapter.number ?? 0).compareTo(b.chapter.number ?? 0));
+      meta = DownloadedMangaMeta(
+        chapters: updatedChapters,
+        media: meta.media ?? task.media,
+        layoutVersion: meta.layoutVersion,
+      );
 
-    await metaFile.writeAsString(
-      jsonEncode(meta.toJson(rootPath: root.path)),
-      flush: true,
-    );
-    mangaMetaCache[_cacheKey(task.extensionName, task.mediaTitle)] = meta;
-    await _loadIndex();
+      await _atomicWriteFile(
+        metaFile,
+        jsonEncode(meta.toJson(rootPath: root.path)),
+      );
+      mangaMetaCache[_cacheKey(task.extensionName, task.mediaTitle)] = meta;
+    });
   }
 
   Future<void> cancelMangaDownload(String taskId) async {
     _clearSpeed(taskId);
+    _mangaScheduler.removePendingTask(taskId);
     dl.DownloadIsolatePool.instance.cancelTask(taskId);
     final task = activeMangaTasks.firstWhereOrNull((t) => t.taskId == taskId);
     if (task != null) {
       task.status = MangaDownloadStatus.cancelled;
       activeMangaTasks.refresh();
       _saveMangaActiveTasks();
+      _processMangaScrapeQueue();
 
       bool isRunning = false;
       if (Platform.isAndroid || Platform.isIOS) {
@@ -1837,9 +2312,11 @@ class DownloadController extends GetxController {
 
   Future<void> removeMangaTask(String taskId) async {
     _clearSpeed(taskId);
+    _mangaScheduler.removePendingTask(taskId);
     dl.DownloadIsolatePool.instance.cancelTask(taskId);
     activeMangaTasks.removeWhere((t) => t.taskId == taskId);
     _saveMangaActiveTasks();
+    _processMangaScrapeQueue();
   }
 
   Future<DownloadedMangaMeta?> getMangaMeta(String ext, String title) async {
@@ -1875,12 +2352,14 @@ class DownloadController extends GetxController {
         activeMangaTasks.firstWhereOrNull((t) => t.taskId == taskId);
 
     if (task != null) {
+      _animeScheduler.removePendingTask(taskId);
       dl.DownloadIsolatePool.instance.cancelTask(taskId);
       task.status = DownloadStatus.paused;
       activeTasks.refresh();
+      _processScrapeQueue();
     } else if (mangaTask != null) {
       dl.DownloadIsolatePool.instance.cancelTask(taskId);
-      _mangaScrapeQueue.removeWhere((r) => r.task.taskId == taskId);
+      _mangaScheduler.removePendingTask(taskId);
       mangaTask.status = MangaDownloadStatus.paused;
       activeMangaTasks.refresh();
       _processMangaScrapeQueue();
@@ -1910,8 +2389,26 @@ class DownloadController extends GetxController {
 
     if (task != null) {
       task.status = DownloadStatus.queued;
+      task.errorMessage = null;
       activeTasks.refresh();
-      _runEpisodeDownload(task: task);
+      final source = findMatchingSource(
+        Get.find<SourceController>().installedExtensions,
+        task.extensionName,
+      );
+      if (source != null) {
+        _animeScheduler.enqueue(
+          taskId: task.taskId,
+          seriesKey: _seriesKey(task.extensionName, task.mediaTitle),
+          payload: _ScrapeRequest(
+            task: task,
+            source: source,
+            preferredQuality: task.videoQuality,
+          ),
+        );
+        _processScrapeQueue();
+      } else {
+        _runEpisodeDownload(task: task);
+      }
     } else if (mangaTask != null) {
       mangaTask.status = MangaDownloadStatus.queued;
       mangaTask.errorMessage = null;
@@ -1932,8 +2429,164 @@ class DownloadController extends GetxController {
     _saveMangaActiveTasks();
   }
 
+  Future<void> retryTask(String taskId) async {
+    await resumeDownload(taskId);
+  }
+
+  Future<void> retryFailedTasksForSeries({
+    required String mediaTitle,
+    required String extensionName,
+    required bool isManga,
+  }) async {
+    final sTitle = MediaDownloader.sanitizePathSegment(mediaTitle).toLowerCase();
+    final sExt = MediaDownloader.sanitizePathSegment(extensionName).toLowerCase();
+    if (isManga) {
+      final source = findMatchingSource(
+        Get.find<SourceController>().installedMangaExtensions,
+        extensionName,
+      );
+      if (source == null) return;
+      bool enqueued = false;
+      for (final t in activeMangaTasks) {
+        if (t.status == MangaDownloadStatus.failed &&
+            t.mediaTitle.toLowerCase() == sTitle &&
+            t.extensionName.toLowerCase() == sExt) {
+          t.status = MangaDownloadStatus.queued;
+          t.errorMessage = null;
+          _queueMangaChapterRun(
+            task: t,
+            source: source,
+            forceCookieSync: true,
+            deferDispatch: true,
+          );
+          enqueued = true;
+        }
+      }
+      if (enqueued) {
+        activeMangaTasks.refresh();
+        _saveMangaActiveTasks();
+        _processMangaScrapeQueue();
+      }
+    } else {
+      final source = findMatchingSource(
+        Get.find<SourceController>().installedExtensions,
+        extensionName,
+      );
+      bool enqueued = false;
+      for (final t in activeTasks) {
+        if (t.status == DownloadStatus.failed &&
+            t.mediaTitle.toLowerCase() == sTitle &&
+            t.extensionName.toLowerCase() == sExt) {
+          t.status = DownloadStatus.queued;
+          t.errorMessage = null;
+          if (source != null) {
+            _animeScheduler.enqueue(
+              taskId: t.taskId,
+              seriesKey: _seriesKey(t.extensionName, t.mediaTitle),
+              payload: _ScrapeRequest(
+                task: t,
+                source: source,
+                preferredQuality: t.videoQuality,
+              ),
+            );
+            enqueued = true;
+          } else if (t.videoUrl.isNotEmpty) {
+            _runEpisodeDownload(task: t);
+          }
+        }
+      }
+      if (enqueued) {
+        activeTasks.refresh();
+        _saveActiveTasks();
+        _processScrapeQueue();
+      }
+    }
+  }
+
+  Future<void> pauseAllDownloads() async {
+    final idsToPause = <String>[
+      for (final t in activeTasks)
+        if (t.status == DownloadStatus.downloading ||
+            t.status == DownloadStatus.queued ||
+            t.status == DownloadStatus.fetchingServer)
+          t.taskId,
+      for (final t in activeMangaTasks)
+        if (t.status == MangaDownloadStatus.downloading ||
+            t.status == MangaDownloadStatus.queued ||
+            t.status == MangaDownloadStatus.fetchingPages)
+          t.taskId,
+    ];
+    for (final id in idsToPause) {
+      await pauseDownload(id);
+    }
+  }
+
+  Future<void> resumeAllDownloads() async {
+    final sourceController = Get.find<SourceController>();
+    bool animeChanged = false;
+    bool mangaChanged = false;
+
+    for (final t in activeTasks) {
+      if (t.status == DownloadStatus.paused) {
+        t.status = DownloadStatus.queued;
+        t.errorMessage = null;
+        final source = findMatchingSource(
+          sourceController.installedExtensions,
+          t.extensionName,
+        );
+        if (source != null) {
+          _animeScheduler.enqueue(
+            taskId: t.taskId,
+            seriesKey: _seriesKey(t.extensionName, t.mediaTitle),
+            payload: _ScrapeRequest(
+              task: t,
+              source: source,
+              preferredQuality: t.videoQuality,
+            ),
+          );
+          animeChanged = true;
+        } else if (t.videoUrl.isNotEmpty) {
+          _runEpisodeDownload(task: t);
+        }
+      }
+    }
+
+    for (final t in activeMangaTasks) {
+      if (t.status == MangaDownloadStatus.paused) {
+        t.status = MangaDownloadStatus.queued;
+        t.errorMessage = null;
+        final source = findMatchingSource(
+          sourceController.installedMangaExtensions,
+          t.extensionName,
+        );
+        if (source != null) {
+          _queueMangaChapterRun(
+            task: t,
+            source: source,
+            forceCookieSync: true,
+            deferDispatch: true,
+          );
+          mangaChanged = true;
+        }
+      }
+    }
+
+    if (animeChanged) {
+      activeTasks.refresh();
+      _saveActiveTasks();
+      _processScrapeQueue();
+    }
+    if (mangaChanged) {
+      activeMangaTasks.refresh();
+      _saveMangaActiveTasks();
+      _processMangaScrapeQueue();
+    }
+  }
+
   Future<void> cancelDownload(String taskId) async {
     _clearSpeed(taskId);
+    _animeScheduler.removePendingTask(taskId);
+    _mangaScheduler.removePendingTask(taskId);
     dl.DownloadIsolatePool.instance.cancelTask(taskId);
 
     bool isRunning = false;
@@ -1968,11 +2621,11 @@ class DownloadController extends GetxController {
     if (task != null) {
       task.status = DownloadStatus.cancelled;
       activeTasks.refresh();
+      _processScrapeQueue();
     }
     final mangaTask =
         activeMangaTasks.firstWhereOrNull((t) => t.taskId == taskId);
     if (mangaTask != null) {
-      _mangaScrapeQueue.removeWhere((r) => r.task.taskId == taskId);
       mangaTask.status = MangaDownloadStatus.cancelled;
       activeMangaTasks.refresh();
       _processMangaScrapeQueue();
@@ -2002,6 +2655,7 @@ class DownloadController extends GetxController {
 
     if (!isManga) {
       for (final id in taskIds) {
+        _animeScheduler.removePendingTask(id);
         final token = _scrapeTokens[id];
         if (token != null) {
           final taskInActive =
@@ -2018,16 +2672,22 @@ class DownloadController extends GetxController {
           _scrapeTokens.remove(id);
         }
       }
+      for (final t in activeTasks) {
+        if (taskIds.contains(t.taskId)) {
+          t.status = DownloadStatus.cancelled;
+        }
+      }
       activeTasks.removeWhere((t) => taskIds.contains(t.taskId));
       _saveActiveTasks();
       _updateNotification();
+      _processScrapeQueue();
     } else {
       for (final t in activeMangaTasks) {
         if (taskIds.contains(t.taskId)) {
           t.status = MangaDownloadStatus.cancelled;
         }
       }
-      _mangaScrapeQueue.removeWhere((r) => taskIds.contains(r.task.taskId));
+      _mangaScheduler.removePendingWhere((id, _) => taskIds.contains(id));
       activeMangaTasks.removeWhere((t) => taskIds.contains(t.taskId));
       _saveMangaActiveTasks();
       _processMangaScrapeQueue();
@@ -2057,9 +2717,11 @@ class DownloadController extends GetxController {
 
   Future<void> removeTask(String taskId) async {
     _clearSpeed(taskId);
+    _animeScheduler.removePendingTask(taskId);
     dl.DownloadIsolatePool.instance.cancelTask(taskId);
     activeTasks.removeWhere((t) => t.taskId == taskId);
     _saveActiveTasks();
+    _processScrapeQueue();
   }
 
   Future<Directory> _getRootDir() => DownloadPaths.getRootDir();
@@ -2111,56 +2773,58 @@ class DownloadController extends GetxController {
     );
     final metaFile = File(p.join(mediaDir, 'metadata.json'));
 
-    DownloadedMediaMeta meta;
-    if (await metaFile.exists()) {
-      try {
-        final raw =
-            jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
-        meta = DownloadedMediaMeta.fromJson(raw, rootPath: root.path);
-      } catch (e) {
+    await _withFileLock(metaFile.path, () async {
+      DownloadedMediaMeta meta;
+      if (await metaFile.exists()) {
+        try {
+          final raw =
+              jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+          meta = DownloadedMediaMeta.fromJson(raw, rootPath: root.path);
+        } catch (e) {
+          meta = const DownloadedMediaMeta(episodes: []);
+        }
+      } else {
         meta = const DownloadedMediaMeta(episodes: []);
       }
-    } else {
-      meta = const DownloadedMediaMeta(episodes: []);
-    }
 
-    final sortMap = task.episode.sortMap;
-    final alreadyExists = meta.episodes.any(
-      (e) => e.number == task.episode.number && _mapsEqual(e.sortMap, sortMap),
-    );
-
-    if (!alreadyExists) {
-      final updatedEps = [
-        ...meta.episodes,
-        DownloadedEpisodeMeta(
-          episode: task.episode,
-          fileName: fileName,
-          downloadedAt: DateTime.now().millisecondsSinceEpoch,
-          filePath: task.filePath ?? '',
-          quality: task.videoQuality,
-          subtitles: task.subtitles,
-        ),
-      ];
-      updatedEps.sort((a, b) {
-        final sa = (int.tryParse(a.sortMap['season'] ?? '0') ?? 0);
-        final sb = (int.tryParse(b.sortMap['season'] ?? '0') ?? 0);
-        if (sa != sb) return sa.compareTo(sb);
-        return (double.tryParse(a.number) ?? 0)
-            .compareTo(double.tryParse(b.number) ?? 0);
-      });
-      meta = DownloadedMediaMeta(
-        episodes: updatedEps,
-        watchedProgress: meta.watchedProgress,
-        media: meta.media ?? task.media,
-        layoutVersion: meta.layoutVersion,
+      final sortMap = task.episode.sortMap;
+      final alreadyExists = meta.episodes.any(
+        (e) => e.number == task.episode.number && _mapsEqual(e.sortMap, sortMap),
       );
-    }
 
-    await metaFile.writeAsString(
-      jsonEncode(meta.toJson(rootPath: root.path)),
-      flush: true,
-    );
-    mediaMetaCache[_cacheKey(task.extensionName, task.mediaTitle)] = meta;
+      if (!alreadyExists) {
+        final updatedEps = [
+          ...meta.episodes,
+          DownloadedEpisodeMeta(
+            episode: task.episode,
+            fileName: fileName,
+            downloadedAt: DateTime.now().millisecondsSinceEpoch,
+            filePath: task.filePath ?? '',
+            quality: task.videoQuality,
+            subtitles: task.subtitles,
+          ),
+        ];
+        updatedEps.sort((a, b) {
+          final sa = (int.tryParse(a.sortMap['season'] ?? '0') ?? 0);
+          final sb = (int.tryParse(b.sortMap['season'] ?? '0') ?? 0);
+          if (sa != sb) return sa.compareTo(sb);
+          return (double.tryParse(a.number) ?? 0)
+              .compareTo(double.tryParse(b.number) ?? 0);
+        });
+        meta = DownloadedMediaMeta(
+          episodes: updatedEps,
+          watchedProgress: meta.watchedProgress,
+          media: meta.media ?? task.media,
+          layoutVersion: meta.layoutVersion,
+        );
+      }
+
+      await _atomicWriteFile(
+        metaFile,
+        jsonEncode(meta.toJson(rootPath: root.path)),
+      );
+      mediaMetaCache[_cacheKey(task.extensionName, task.mediaTitle)] = meta;
+    });
   }
 
   Future<void> setMediaMeta(String ext, String title, OfflineMedia media,
@@ -2181,60 +2845,61 @@ class DownloadController extends GetxController {
       mediaType: mediaType,
     );
 
-    if (mediaType == 'Anime') {
-      final metaFile = File(p.join(mediaDir, 'metadata.json'));
-      DownloadedMediaMeta meta;
-      if (await metaFile.exists()) {
-        try {
-          final raw =
-              jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
-          meta = DownloadedMediaMeta.fromJson(raw, rootPath: root.path);
-        } catch (_) {
+    final metaFile = File(p.join(mediaDir, 'metadata.json'));
+    await _withFileLock(metaFile.path, () async {
+      if (mediaType == 'Anime') {
+        DownloadedMediaMeta meta;
+        if (await metaFile.exists()) {
+          try {
+            final raw =
+                jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+            meta = DownloadedMediaMeta.fromJson(raw, rootPath: root.path);
+          } catch (_) {
+            meta = const DownloadedMediaMeta(episodes: []);
+          }
+        } else {
           meta = const DownloadedMediaMeta(episodes: []);
         }
+
+        meta = DownloadedMediaMeta(
+          episodes: meta.episodes,
+          watchedProgress: meta.watchedProgress,
+          media: media,
+          layoutVersion: meta.layoutVersion,
+        );
+
+        await _atomicWriteFile(
+          metaFile,
+          jsonEncode(meta.toJson(rootPath: root.path)),
+        );
+        mediaMetaCache[_cacheKey(ext, title)] = meta;
       } else {
-        meta = const DownloadedMediaMeta(episodes: []);
-      }
-
-      meta = DownloadedMediaMeta(
-        episodes: meta.episodes,
-        watchedProgress: meta.watchedProgress,
-        media: media,
-        layoutVersion: meta.layoutVersion,
-      );
-
-      await metaFile.writeAsString(
-        jsonEncode(meta.toJson(rootPath: root.path)),
-        flush: true,
-      );
-      mediaMetaCache[_cacheKey(ext, title)] = meta;
-    } else {
-      final metaFile = File(p.join(mediaDir, 'metadata.json'));
-      DownloadedMangaMeta meta;
-      if (await metaFile.exists()) {
-        try {
-          final raw =
-              jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
-          meta = DownloadedMangaMeta.fromJson(raw, rootPath: root.path);
-        } catch (_) {
+        DownloadedMangaMeta meta;
+        if (await metaFile.exists()) {
+          try {
+            final raw =
+                jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+            meta = DownloadedMangaMeta.fromJson(raw, rootPath: root.path);
+          } catch (_) {
+            meta = const DownloadedMangaMeta(chapters: []);
+          }
+        } else {
           meta = const DownloadedMangaMeta(chapters: []);
         }
-      } else {
-        meta = const DownloadedMangaMeta(chapters: []);
+
+        meta = DownloadedMangaMeta(
+          chapters: meta.chapters,
+          media: media,
+          layoutVersion: meta.layoutVersion,
+        );
+
+        await _atomicWriteFile(
+          metaFile,
+          jsonEncode(meta.toJson(rootPath: root.path)),
+        );
+        mangaMetaCache[_cacheKey(ext, title)] = meta;
       }
-
-      meta = DownloadedMangaMeta(
-        chapters: meta.chapters,
-        media: media,
-        layoutVersion: meta.layoutVersion,
-      );
-
-      await metaFile.writeAsString(
-        jsonEncode(meta.toJson(rootPath: root.path)),
-        flush: true,
-      );
-      mangaMetaCache[_cacheKey(ext, title)] = meta;
-    }
+    });
   }
 
   Future<void> _updateGlobalSummary({
@@ -2251,52 +2916,54 @@ class DownloadController extends GetxController {
       rootPath: root.path,
     );
 
-    List<DownloadedMediaSummary> items = [];
-    if (await indexFile.exists()) {
-      try {
-        final raw =
-            jsonDecode(await indexFile.readAsString()) as Map<String, dynamic>;
-        items = (raw['items'] as List<dynamic>? ?? [])
-            .map((e) =>
-                DownloadedMediaSummary.fromJson(e as Map<String, dynamic>))
-            .toList();
-      } catch (e) {
-        items = [];
+    await _withFileLock(indexFile.path, () async {
+      List<DownloadedMediaSummary> items = [];
+      if (await indexFile.exists()) {
+        try {
+          final raw =
+              jsonDecode(await indexFile.readAsString()) as Map<String, dynamic>;
+          items = (raw['items'] as List<dynamic>? ?? [])
+              .map((e) =>
+                  DownloadedMediaSummary.fromJson(e as Map<String, dynamic>))
+              .toList();
+        } catch (e) {
+          items = [];
+        }
       }
-    }
 
-    final index = items.indexWhere(
-      (i) => i.extensionName == extensionName && i.folderName == folderName,
-    );
+      final index = items.indexWhere(
+        (i) => i.extensionName == extensionName && i.folderName == folderName,
+      );
 
-    final summary = DownloadedMediaSummary(
-      title: title,
-      poster: poster,
-      extensionName: extensionName,
-      folderName: folderName,
-      mediaType: mediaType,
-    );
+      final summary = DownloadedMediaSummary(
+        title: title,
+        poster: poster,
+        extensionName: extensionName,
+        folderName: folderName,
+        mediaType: mediaType,
+      );
 
-    if (index != -1) {
-      items[index] = summary;
-    } else {
-      items.add(summary);
-    }
+      if (index != -1) {
+        items[index] = summary;
+      } else {
+        items.add(summary);
+      }
 
-    await indexFile.writeAsString(
-      jsonEncode({'items': items.map((i) => i.toJson()).toList()}),
-      flush: true,
-    );
+      await _atomicWriteFile(
+        indexFile,
+        jsonEncode({'items': items.map((i) => i.toJson()).toList()}),
+      );
 
-    final rxIdx = downloadedMedia.indexWhere(
-      (i) => i.extensionName == extensionName && i.folderName == folderName,
-    );
-    if (rxIdx != -1) {
-      downloadedMedia[rxIdx] = summary;
-    } else {
-      downloadedMedia.add(summary);
-    }
-    downloadedMedia.refresh();
+      final rxIdx = downloadedMedia.indexWhere(
+        (i) => i.extensionName == extensionName && i.folderName == folderName,
+      );
+      if (rxIdx != -1) {
+        downloadedMedia[rxIdx] = summary;
+      } else {
+        downloadedMedia.add(summary);
+      }
+      downloadedMedia.refresh();
+    });
   }
 
   Future<DownloadedMediaSummary?> updateDownloadedMediaMetadata(

@@ -48,6 +48,8 @@ class ActiveDownloadTask {
   VideoLinkType linkType;
   DownloadStatus status;
   double progress;
+  int downloadedBytes;
+  int totalBytes;
   String? filePath;
   String? errorMessage;
   List<t.Track>? subtitles;
@@ -65,6 +67,8 @@ class ActiveDownloadTask {
     required this.linkType,
     this.status = DownloadStatus.queued,
     this.progress = 0.0,
+    this.downloadedBytes = 0,
+    this.totalBytes = 0,
     this.filePath,
     this.errorMessage,
     this.subtitles,
@@ -392,6 +396,9 @@ class ActiveMangaDownloadTask {
   Chapter chapter;
   MangaDownloadStatus status;
   double progress;
+  int completedPages;
+  int totalPages;
+  int downloadedBytes;
   String? errorMessage;
   String? chapterDirPath;
   OfflineMedia? media;
@@ -403,6 +410,9 @@ class ActiveMangaDownloadTask {
     required this.chapter,
     this.status = MangaDownloadStatus.queued,
     this.progress = 0.0,
+    this.completedPages = 0,
+    this.totalPages = 0,
+    this.downloadedBytes = 0,
     this.errorMessage,
     this.chapterDirPath,
     this.media,

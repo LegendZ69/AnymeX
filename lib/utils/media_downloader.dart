@@ -40,6 +40,7 @@ class MediaDownloader {
   final Map<String, String>? headers;
   final String? episodeNumber;
   final bool skipExistingValid;
+  final int chunkCount;
 
   static var httpClient = http.Client();
 
@@ -55,11 +56,16 @@ class MediaDownloader {
     this.concurrentDownloads = 1,
     this.episodeNumber,
     this.skipExistingValid = false,
+    this.chunkCount = 1,
   });
 
   static Future<void> initializeIsolatePool({int poolSize = 6}) async {
     DownloadIsolatePool.configure(poolSize: poolSize);
     await DownloadIsolatePool.instance.initialize();
+  }
+
+  static Future<void> resizeIsolatePool(int poolSize) async {
+    await DownloadIsolatePool.instance.resize(poolSize);
   }
 
   void close() {
@@ -162,6 +168,7 @@ class MediaDownloader {
       concurrentDownloads: concurrentDownloads,
       itemType: itemType,
       skipExistingValid: skipExistingValid,
+      chunkCount: chunkCount,
       onProgress: (progress) {
         onProgress(progress);
       },

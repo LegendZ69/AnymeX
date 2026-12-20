@@ -23,15 +23,14 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
   final List<Map<String, dynamic>> _hlsQueue = [];
   final List<Map<String, dynamic>> _mangaQueue = [];
 
-  bool _isProcessingHls = false;
-  bool _isProcessingManga = false;
   bool _isUiReady = false;
   bool _pendingTap = false;
 
-  Map<String, dynamic>? _activeHlsTask;
-  Map<String, dynamic>? _activeMangaTask;
-  double _hlsProgress = 0.0;
-  double _mangaProgress = 0.0;
+  final Map<String, Map<String, dynamic>> _activeHlsTasks = {};
+  final Map<String, Map<String, dynamic>> _activeMangaTasks = {};
+  final Map<String, double> _hlsProgressByTask = {};
+  final Map<String, double> _mangaProgressByTask = {};
+  int _maxConcurrentTasks = 6;
 
   final Set<String> _cancelledTasks = {};
   final Map<String, Map<String, dynamic>> _completedResults = {};
@@ -103,11 +102,21 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
 
       if (type == 'ADD_HLS') {
         _onNewWork();
+        final requestedConcurrency = payload['concurrentDownloads'] as int?;
+        if (requestedConcurrency != null && requestedConcurrency > 0) {
+          _maxConcurrentTasks = requestedConcurrency.clamp(1, 20);
+          unawaited(MediaDownloader.resizeIsolatePool(_maxConcurrentTasks));
+        }
         _cancelledTasks.remove(taskId);
         _hlsQueue.add(payload);
         _processHlsQueue();
       } else if (type == 'ADD_MANGA') {
         _onNewWork();
+        final requestedConcurrency = payload['concurrentDownloads'] as int?;
+        if (requestedConcurrency != null && requestedConcurrency > 0) {
+          _maxConcurrentTasks = requestedConcurrency.clamp(1, 20);
+          unawaited(MediaDownloader.resizeIsolatePool(_maxConcurrentTasks));
+        }
         _cancelledTasks.remove(taskId);
         _mangaQueue.add(payload);
         _processMangaQueue();
@@ -180,18 +189,22 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
 
     try {
       await mDownloader.download((prog) {
-        _hlsProgress = prog.completed / prog.total;
+        final ratio = prog.total > 0 ? prog.completed / prog.total : 0.0;
+        _hlsProgressByTask[taskId] = ratio;
+        final activeCount = _activeHlsTasks.length + _activeMangaTasks.length;
         FlutterForegroundTask.updateService(
-          notificationTitle: 'Downloading Anime',
+          notificationTitle: activeCount > 1
+              ? 'Downloading $activeCount items'
+              : 'Downloading Anime',
           notificationText:
-              '$fileName: ${(_hlsProgress * 100).toStringAsFixed(0)}%',
+              '$fileName: ${(ratio * 100).toStringAsFixed(0)}%',
         );
 
         _uiSendPort?.send(jsonEncode({
           'type': 'TASK_UPDATE',
           'taskId': taskId,
           'status': 'downloading',
-          'progress': _hlsProgress,
+          'progress': ratio,
           if (prog.bytes != null) 'bytes': prog.bytes,
         }));
       });
@@ -218,52 +231,50 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
     }
   }
 
-  Future<void> _processMangaQueue() async {
-    if (_isProcessingManga || _mangaQueue.isEmpty) return;
-    _isProcessingManga = true;
+  void _processMangaQueue() {
+    while (_mangaQueue.isNotEmpty &&
+        _activeMangaTasks.length < _maxConcurrentTasks) {
+      final task = _mangaQueue.removeAt(0);
+      final taskId = task['taskId'] as String;
 
-    try {
-      while (_mangaQueue.isNotEmpty) {
-        final task = _mangaQueue.removeAt(0);
-        final taskId = task['taskId'] as String;
-
-        if (_cancelledTasks.contains(taskId)) {
-          _cancelledTasks.remove(taskId);
-          continue;
-        }
-
-        _activeMangaTask = task;
-        await _executeMangaTask(task);
-        _activeMangaTask = null;
+      if (_cancelledTasks.contains(taskId)) {
+        _cancelledTasks.remove(taskId);
+        continue;
       }
-    } finally {
-      _isProcessingManga = false;
-      _refreshIdleState();
+
+      _activeMangaTasks[taskId] = task;
+      _mangaProgressByTask[taskId] = 0.0;
+      _executeMangaTask(task).whenComplete(() {
+        _activeMangaTasks.remove(taskId);
+        _mangaProgressByTask.remove(taskId);
+        _processMangaQueue();
+        _refreshIdleState();
+      });
     }
+    _refreshIdleState();
   }
 
-  Future<void> _processHlsQueue() async {
-    if (_isProcessingHls || _hlsQueue.isEmpty) return;
-    _isProcessingHls = true;
+  void _processHlsQueue() {
+    while (_hlsQueue.isNotEmpty &&
+        _activeHlsTasks.length < _maxConcurrentTasks) {
+      final task = _hlsQueue.removeAt(0);
+      final taskId = task['taskId'] as String;
 
-    try {
-      while (_hlsQueue.isNotEmpty) {
-        final task = _hlsQueue.removeAt(0);
-        final taskId = task['taskId'] as String;
-
-        if (_cancelledTasks.contains(taskId)) {
-          _cancelledTasks.remove(taskId);
-          continue;
-        }
-
-        _activeHlsTask = task;
-        await _executeHlsTask(task);
-        _activeHlsTask = null;
+      if (_cancelledTasks.contains(taskId)) {
+        _cancelledTasks.remove(taskId);
+        continue;
       }
-    } finally {
-      _isProcessingHls = false;
-      _refreshIdleState();
+
+      _activeHlsTasks[taskId] = task;
+      _hlsProgressByTask[taskId] = 0.0;
+      _executeHlsTask(task).whenComplete(() {
+        _activeHlsTasks.remove(taskId);
+        _hlsProgressByTask.remove(taskId);
+        _processHlsQueue();
+        _refreshIdleState();
+      });
     }
+    _refreshIdleState();
   }
 
   Future<void> _executeMangaTask(Map<String, dynamic> task) async {
@@ -304,27 +315,34 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
       );
     }).toList();
 
+    final parallelPages = (task['parallelPages'] as int? ?? 6).clamp(1, 16);
     final mDownloader = MediaDownloader(
       taskId: taskId,
       itemType: ItemType.manga,
       pageUrls: pageUrls,
-      concurrentDownloads: 3,
+      concurrentDownloads: parallelPages,
     );
 
     try {
       await mDownloader.download((prog) {
-        _mangaProgress = prog.completed / prog.total;
+        final ratio = prog.total > 0 ? prog.completed / prog.total : 0.0;
+        _mangaProgressByTask[taskId] = ratio;
+        final activeCount = _activeHlsTasks.length + _activeMangaTasks.length;
         FlutterForegroundTask.updateService(
-          notificationTitle: 'Downloading Manga',
+          notificationTitle: activeCount > 1
+              ? 'Downloading $activeCount chapters'
+              : 'Downloading Manga',
           notificationText:
-              '$mediaTitle - $chapterName: ${(_mangaProgress * 100).toStringAsFixed(0)}%',
+              '$mediaTitle - $chapterName: ${(ratio * 100).toStringAsFixed(0)}%',
         );
 
         _uiSendPort?.send(jsonEncode({
           'type': 'MANGA_TASK_UPDATE',
           'taskId': taskId,
           'status': 'downloading',
-          'progress': _mangaProgress,
+          'progress': ratio,
+          'completedPages': prog.completed,
+          'totalPages': prog.total,
           if (prog.bytes != null) 'bytes': prog.bytes,
         }));
       });
@@ -352,12 +370,10 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
   }
 
   bool get _isIdle =>
-      !_isProcessingHls &&
-      !_isProcessingManga &&
       _hlsQueue.isEmpty &&
       _mangaQueue.isEmpty &&
-      _activeHlsTask == null &&
-      _activeMangaTask == null;
+      _activeHlsTasks.isEmpty &&
+      _activeMangaTasks.isEmpty;
 
   void _onNewWork() {
     _idleStopTimer?.cancel();
@@ -409,12 +425,12 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
       _uiSendPort?.send(jsonEncode(msg));
     }
 
-    if (_activeHlsTask != null) {
+    for (final entry in _activeHlsTasks.entries) {
       _uiSendPort?.send(jsonEncode({
         'type': 'TASK_UPDATE',
-        'taskId': _activeHlsTask!['taskId'],
+        'taskId': entry.key,
         'status': 'downloading',
-        'progress': _hlsProgress,
+        'progress': _hlsProgressByTask[entry.key] ?? 0.0,
       }));
     }
     for (var task in _hlsQueue) {
@@ -426,12 +442,12 @@ class BackgroundDownloadTaskHandler extends TaskHandler {
       }));
     }
 
-    if (_activeMangaTask != null) {
+    for (final entry in _activeMangaTasks.entries) {
       _uiSendPort?.send(jsonEncode({
         'type': 'MANGA_TASK_UPDATE',
-        'taskId': _activeMangaTask!['taskId'],
+        'taskId': entry.key,
         'status': 'downloading',
-        'progress': _mangaProgress,
+        'progress': _mangaProgressByTask[entry.key] ?? 0.0,
       }));
     }
     for (var task in _mangaQueue) {

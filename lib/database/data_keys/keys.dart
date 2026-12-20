@@ -416,6 +416,8 @@ enum UISettingsKeys {
 enum DownloadKeys {
   downloadPath,
   concurrentDownloads,
+  parallelSeries,
+  parallelPages,
   saveActiveTasks,
   downloadChunks,
   hlsParallelSegments,

@@ -19,7 +19,9 @@ import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
+import 'package:anymex/screens/downloads/nested_screens/active_downloads/active_downloads.dart';
 import 'package:anymex/screens/downloads/widgets/manga_chapter_download_confirm.dart';
+import 'package:anymex/utils/media_downloader.dart';
 import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
@@ -489,6 +491,32 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
       final downloadedChapters =
           _downloadController.getDownloadedChapters(extName, mediaTitle);
       final isDownloadedTab = selectedViewTab.value == 1;
+      final sTitle =
+          MediaDownloader.sanitizePathSegment(mediaTitle).toLowerCase();
+      final seriesActiveTasks = mediaTitle.trim().isEmpty
+          ? const <ActiveMangaDownloadTask>[]
+          : _downloadController.activeMangaTasks
+              .where((t) =>
+                  t.mediaTitle.toLowerCase() == sTitle &&
+                  (t.status == MangaDownloadStatus.downloading ||
+                      t.status == MangaDownloadStatus.fetchingPages ||
+                      t.status == MangaDownloadStatus.queued))
+              .toList();
+      final seriesDownloadingCount = seriesActiveTasks
+          .where((t) =>
+              t.status == MangaDownloadStatus.downloading ||
+              t.status == MangaDownloadStatus.fetchingPages)
+          .length;
+      final seriesQueuedCount = seriesActiveTasks
+          .where((t) => t.status == MangaDownloadStatus.queued)
+          .length;
+      final seriesInstantSpeed = seriesDownloadingCount > 0
+          ? _downloadController.getSeriesSpeed(
+              mediaTitle: mediaTitle,
+              extensionName: extName.isEmpty ? 'AnymeX' : extName,
+              isManga: true,
+            )
+          : 0.0;
 
       final filtered = _cachedFilteredChapters;
       final chunks = _cachedChunks;
@@ -564,6 +592,59 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                       ],
                     ],
                   ),
+                  if (seriesActiveTasks.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => navigate(() => const ActiveDownloads()),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: context.colors.primary.opaque(0.12),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: context.colors.primary.opaque(0.28),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(HugeIcons.strokeRoundedFlash,
+                                size: 14, color: context.colors.primary),
+                            const SizedBox(width: 6),
+                            AnymeXText(
+                              seriesDownloadingCount > 0
+                                  ? DownloadController.formatSpeed(
+                                      seriesInstantSpeed)
+                                  : 'Queued',
+                              size: 12,
+                              variant: TextVariant.bold,
+                              color: context.colors.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: AnymeXText(
+                                [
+                                  if (seriesDownloadingCount > 0)
+                                    '$seriesDownloadingCount parallel',
+                                  if (seriesQueuedCount > 0)
+                                    '$seriesQueuedCount queued',
+                                ].join(' · '),
+                                size: 11.5,
+                                color: context.colors.onSurface.opaque(0.75),
+                                maxLines: 1,
+                              ),
+                            ),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 16,
+                              color: context.colors.primary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                   if (!isDownloadedTab) ...[
                     const SizedBox(height: 12),
                     Row(
@@ -1598,8 +1679,15 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
             ),
           );
         case DownloadItemStatus.downloading:
+          final chapterSpeed = state.taskId != null
+              ? _downloadController.getTaskSpeed(state.taskId!)
+              : 0.0;
+          final speedSuffix = chapterSpeed > 0
+              ? ' · ${DownloadController.formatSpeed(chapterSpeed)}'
+              : '';
           return Tooltip(
-            message: context.l10n.downloading2(((state.progress * 100).toInt()).toString()),
+            message:
+                '${context.l10n.downloading2(((state.progress * 100).toInt()).toString())}$speedSuffix',
             child: Material(
               color: Colors.transparent,
               child: InkWell(

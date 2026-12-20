@@ -41,6 +41,35 @@ class DownloadSearchController extends GetxController {
   final RxInt selectedScanlatorIndex = 0.obs;
   final RxBool selectByIndex = false.obs;
 
+  final RxBool isSeriesSelectMode = false.obs;
+  final RxBool isQueueingSeriesBatch = false.obs;
+  final RxMap<String, ({DMedia media, Source source})> selectedSeries =
+      <String, ({DMedia media, Source source})>{}.obs;
+
+  static String seriesSelectionKey(DMedia media, Source source) =>
+      '${source.id ?? source.name ?? ''}::${media.url ?? media.title ?? ''}';
+
+  bool isSeriesSelected(DMedia media, Source source) =>
+      selectedSeries.containsKey(seriesSelectionKey(media, source));
+
+  void toggleSeriesSelection(DMedia media, Source source) {
+    final key = seriesSelectionKey(media, source);
+    if (selectedSeries.containsKey(key)) {
+      selectedSeries.remove(key);
+      if (selectedSeries.isEmpty) {
+        isSeriesSelectMode.value = false;
+      }
+    } else {
+      isSeriesSelectMode.value = true;
+      selectedSeries[key] = (media: media, source: source);
+    }
+  }
+
+  void clearSeriesSelection() {
+    selectedSeries.clear();
+    isSeriesSelectMode.value = false;
+  }
+
   List<String> get scanlators {
     return chapters
         .map((c) => c.scanlator?.trim() ?? 'Unknown')
@@ -87,6 +116,7 @@ class DownloadSearchController extends GetxController {
     final sessionId = ++_searchSessionId;
 
     isSearching.value = true;
+    clearSeriesSelection();
     searchResults.clear();
     searchResults.refresh();
     searchingSources.clear();

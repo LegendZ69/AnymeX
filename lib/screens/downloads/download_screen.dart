@@ -11,9 +11,11 @@ import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/screens/anime/widgets/episode_range.dart';
 import 'package:anymex/screens/manga/widgets/scanlators_ranges.dart';
 import 'package:anymex/screens/downloads/nested_screens/active_downloads/active_downloads.dart';
+import 'package:anymex/screens/downloads/widgets/download_permission_dialog.dart';
 import 'package:anymex/screens/downloads/widgets/download_server_selector.dart';
 import 'package:anymex/screens/downloads/widgets/downloaded_media_view.dart';
 import 'package:anymex/screens/downloads/widgets/manga_chapter_download_confirm.dart';
+import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/other_features.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
@@ -245,19 +247,62 @@ class _DownloadScreenState extends State<DownloadScreen> {
       children: [
         NestedHeader(
           title: context.l10n.downloads,
-          action: Container(
-            decoration: BoxDecoration(
-              color: theme.primaryContainer.opaque(0.3),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: IconButton(
-              onPressed: () => navigate(() => const ActiveDownloads()),
-              icon: Icon(
-                HugeIcons.strokeRoundedDownload04,
-                color: theme.primary,
+          action: Obx(() {
+            final dl = Get.find<DownloadController>();
+            final activeCount = dl.activeDownloadingCount;
+            final queuedCount =
+                dl.pendingOrActiveTasks.length + dl.pendingOrActiveMangaTasks.length;
+            final speed = dl.totalActiveSpeed;
+            if (activeCount > 0 || queuedCount > 0) {
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => navigate(() => const ActiveDownloads()),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: theme.primaryContainer.opaque(0.4),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: theme.primary.opaque(0.3)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        activeCount > 0
+                            ? HugeIcons.strokeRoundedFlash
+                            : HugeIcons.strokeRoundedDownload04,
+                        size: 14,
+                        color: theme.primary,
+                      ),
+                      const SizedBox(width: 5),
+                      AnymeXText(
+                        activeCount > 0
+                            ? '${DownloadController.formatSpeed(speed)} · $activeCount'
+                            : '$queuedCount queued',
+                        size: 11.5,
+                        variant: TextVariant.bold,
+                        color: theme.primary,
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            return Container(
+              decoration: BoxDecoration(
+                color: theme.primaryContainer.opaque(0.3),
+                borderRadius: BorderRadius.circular(12),
               ),
-            ),
-          ),
+              child: IconButton(
+                onPressed: () => navigate(() => const ActiveDownloads()),
+                icon: Icon(
+                  HugeIcons.strokeRoundedDownload04,
+                  color: theme.primary,
+                ),
+              ),
+            );
+          }),
         ),
         if (_isCheckingPermissions)
           const Expanded(
@@ -730,6 +775,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
               currentTab: controller.mediaType.value,
               onChanged: (v) {
                 controller.mediaType.value = v;
+                controller.clearSeriesSelection();
                 controller.searchResults.clear();
               },
             ),
@@ -771,6 +817,43 @@ class _DownloadScreenState extends State<DownloadScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
+                if (controller.mediaType.value == 1 &&
+                    controller.searchResults.isNotEmpty) ...[
+                  Tooltip(
+                    message: controller.isSeriesSelectMode.value
+                        ? 'Cancel multi-series selection'
+                        : 'Select multiple series to download in parallel',
+                    child: AnymexOnTap(
+                      onTap: () {
+                        if (controller.isSeriesSelectMode.value) {
+                          controller.clearSeriesSelection();
+                        } else {
+                          controller.isSeriesSelectMode.value = true;
+                        }
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: controller.isSeriesSelectMode.value
+                              ? theme.primary.opaque(0.2)
+                              : theme.surfaceContainer.opaque(0.3),
+                          borderRadius: BorderRadius.circular(14),
+                          border: controller.isSeriesSelectMode.value
+                              ? Border.all(color: theme.primary.opaque(0.5))
+                              : null,
+                        ),
+                        child: Icon(
+                          controller.isSeriesSelectMode.value
+                              ? Icons.close_rounded
+                              : Icons.checklist_rounded,
+                          color: theme.primary,
+                          size: 20,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
                 AnymexOnTap(
                   onTap: () => _showExtensionSelector(context, controller),
                   child: Container(
@@ -810,6 +893,53 @@ class _DownloadScreenState extends State<DownloadScreen> {
           Expanded(
             child: _buildSearchResults(context, controller),
           ),
+          if (controller.mediaType.value == 1 &&
+              controller.selectedSeries.isNotEmpty)
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: AnymexOnTap(
+                  onTap: controller.isQueueingSeriesBatch.value
+                      ? null
+                      : () => _startParallelSeriesDownload(context, controller),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    decoration: BoxDecoration(
+                      color: theme.primary,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (controller.isQueueingSeriesBatch.value)
+                          SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: theme.onPrimary,
+                            ),
+                          )
+                        else
+                          Icon(HugeIcons.strokeRoundedFlash,
+                              size: 18, color: theme.onPrimary),
+                        const SizedBox(width: 8),
+                        AnymeXText(
+                          controller.isQueueingSeriesBatch.value
+                              ? 'Queueing ${controller.selectedSeries.length} series...'
+                              : 'Download ${controller.selectedSeries.length} Series in Parallel',
+                          size: 14.5,
+                          variant: TextVariant.bold,
+                          color: theme.onPrimary,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
         ],
       );
     });
@@ -926,42 +1056,98 @@ class _DownloadScreenState extends State<DownloadScreen> {
                 itemCount: medias.length,
                 itemBuilder: (context, mIndex) {
                   final media = medias[mIndex];
-                  return AnymexOnTap(
-                    onTap: () => controller.fetchDetail(media, source),
-                    child: Container(
-                      width: 120,
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      decoration: BoxDecoration(
-                        color: theme.surfaceContainer.opaque(0.3),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: theme.outline.opaque(0.15)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: ClipRRect(
-                              borderRadius: const BorderRadius.vertical(
-                                  top: Radius.circular(12)),
-                              child: AnymeXImage(
-                                imageUrl: media.cover ?? '',
-                                width: double.infinity,
-                                fit: BoxFit.cover,
-                                radius: 0,
-                              ),
+                  return Obx(() {
+                    final isMangaMode = controller.mediaType.value == 1;
+                    final selectMode = controller.isSeriesSelectMode.value;
+                    final isSelected = isMangaMode &&
+                        controller.isSeriesSelected(media, source);
+                    return GestureDetector(
+                      onLongPress: isMangaMode
+                          ? () =>
+                              controller.toggleSeriesSelection(media, source)
+                          : null,
+                      child: AnymexOnTap(
+                        onTap: () {
+                          if (isMangaMode && selectMode) {
+                            controller.toggleSeriesSelection(media, source);
+                          } else {
+                            controller.fetchDetail(media, source);
+                          }
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          width: 120,
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? theme.primaryContainer.opaque(0.35)
+                                : theme.surfaceContainer.opaque(0.3),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected
+                                  ? theme.primary
+                                  : theme.outline.opaque(0.15),
+                              width: isSelected ? 1.8 : 1.0,
                             ),
                           ),
-                          Padding(
-                            padding: const EdgeInsets.all(8.0),
-                            child: AnymeXText(media.title ?? 'Unknown',
-                                variant: TextVariant.semiBold,
-                                size: 12,
-                                maxLines: 2),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: const BorderRadius.vertical(
+                                          top: Radius.circular(11)),
+                                      child: AnymeXImage(
+                                        imageUrl: media.cover ?? '',
+                                        width: double.infinity,
+                                        fit: BoxFit.cover,
+                                        radius: 0,
+                                      ),
+                                    ),
+                                    if (isMangaMode && selectMode)
+                                      Positioned(
+                                        top: 6,
+                                        right: 6,
+                                        child: Container(
+                                          width: 22,
+                                          height: 22,
+                                          decoration: BoxDecoration(
+                                            shape: BoxShape.circle,
+                                            color: isSelected
+                                                ? theme.primary
+                                                : Colors.black
+                                                    .withOpacity(0.55),
+                                            border: Border.all(
+                                              color: Colors.white,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                          child: isSelected
+                                              ? Icon(Icons.check_rounded,
+                                                  size: 14,
+                                                  color: theme.onPrimary)
+                                              : null,
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.all(8.0),
+                                child: AnymeXText(media.title ?? 'Unknown',
+                                    variant: TextVariant.semiBold,
+                                    size: 12,
+                                    maxLines: 2),
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
-                  );
+                    );
+                  });
                 },
               ),
             ),
@@ -969,6 +1155,36 @@ class _DownloadScreenState extends State<DownloadScreen> {
         );
       },
     );
+  }
+
+  Future<void> _startParallelSeriesDownload(
+    BuildContext context,
+    DownloadSearchController controller,
+  ) async {
+    if (!await DownloadPermissionDialog.checkAndPrompt(context)) {
+      return;
+    }
+    final items = controller.selectedSeries.values.toList();
+    if (items.isEmpty) return;
+
+    controller.isQueueingSeriesBatch.value = true;
+    try {
+      final dl = Get.find<DownloadController>();
+      final result = await dl.enqueueMangaSeriesBatch(items: items);
+      controller.clearSeriesSelection();
+      if (result.queuedChapters > 0) {
+        final failedSuffix = result.failedSeries > 0
+            ? ' (${result.failedSeries} failed)'
+            : '';
+        snackBar(
+          'Queued ${result.queuedChapters} chapters across ${result.queuedSeries} series in parallel$failedSuffix',
+        );
+      } else {
+        snackBar('No new chapters to download for selected series');
+      }
+    } finally {
+      controller.isQueueingSeriesBatch.value = false;
+    }
   }
 
   Widget _buildEpisodeStep(

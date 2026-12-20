@@ -1,4 +1,5 @@
 import 'package:anymex/l10n/l10n_extension.dart';
+import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
@@ -123,6 +124,16 @@ class MangaChapterDownloadConfirm extends StatelessWidget {
                   label: context.l10n.location,
                   value: 'AnymeX/Downloads/Manga',
                 ),
+                if (Get.isRegistered<Settings>()) ...[
+                  const SizedBox(height: 12),
+                  _buildInfoRow(
+                    theme: theme,
+                    icon: HugeIcons.strokeRoundedFlash,
+                    label: 'Parallel Speed',
+                    value:
+                        '${Get.find<Settings>().concurrentDownloads.value} chs · ${Get.find<Settings>().parallelPages.value} pages/ch · ${Get.find<Settings>().parallelSeries.value} series',
+                  ),
+                ],
               ],
             ),
           ),

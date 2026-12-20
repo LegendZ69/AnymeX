@@ -71,36 +71,86 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
         }
         final groups = groupsMap.values.toList();
 
-        double totalActiveSpeed = 0.0;
-        for (final t in tasks) {
-          if (t.isDownloading) {
-            totalActiveSpeed += controller.getTaskSpeed(t.taskId);
-          }
-        }
+        final activeCount = tasks.where((t) => t.isDownloading).length;
+        final activeSeriesCount =
+            groups.where((g) => g.downloadingCount > 0).length;
+        final totalActiveSpeed = controller.totalActiveSpeed;
+        final canPauseAll =
+            tasks.any((t) => t.isDownloading || t.isQueued);
+        final canResumeAll = !canPauseAll && tasks.any((t) => t.isPaused);
 
         Widget? headerAction;
-        if (totalActiveSpeed > 0) {
-          headerAction = Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: theme.primary.opaque(0.15),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: theme.primary.opaque(0.2)),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(HugeIcons.strokeRoundedFlash,
-                    size: 13, color: theme.primary),
-                const SizedBox(width: 5),
-                AnymeXText(
-                  DownloadController.formatSpeed(totalActiveSpeed),
-                  size: 11,
-                  variant: TextVariant.bold,
-                  color: theme.primary,
+        if (activeCount > 0 || canPauseAll || canResumeAll) {
+          headerAction = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (activeCount > 0)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: theme.primary.opaque(0.15),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: theme.primary.opaque(0.25)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(HugeIcons.strokeRoundedFlash,
+                          size: 13, color: theme.primary),
+                      const SizedBox(width: 4),
+                      AnymeXText(
+                        DownloadController.formatSpeed(totalActiveSpeed),
+                        size: 11,
+                        variant: TextVariant.bold,
+                        color: theme.primary,
+                      ),
+                      if (activeCount > 1 || activeSeriesCount > 1) ...[
+                        const SizedBox(width: 6),
+                        AnymeXText(
+                          activeSeriesCount > 1
+                              ? '· $activeSeriesCount series · $activeCount active'
+                              : '· $activeCount active',
+                          size: 10.5,
+                          variant: TextVariant.semiBold,
+                          color: theme.primary.opaque(0.85),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              if (canPauseAll || canResumeAll) ...[
+                const SizedBox(width: 6),
+                Tooltip(
+                  message: canPauseAll ? 'Pause all' : 'Resume all',
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      if (canPauseAll) {
+                        controller.pauseAllDownloads();
+                      } else {
+                        controller.resumeAllDownloads();
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(
+                        color: theme.primaryContainer.opaque(0.35),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: theme.primary.opaque(0.2)),
+                      ),
+                      child: Icon(
+                        canPauseAll
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        size: 15,
+                        color: theme.primary,
+                      ),
+                    ),
+                  ),
                 ),
               ],
-            ),
+            ],
           );
         }
 
@@ -180,11 +230,10 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
 
     final activeDownloadingTasks =
         group.tasks.where((t) => t.isDownloading).toList();
-    double groupAvgSpeed = 0.0;
+    double groupInstantSpeed = 0.0;
     if (activeDownloadingTasks.isNotEmpty) {
-      final sum = activeDownloadingTasks.fold<double>(
+      groupInstantSpeed = activeDownloadingTasks.fold<double>(
           0.0, (acc, t) => acc + controller.getTaskSpeed(t.taskId));
-      groupAvgSpeed = sum / activeDownloadingTasks.length;
     }
 
     final hasPausedOnly = group.canResumeAny && !group.canPauseAny;
@@ -350,7 +399,10 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
                                     const SizedBox(width: 4),
                                     AnymeXText(
                                       isGroupDownloading
-                                          ? '${DownloadController.formatSpeed(groupAvgSpeed)} avg'
+                                          ? (activeDownloadingTasks.length > 1
+                                              ? '${DownloadController.formatSpeed(groupInstantSpeed)} · ${activeDownloadingTasks.length} parallel'
+                                              : DownloadController.formatSpeed(
+                                                  groupInstantSpeed))
                                           : (hasPausedOnly
                                               ? 'Paused'
                                               : (group.tasks
@@ -419,6 +471,31 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
                                           size: 16, color: theme.primary),
                                     ),
                                   ),
+                                if (group.failedCount > 0) ...[
+                                  const SizedBox(width: 6),
+                                  Tooltip(
+                                    message: 'Retry failed',
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () =>
+                                          controller.retryFailedTasksForSeries(
+                                        mediaTitle: group.mediaTitle,
+                                        extensionName: group.extensionName,
+                                        isManga: group.isManga,
+                                      ),
+                                      child: Container(
+                                        padding: const EdgeInsets.all(8),
+                                        decoration: BoxDecoration(
+                                          color: theme.tertiaryContainer
+                                              .opaque(0.35),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Icon(Icons.refresh_rounded,
+                                            size: 16, color: theme.tertiary),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(width: 6),
                                 GestureDetector(
                                   behavior: HitTestBehavior.opaque,
@@ -536,10 +613,21 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
       statusColor = theme.tertiary;
       statusLabel = context.l10n.needsServerSelection;
       statusIcon = Icons.dns_rounded;
+    } else if (task.isFetchingPages) {
+      statusColor = theme.primary;
+      statusLabel = 'Fetching pages...';
+      statusIcon = Icons.cloud_sync_rounded;
     } else if (task.isDownloading) {
-      statusLabel = task.isManga
-          ? context.l10n.downloadingStatus
-          : '${(task.progress * 100).toStringAsFixed(0)}%';
+      final pct = '${(task.progress * 100).toStringAsFixed(0)}%';
+      if (task.isManga) {
+        statusLabel = task.totalPages > 0
+            ? '${task.completedPages}/${task.totalPages} · $pct'
+            : pct;
+      } else {
+        statusLabel = task.downloadedBytes > 0
+            ? '$pct · ${DownloadController.formatBytes(task.downloadedBytes)}'
+            : pct;
+      }
       statusIcon = Icons.downloading_rounded;
     } else if (task.isPaused) {
       statusColor = theme.tertiary;
@@ -671,7 +759,8 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
             ],
           ),
           const SizedBox(height: 8),
-          if (task.status == DownloadStatus.fetchingServer) ...[
+          if (task.status == DownloadStatus.fetchingServer ||
+              task.isFetchingPages) ...[
             ClipRRect(
               borderRadius: BorderRadius.circular(3),
               child: LinearProgressIndicator(
@@ -718,7 +807,7 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
                 variant: TextVariant.semiBold,
               ),
               const Spacer(),
-              if (task.isDownloading)
+              if (task.isDownloading && !task.isFetchingPages)
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
@@ -741,6 +830,27 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
                     ],
                   ),
                 ),
+              if (task.isFailed &&
+                  (task.isManga ||
+                      !(task.errorMessage?.contains('matching quality') ??
+                          false))) ...[
+                const SizedBox(width: 6),
+                GestureDetector(
+                  onTap: () => controller.retryTask(task.taskId),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: theme.primary.opaque(0.18),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: AnymeXText('Retry',
+                        size: 10.5,
+                        color: theme.primary,
+                        variant: TextVariant.bold),
+                  ),
+                ),
+              ],
               if (!task.isManga &&
                   task.status == DownloadStatus.awaitingServerSelection) ...[
                 const SizedBox(width: 6),
@@ -1061,12 +1171,17 @@ class _UnifiedTask {
   final String extensionName;
   final String displayId;
   final double progress;
+  final int completedPages;
+  final int totalPages;
+  final int downloadedBytes;
+  final int totalBytes;
   final String? errorMessage;
   final bool isManga;
   final String qualityOrStatus;
   final OfflineMedia? media;
 
   final bool isDownloading;
+  final bool isFetchingPages;
   final bool isPaused;
   final bool isCompleted;
   final bool isFailed;
@@ -1082,12 +1197,17 @@ class _UnifiedTask {
         extensionName = task.extensionName,
         displayId = task.episodeDisplayId,
         progress = task.progress,
+        completedPages = 0,
+        totalPages = 0,
+        downloadedBytes = task.downloadedBytes,
+        totalBytes = task.totalBytes,
         errorMessage = task.errorMessage,
         isManga = false,
         qualityOrStatus = task.videoQuality,
         status = task.status,
         media = task.media,
         isDownloading = task.status == DownloadStatus.downloading,
+        isFetchingPages = false,
         isPaused = task.status == DownloadStatus.paused,
         isCompleted = task.status == DownloadStatus.completed,
         isFailed = task.status == DownloadStatus.failed,
@@ -1102,15 +1222,20 @@ class _UnifiedTask {
         extensionName = task.extensionName,
         displayId = task.chapterDisplay,
         progress = task.progress,
+        completedPages = task.completedPages,
+        totalPages = task.totalPages,
+        downloadedBytes = task.downloadedBytes,
+        totalBytes = 0,
         errorMessage = task.errorMessage,
         isManga = true,
         qualityOrStatus = task.status == MangaDownloadStatus.fetchingPages
-            ? Get.context!.l10n.pagesLabel
-            : Get.context!.l10n.imagesLabel,
+            ? (Get.context?.l10n.pagesLabel ?? 'Pages')
+            : (Get.context?.l10n.imagesLabel ?? 'Images'),
         status = null,
         media = task.media,
         isDownloading = task.status == MangaDownloadStatus.downloading ||
             task.status == MangaDownloadStatus.fetchingPages,
+        isFetchingPages = task.status == MangaDownloadStatus.fetchingPages,
         isPaused = task.status == MangaDownloadStatus.paused,
         isCompleted = task.status == MangaDownloadStatus.completed,
         isFailed = task.status == MangaDownloadStatus.failed,

@@ -1064,11 +1064,40 @@ abstract final class SettingsRegistry {
           searchTags: ['default storage'],
         ),
         SettingItem(
+          title: 'Parallel Series',
+          category: 'Downloads',
+          section: 'Concurrency & Limits',
+          icon: Icons.collections_bookmark_rounded,
+          searchTags: [
+            'parallel series',
+            'simultaneous series',
+            'batch',
+            'speed',
+          ],
+        ),
+        SettingItem(
           title: 'Global Concurrency Limit',
           category: 'Downloads',
           section: 'Concurrency & Limits',
           icon: Iconsax.arrow_right_1,
-          searchTags: ['parallel tasks', 'simultaneous downloads'],
+          searchTags: [
+            'parallel tasks',
+            'parallel chapters',
+            'simultaneous downloads',
+            'speed',
+          ],
+        ),
+        SettingItem(
+          title: 'Parallel Pages per Chapter',
+          category: 'Downloads',
+          section: 'Concurrency & Limits',
+          icon: Icons.burst_mode_rounded,
+          searchTags: [
+            'parallel pages',
+            'manga speed',
+            'instant speed',
+            'threads',
+          ],
         ),
         SettingItem(
           title: 'HLS Parallel Segments',
