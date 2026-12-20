@@ -4,6 +4,7 @@ import 'package:anymex/database/database.dart';
 import 'package:anymex/widgets/common/anymex_pills.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
+import 'package:anymex/screens/extensions/ExtensionChecker/extension_checker_page.dart';
 import 'package:anymex/screens/extensions/ExtensionList.dart';
 import 'package:anymex/screens/extensions/ExtensionTesting/extension_test_page.dart';
 import 'package:anymex/screens/other_features.dart';
@@ -102,6 +103,10 @@ class _ExtensionScreenState extends State<ExtensionScreen>
               subtitle: context.l10n.managePluginsSources,
               actions: [
                 HeaderActionButton(
+                  icon: Icons.fact_check_outlined,
+                  onTap: () => navigate(() => const ExtensionCheckerPage()),
+                ),
+                HeaderActionButton(
                   icon: HugeIcons.strokeRoundedPlug01,
                   onTap: () => navigate(() => const SettingsAddons()),
                 ),
@@ -125,6 +130,18 @@ class _ExtensionScreenState extends State<ExtensionScreen>
             action: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                IconButton(
+                  icon: Icon(Icons.fact_check_outlined,
+                      color: theme.primary, size: 20),
+                  onPressed: () =>
+                      navigate(() => const ExtensionCheckerPage()),
+                  tooltip: 'Extension Checker & History',
+                  style: IconButton.styleFrom(
+                    padding: const EdgeInsets.all(6),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+                const SizedBox(width: 4),
                 IconButton(
                   icon: Icon(HugeIcons.strokeRoundedPlug01,
                       color: theme.primary, size: 20),
@@ -193,6 +210,11 @@ class _ExtensionScreenState extends State<ExtensionScreen>
                   title: context.l10n.extensions,
                   subtitle: context.l10n.managePluginsSources,
                   actions: [
+                    HeaderActionButton(
+                      icon: Icons.fact_check_outlined,
+                      onTap: () =>
+                          navigate(() => const ExtensionCheckerPage()),
+                    ),
                     HeaderActionButton(
                       icon: HugeIcons.strokeRoundedPlug01,
                       onTap: () => navigate(() => const SettingsAddons()),

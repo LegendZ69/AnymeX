@@ -10,6 +10,8 @@ import 'package:anymex/screens/anime/watch/controls/themes/setup/player_control_
 import 'package:anymex/screens/manga/details_page.dart';
 import 'package:anymex/screens/profile/compatibility/compatibility_result_page.dart';
 import 'package:anymex/screens/watchium/watchium_page.dart';
+import 'package:anymex/screens/extensions/ExtensionChecker/extension_checker_page.dart';
+import 'package:anymex/services/extensions/extension_checker_service.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/logger.dart';
@@ -48,6 +50,14 @@ class Deeplink {
 
     if (_isKoharuDeepLink(uri)) {
       await KoharuController.to.handleDeepLink(uri);
+      return;
+    }
+
+    if (_isExtensionCheckerDeepLink(uri)) {
+      await ExtensionCheckerController.to.handleDeepLinkAction(
+        uri,
+        openCheckerScreen: () => navigate(() => const ExtensionCheckerPage()),
+      );
       return;
     }
 
@@ -642,6 +652,14 @@ class Deeplink {
         showWatchiumServerSheet(context: Get.context!, content: content);
       }
     }
+  }
+
+  static bool _isExtensionCheckerDeepLink(Uri uri) {
+    if (uri.scheme.toLowerCase() != 'anymex') return false;
+    final host = uri.host.toLowerCase();
+    if (host == 'extensions') return true;
+    final segments = _compactSegments(uri.pathSegments);
+    return segments.isNotEmpty && segments.first.toLowerCase() == 'extensions';
   }
 
   static bool _isAnimatchDeepLink(Uri uri) {
