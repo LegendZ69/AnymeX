@@ -269,7 +269,10 @@ class CloudStreamExtensions extends Extension {
       if (source.pluginUrl == null || source.pluginUrl!.isEmpty) {
         final normName = _normalizeName(source.name);
         final normInternalName = _normalizeName(source.internalName);
-        final repoMatch = availableAnimeExtensions.value.whereType<CloudStreamSource>().firstWhereOrNull((s) {
+        final repoMatch = [
+          ...getRawAvailableRx(ItemType.anime).value,
+          ...availableAnimeExtensions.value,
+        ].whereType<CloudStreamSource>().firstWhereOrNull((s) {
           final sNormName = _normalizeName(s.name);
           final sNormInternalName = _normalizeName(s.internalName);
           return sNormName == normName ||

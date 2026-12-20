@@ -417,7 +417,7 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             iconUrl: rawIconUrl.startsWith('http')
                 ? rawIconUrl
                 : "$baseIconUrl/icon/${map['pkg']}.png",
-          ),
+          )..managerId = 'aniyomi-desktop',
         );
       }
 
@@ -782,7 +782,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
     var aSource = source as ASource;
     if (aSource.apkUrl == null || aSource.apkUrl!.isEmpty) {
       final type = aSource.itemType ?? ItemType.anime;
-      final available = getAvailableRx(type).value.whereType<ASource>();
+      final available = [
+        ...getRawAvailableRx(type).value.whereType<ASource>(),
+        ...getAvailableRx(type).value.whereType<ASource>(),
+      ];
       final repoMatch = available.firstWhereOrNull((s) =>
           (s.pkgName != null && s.pkgName == aSource.pkgName) ||
           s.id == aSource.id ||
@@ -791,6 +794,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         aSource.apkName = repoMatch.apkName;
         aSource.iconUrl = repoMatch.iconUrl;
         aSource.repo = repoMatch.repo;
+        if (repoMatch.version != null && repoMatch.version!.isNotEmpty) {
+          aSource.versionLast = repoMatch.version;
+          aSource.hasUpdate = true;
+        }
       }
     }
 

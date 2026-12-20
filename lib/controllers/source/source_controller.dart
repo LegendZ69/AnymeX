@@ -12,6 +12,7 @@ import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/models/Service/base_service.dart';
 import 'package:anymex/screens/search/source_search_page.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_extension_manager.dart';
+import 'package:anymex/utils/extension_matching.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/logger.dart';
@@ -622,24 +623,13 @@ class SourceController extends GetxController implements BaseService {
     final type = source.itemType;
     if (type == null) return false;
     final availableList = getAvailableExtensions(type);
-    final pkgName = source is ASource ? source.pkgName : null;
-    final available = availableList.firstWhereOrNull((s) {
-      if (s.runtimeType != source.runtimeType) return false;
-      if (pkgName != null &&
-          pkgName.isNotEmpty &&
-          s is ASource &&
-          s.pkgName == pkgName) {
+    for (final s in availableList) {
+      if (!isSameExtensionSource(source, s)) continue;
+      if (isExtensionNewerVersion(source.version, s.version)) {
         return true;
       }
-      if (s.id?.toString() == source.id?.toString() &&
-          s.id != null &&
-          s.id!.isNotEmpty) {
-        return true;
-      }
-      return s.name != null && s.name!.isNotEmpty && s.name == source.name;
-    });
-    if (available == null) return false;
-    return isExtensionNewerVersion(source.version, available.version);
+    }
+    return false;
   }
 
   Future<void> checkBridgeUpdate() async {

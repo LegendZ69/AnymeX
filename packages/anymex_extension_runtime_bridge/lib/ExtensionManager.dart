@@ -200,6 +200,10 @@ class ExtensionManager extends GetxController {
               manager.getAvailableRx(type),
               (_) => _scheduleAggregatedUpdate(type),
             ),
+            ever(
+              manager.getRawAvailableRx(type),
+              (_) => _scheduleAggregatedUpdate(type),
+            ),
           ]);
         }
       }
@@ -254,13 +258,55 @@ class ExtensionManager extends GetxController {
     }
   }
 
+  static String _sourceAggregateKey(Source s) {
+    final normRepo =
+        (s.repo ?? '').trim().toLowerCase().replaceAll(RegExp(r'/+$'), '');
+    if (s is ASource && (s.pkgName?.isNotEmpty ?? false)) {
+      return '${s.runtimeType}|pkg:${s.pkgName}|id:${s.id ?? ''}|repo:$normRepo';
+    }
+    if (s is PackagedSource && (s.pkgName?.isNotEmpty ?? false)) {
+      return '${s.runtimeType}|pkg:${s.pkgName}|id:${s.id ?? ''}|repo:$normRepo';
+    }
+    if (s is CloudStreamSource) {
+      return '${s.runtimeType}|in:${s.internalName ?? ''}|id:${s.id ?? ''}|repo:$normRepo';
+    }
+    return '${s.runtimeType}|mgr:${s.managerId ?? ''}|id:${s.id ?? ''}|name:${s.name ?? ''}|lang:${s.lang ?? ''}|repo:$normRepo';
+  }
+
+  static List<Source> collectAvailableForManager(
+    Extension manager,
+    ItemType type,
+  ) {
+    final raw = manager.getRawAvailableRx(type).value;
+    final available = manager.getAvailableRx(type).value;
+    if (raw.isEmpty) return available;
+    if (available.isEmpty) return raw;
+
+    final merged = <Source>[];
+    final seen = <String>{};
+    for (final source in raw) {
+      final key = _sourceAggregateKey(source);
+      if (seen.add(key)) {
+        merged.add(source);
+      }
+    }
+    for (final source in available) {
+      final key = _sourceAggregateKey(source);
+      if (seen.add(key)) {
+        merged.add(source);
+      }
+    }
+    return merged;
+  }
+
   void _updateAggregatedLists(ItemType type) {
     final enabledManagers =
         managers.where((m) => isManagerEnabled(m.id)).toList();
     final installedList =
         enabledManagers.expand((m) => m.getInstalledRx(type).value).toList();
-    final availableList =
-        enabledManagers.expand((m) => m.getAvailableRx(type).value).toList();
+    final availableList = enabledManagers
+        .expand((m) => collectAvailableForManager(m, type))
+        .toList();
 
     switch (type) {
       case ItemType.anime:

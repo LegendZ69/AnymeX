@@ -38,20 +38,20 @@ class MangayomiExtensions extends Extension {
 
   @override
   Future<void> fetchAnimeExtensions() async {
-    final res = await _fetchExtensions(ItemType.anime);
-    _detectUpdates(res, ItemType.anime);
+    await _fetchExtensions(ItemType.anime);
+    _detectUpdates(getRawAvailableRx(ItemType.anime).value, ItemType.anime);
   }
 
   @override
   Future<void> fetchMangaExtensions() async {
-    final res = await _fetchExtensions(ItemType.manga);
-    _detectUpdates(res, ItemType.manga);
+    await _fetchExtensions(ItemType.manga);
+    _detectUpdates(getRawAvailableRx(ItemType.manga).value, ItemType.manga);
   }
 
   @override
   Future<void> fetchNovelExtensions() async {
-    final res = await _fetchExtensions(ItemType.novel);
-    _detectUpdates(res, ItemType.novel);
+    await _fetchExtensions(ItemType.novel);
+    _detectUpdates(getRawAvailableRx(ItemType.novel).value, ItemType.novel);
   }
 
   Future<List<Source>> fetchExtensions(ItemType type) async {
@@ -280,6 +280,14 @@ class MangayomiExtensions extends Extension {
         (body, repoUrl, type, id),
       );
 
+      final rawRx = getRawAvailableRx(type);
+      final mergedRaw = {
+        for (final s in rawRx.value) s.id: s,
+        for (final s in parsed) s.id: s,
+      }.values.toList(growable: false);
+      rawRx.value = List.unmodifiable(mergedRaw);
+      saveCachedSources(type, mergedRaw, raw: true);
+
       final rx = getAvailableRx(type);
       final existing = rx.value;
 
@@ -289,6 +297,7 @@ class MangayomiExtensions extends Extension {
       }.values.toList(growable: false);
 
       rx.value = List.unmodifiable(merged);
+      saveCachedSources(type, merged);
       getReposRx(type).value = updatedRepos;
     } catch (e) {
       Logger.log("Failed to add repo $repoUrl: $e");

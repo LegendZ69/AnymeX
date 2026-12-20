@@ -7,6 +7,7 @@ import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/screens/extensions/ExtensionList.dart';
 import 'package:anymex/screens/extensions/ExtensionSettings/ExtensionSettings.dart';
+import 'package:anymex/utils/extension_matching.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/language.dart';
 import 'package:anymex/utils/logger.dart';
@@ -28,6 +29,7 @@ class ExtensionListTileWidget extends StatefulWidget {
   final ItemType mediaType;
   final VoidCallback? onUpdate;
   final String? resolvedRepoUrl;
+  final bool showInstalledBadge;
 
   const ExtensionListTileWidget({
     super.key,
@@ -35,6 +37,7 @@ class ExtensionListTileWidget extends StatefulWidget {
     required this.mediaType,
     this.onUpdate,
     this.resolvedRepoUrl,
+    this.showInstalledBadge = false,
   });
 
   @override
@@ -44,6 +47,15 @@ class ExtensionListTileWidget extends StatefulWidget {
 
 class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
   bool _isLoading = false;
+
+  Source? _findInstalledMatch() {
+    final list = switch (widget.mediaType) {
+      ItemType.manga => sourceController.installedMangaExtensions,
+      ItemType.anime => sourceController.installedExtensions,
+      ItemType.novel => sourceController.installedNovelExtensions,
+    };
+    return findMatchingInstalledSource(widget.source, list);
+  }
 
   Future<void> _handleInstall() async {
     if (_isLoading) return;
@@ -63,9 +75,10 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
     if (_isLoading) return;
     _setLoading(true);
     try {
-      final manager = getSourceManager(widget.source);
-      await manager.updateSource(widget.source);
-      await sourceController.refreshSourceState(widget.source);
+      final target = _findInstalledMatch() ?? widget.source;
+      final manager = getSourceManager(target);
+      await manager.updateSource(target);
+      await sourceController.refreshSourceState(target);
       widget.onUpdate?.call();
     } catch (e) {
       Logger.i(e.toString());
@@ -77,9 +90,10 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
   Future<void> _handleUninstall() async {
     _setLoading(true);
     try {
-      Logger.i("Uninstalling => ${widget.source.id}");
-      await widget.source.uninstall();
-      await sourceController.refreshSourceState(widget.source);
+      final target = _findInstalledMatch() ?? widget.source;
+      Logger.i("Uninstalling => ${target.id}");
+      await target.uninstall();
+      await sourceController.refreshSourceState(target);
       widget.onUpdate?.call();
     } catch (e) {
       Logger.i("Uninstall Failed => ${e.toString()}");
@@ -93,7 +107,7 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
   }
 
   Future<void> _handleOpenSettings() async {
-    final source = widget.source;
+    final source = _findInstalledMatch() ?? widget.source;
     if (source is CloudStreamSource && source.hasSettings) {
       await CloudStreamSourceMethods(source).openNativeSettings();
     } else {
@@ -101,22 +115,14 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
     }
   }
 
-  bool get _isInstalled {
-    final list = switch (widget.mediaType) {
-      ItemType.manga => sourceController.installedMangaExtensions,
-      ItemType.anime => sourceController.installedExtensions,
-      ItemType.novel => sourceController.installedNovelExtensions,
-    };
-    return list.any((e) => e.id == widget.source.id);
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = context.colors;
-    final updateAvailable = sourceController.extensionHasUpdate(widget.source);
 
-    Widget buildMainIcon() {
-      final iconUrl = widget.source.iconUrl ?? '';
+    Widget buildMainIcon(Source source) {
+      final primaryIcon = source.iconUrl ?? '';
+      final iconUrl =
+          primaryIcon.isNotEmpty ? primaryIcon : (widget.source.iconUrl ?? '');
       if (iconUrl.isEmpty) {
         return Container(
           height: 50,
@@ -135,8 +141,8 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
       );
     }
 
-    Widget buildManagerBadge() {
-      final badgeUrl = widget.source.managerIcon;
+    Widget buildManagerBadge(Source source) {
+      final badgeUrl = source.managerIcon;
 
       return Container(
         height: 19,
@@ -164,20 +170,31 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
       );
     }
 
-    final version =
-        (widget.source.version ?? 'Unknown').toLowerCase().startsWith('v')
-            ? (widget.source.version ?? 'Unknown')
-            : 'v${widget.source.version ?? 'Unknown'}';
-
     return Obx(() {
-      final isInstalled = _isInstalled;
+      final installedMatch = _findInstalledMatch();
+      final isInstalled = installedMatch != null;
+      final effectiveSource = installedMatch ?? widget.source;
+      final updateAvailable =
+          isInstalled && sourceController.extensionHasUpdate(effectiveSource);
+      final rawVersion = effectiveSource.version ?? 'Unknown';
+      final version = rawVersion.toLowerCase().startsWith('v')
+          ? rawVersion
+          : 'v$rawVersion';
       final showRepoBadge = Get.isRegistered<Settings>() &&
           Get.find<Settings>().showExtensionRepoBadge.value;
       final repoUrl = (widget.source.repo?.trim().isNotEmpty ?? false)
           ? widget.source.repo!.trim()
-          : (widget.resolvedRepoUrl ?? '');
-      final repoCreator =
-          (showRepoBadge && repoUrl.isNotEmpty) ? formatExtensionRepoCreator(repoUrl) : '';
+          : (effectiveSource.repo?.trim().isNotEmpty ?? false)
+              ? effectiveSource.repo!.trim()
+              : (widget.resolvedRepoUrl ?? '');
+      final repoCreator = (showRepoBadge && repoUrl.isNotEmpty)
+          ? formatExtensionRepoCreator(repoUrl)
+          : '';
+      final isUpdating = _isLoading ||
+          sourceController.updatingSourceIds
+              .contains(widget.source.id?.toString()) ||
+          sourceController.updatingSourceIds
+              .contains(effectiveSource.id?.toString());
 
       return Container(
         margin: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
@@ -210,14 +227,14 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
                       borderRadius: BorderRadius.circular(16),
                       child: Container(
                         color: theme.surfaceContainerHighest.withOpacity(0.55),
-                        child: buildMainIcon(),
+                        child: buildMainIcon(effectiveSource),
                       ),
                     ),
                   ),
                   Positioned(
                     bottom: -3,
                     right: -3,
-                    child: buildManagerBadge(),
+                    child: buildManagerBadge(effectiveSource),
                   ),
                 ],
               ),
@@ -229,7 +246,7 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   AnymeXText(
-                    widget.source.name!,
+                    effectiveSource.name ?? widget.source.name ?? '',
                     style: TextStyle(
                       color: theme.onSurface,
                       fontFamily: 'Linotte',
@@ -262,7 +279,7 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
                             ),
                             child: AnymeXText(
                               completeLanguageName(
-                                      widget.source.lang?.toLowerCase() ?? '')
+                                      effectiveSource.lang?.toLowerCase() ?? '')
                                   .toUpperCase(),
                               style: TextStyle(
                                 fontFamily: 'Linotte',
@@ -296,6 +313,35 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
                           ),
                         ],
                       ),
+                      if (widget.showInstalledBadge && isInstalled)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: theme.primary.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.check_rounded,
+                                size: 11,
+                                color: theme.primary,
+                              ),
+                              const SizedBox(width: 3),
+                              AnymeXText(
+                                context.l10n.extensionsInstalled.toUpperCase(),
+                                style: TextStyle(
+                                  fontFamily: 'Linotte',
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 10.0,
+                                  color: theme.primary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (repoCreator.isNotEmpty)
                         Tooltip(
                           message: repoUrl,
@@ -325,7 +371,7 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
                             ),
                           ),
                         ),
-                      if (widget.source.isNsfw == true)
+                      if (effectiveSource.isNsfw == true)
                         Container(
                           padding: const EdgeInsets.symmetric(
                               horizontal: 8, vertical: 3),
@@ -351,7 +397,7 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
               ),
             ),
             const SizedBox(width: 16),
-            (_isLoading || sourceController.updatingSourceIds.contains(widget.source.id?.toString()))
+            isUpdating
                 ? const SizedBox(
                     height: 40,
                     width: 40,
@@ -359,15 +405,16 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
                       child: AnymeXProgressIndicator(strokeWidth: 2.0),
                     ),
                   )
-                : _buildTrailing(isInstalled, updateAvailable, theme),
+                : _buildTrailing(
+                    effectiveSource, isInstalled, updateAvailable, theme),
           ],
         ),
       );
     });
   }
 
-  Widget _buildTrailing(
-      bool isInstalled, bool updateAvailable, ColorScheme theme) {
+  Widget _buildTrailing(Source effectiveSource, bool isInstalled,
+      bool updateAvailable, ColorScheme theme) {
     if (!isInstalled) {
       return _actionButton(
         icon: Icons.download_rounded,
@@ -418,8 +465,8 @@ class _ExtensionListTileWidgetState extends State<ExtensionListTileWidget> {
     }
 
     final hasSettings =
-        (widget.source is CloudStreamSource && Platform.isAndroid) ||
-            widget.source is CloudStreamSource == false;
+        (effectiveSource is CloudStreamSource && Platform.isAndroid) ||
+            effectiveSource is CloudStreamSource == false;
 
     return Row(
       mainAxisSize: MainAxisSize.min,

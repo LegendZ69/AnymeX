@@ -224,6 +224,9 @@ class KotatsuExtensions extends Extension {
 
     if (repos.isEmpty) {
       getAvailableRx(ItemType.manga).value = const [];
+      getRawAvailableRx(ItemType.manga).value = const [];
+      saveCachedSources(ItemType.manga, const [], raw: true);
+      saveCachedSources(ItemType.manga, const []);
       return;
     }
 

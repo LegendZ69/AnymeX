@@ -468,6 +468,8 @@ class AniyomiExtensions extends Extension {
     var aSource = source as ASource;
 
     final allAvailable = [
+      ...getRawAvailableRx(ItemType.anime).value.whereType<ASource>(),
+      ...getRawAvailableRx(ItemType.manga).value.whereType<ASource>(),
       ...getAvailableRx(ItemType.anime).value.whereType<ASource>(),
       ...getAvailableRx(ItemType.manga).value.whereType<ASource>(),
     ];

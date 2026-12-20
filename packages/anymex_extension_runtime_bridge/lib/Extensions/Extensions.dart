@@ -187,6 +187,10 @@ abstract class Extension {
       if (cached.isNotEmpty) {
         getAvailableRx(type).value = cached;
       }
+      final cachedRaw = loadCachedSources(type, raw: true);
+      if (cachedRaw.isNotEmpty) {
+        getRawAvailableRx(type).value = cachedRaw;
+      }
     }
   }
 
@@ -196,6 +200,10 @@ abstract class Extension {
       final cached = await loadCachedSourcesAsync(type);
       if (cached.isNotEmpty) {
         getAvailableRx(type).value = cached;
+      }
+      final cachedRaw = await loadCachedSourcesAsync(type, raw: true);
+      if (cachedRaw.isNotEmpty) {
+        getRawAvailableRx(type).value = cachedRaw;
       }
     }
   }
