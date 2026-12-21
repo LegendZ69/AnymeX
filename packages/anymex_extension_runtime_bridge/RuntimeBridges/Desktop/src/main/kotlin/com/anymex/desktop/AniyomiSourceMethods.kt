@@ -256,7 +256,7 @@ object AniyomiSourceMethods {
                 val source = DesktopExtensionLoader.loadedAnimeSources[className] as? AnimeCatalogueSource
                     ?: run {
                         System.err.println("[WARN] AnimeCatalogueSource not found for ID: '$className'. Available: ${DesktopExtensionLoader.loadedAnimeSources.keys}")
-                        return "{\"list\": [], \"hasNextPage\": false}"
+                        return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getPopularAnime(page)
                 val map = mapOf("list" to result.animes.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage)
@@ -265,7 +265,7 @@ object AniyomiSourceMethods {
                 val source = DesktopExtensionLoader.loadedMangaSources[className] as? CatalogueSource
                     ?: run {
                         System.err.println("[WARN] CatalogueSource (Manga) not found for ID: '$className'. Available: ${DesktopExtensionLoader.loadedMangaSources.keys}")
-                        return "{\"list\": [], \"hasNextPage\": false}"
+                        return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getPopularManga(page)
                 val map = mapOf("list" to result.mangas.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage)
@@ -290,7 +290,7 @@ object AniyomiSourceMethods {
                 val source = DesktopExtensionLoader.loadedAnimeSources[className] as? AnimeCatalogueSource
                     ?: run {
                         System.err.println("[WARN] AnimeCatalogueSource not found for ID: '$className'. Available: ${DesktopExtensionLoader.loadedAnimeSources.keys}")
-                        return "{\"list\": [], \"hasNextPage\": false}"
+                        return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getLatestUpdates(page)
                 gson.toJson(mapOf("list" to result.animes.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
@@ -298,7 +298,7 @@ object AniyomiSourceMethods {
                 val source = DesktopExtensionLoader.loadedMangaSources[className] as? CatalogueSource
                     ?: run {
                         System.err.println("[WARN] CatalogueSource (Manga) not found for ID: '$className'. Available: ${DesktopExtensionLoader.loadedMangaSources.keys}")
-                        return "{\"list\": [], \"hasNextPage\": false}"
+                        return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getLatestUpdates(page)
                 gson.toJson(mapOf("list" to result.mangas.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
@@ -322,9 +322,14 @@ object AniyomiSourceMethods {
                 val source = DesktopExtensionLoader.loadedAnimeSources[className] as? AnimeCatalogueSource
                     ?: run {
                         System.err.println("[WARN] AnimeCatalogueSource not found for ID: '$className'. Available: ${DesktopExtensionLoader.loadedAnimeSources.keys}")
-                        return "{\"list\": [], \"hasNextPage\": false}"
+                        return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
-                val filters = try { source.getFilterList() } catch (t: Throwable) { eu.kanade.tachiyomi.animesource.model.AnimeFilterList() }
+                val filters = try {
+                    source.getFilterList()
+                } catch (t: Throwable) {
+                    System.err.println("[WARN] getFilterList failed for anime source '$className': ${t.javaClass.simpleName}: ${t.message}")
+                    eu.kanade.tachiyomi.animesource.model.AnimeFilterList()
+                }
                 if (filtersJson != null) {
                     applyAnimeFilters(filters, filtersJson)
                 }
@@ -334,9 +339,14 @@ object AniyomiSourceMethods {
                 val source = DesktopExtensionLoader.loadedMangaSources[className] as? CatalogueSource
                     ?: run {
                         System.err.println("[WARN] CatalogueSource (Manga) not found for ID: '$className'. Available: ${DesktopExtensionLoader.loadedMangaSources.keys}")
-                        return "{\"list\": [], \"hasNextPage\": false}"
+                        return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
-                val filters = try { source.getFilterList() } catch (t: Throwable) { eu.kanade.tachiyomi.source.model.FilterList() }
+                val filters = try {
+                    source.getFilterList()
+                } catch (t: Throwable) {
+                    System.err.println("[WARN] getFilterList failed for manga source '$className': ${t.javaClass.simpleName}: ${t.message}")
+                    eu.kanade.tachiyomi.source.model.FilterList()
+                }
                 if (filtersJson != null) {
                     applyMangaFilters(filters, filtersJson)
                 }
@@ -1478,9 +1488,15 @@ object AniyomiSourceMethods {
                         System.err.println("    [FIX ERROR] JarFixer failed on ${jar.name}: ${e.message}")
                     }
                 }
-                val needsRepair = JarFixer.hasStrippedGraphics(jar)
+                val strippedGraphics = JarFixer.hasStrippedGraphics(jar)
+                val erasedFilters = JarFixer.hasErasedFilterSubclasses(jar)
+                val needsRepair = strippedGraphics || erasedFilters
                 if (needsRepair) {
-                    System.err.println("    [REPAIR NEEDED] ${jar.name} has stripped android.graphics bytecode from an older build")
+                    val reasons = buildList {
+                        if (strippedGraphics) add("stripped android.graphics bytecode")
+                        if (erasedFilters) add("erased Filter subclass bytecode")
+                    }.joinToString(" + ")
+                    System.err.println("    [REPAIR NEEDED] ${jar.name} has $reasons from an older build")
                 }
 
                 val tempJar = java.io.File.createTempFile("ext_${jar.nameWithoutExtension}_", ".jar")

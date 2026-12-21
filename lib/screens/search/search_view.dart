@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_popup_menu.dart';
@@ -57,14 +58,24 @@ class ExtensionSearchItem {
   bool isCompleted = false;
   int status;
   String errorMessage;
+  final VoidCallback? onStatusChanged;
 
   ExtensionSearchItem({
     required this.source,
     required this.future,
     this.status = 1,
     this.errorMessage = '',
+    this.onStatusChanged,
   }) {
     _attachFuture(future);
+  }
+
+  /// Display priority bucket for All Sources search:
+  /// 0 = has results, 1 = searching, 2 = failed, 3 = empty (0 results).
+  int get sortBucket {
+    if (!isCompleted) return 1;
+    if (error != null) return 2;
+    return (resolvedData?.isNotEmpty ?? false) ? 0 : 3;
   }
 
   void retry(Future<List<dynamic>> nextFuture) {
@@ -74,6 +85,7 @@ class ExtensionSearchItem {
     isCompleted = false;
     status = 1;
     errorMessage = '';
+    onStatusChanged?.call();
     _attachFuture(nextFuture);
   }
 
@@ -84,6 +96,7 @@ class ExtensionSearchItem {
       error = null;
       isCompleted = true;
       status = 2;
+      onStatusChanged?.call();
     }).catchError((Object e) {
       if (!identical(future, target)) return;
       resolvedData = null;
@@ -91,8 +104,23 @@ class ExtensionSearchItem {
       isCompleted = true;
       status = -1;
       errorMessage = e.toString();
+      onStatusChanged?.call();
     });
   }
+}
+
+/// Stably orders All Sources search items so sources with results appear first,
+/// followed by in-progress searches, failed sources, and 0-result sources last.
+List<ExtensionSearchItem> sortExtensionSearchItems(
+  List<ExtensionSearchItem> items,
+) {
+  if (items.length < 2) return List<ExtensionSearchItem>.from(items);
+  final indexed = items.asMap().entries.toList(growable: false);
+  indexed.sort((a, b) {
+    final bucketCmp = a.value.sortBucket.compareTo(b.value.sortBucket);
+    return bucketCmp != 0 ? bucketCmp : a.key.compareTo(b.key);
+  });
+  return indexed.map((e) => e.value).toList(growable: false);
 }
 
 class SearchPage extends StatefulWidget {
@@ -148,6 +176,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   int _autoFillCount = 0;
   int _searchGeneration = 0;
   static const int _maxAutoFillPages = 2;
+  static const int _allSourcesMaxConcurrent = 8;
+  static const Duration _allSourcesPerSourceTimeout = Duration(seconds: 25);
+  Timer? _allSourcesSortTimer;
+  bool _hideEmptySources = false;
   String _lastSearchQuery = '';
   Map<String, dynamic> _lastApiFilters = {};
   List<Media>? _cachedSourceResults;
@@ -568,7 +600,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
           await _performSingleSourceSearch(searchQuery, requestId);
         }
       } else {
-        _performAllSourcesSearch(searchQuery);
+        _performAllSourcesSearch(searchQuery, requestId);
       }
       return;
     }
@@ -676,29 +708,27 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         _allSourcesCache.containsKey(allSourcesKey)) {
       final allItems = _allSourcesCache[allSourcesKey]!;
       final match = allItems.firstWhereOrNull((e) => e.source.id == source.id);
-      if (match != null) {
-        try {
-          final rawList = match.isCompleted && match.resolvedData != null
-              ? match.resolvedData!
-              : await match.future;
-          if (!mounted || requestId != _searchGeneration) return;
-          final mediaList = rawList
-              .map((e) => Media.froDMedia(e, effectiveType)
-                ..sourceId = source.id
-                ..sourceName = source.name)
-              .toList();
-          _singleSourceCache[cacheKey] = mediaList;
-          setState(() {
-            _searchResults = List<Media>.from(mediaList);
-            _currentPage = 1;
-            _hasMoreResults = mediaList.isNotEmpty;
-            _lastSearchQuery = searchQuery;
-            _searchState =
-                mediaList.isEmpty ? SearchState.empty : SearchState.success;
-          });
-          _resetScrollToTop();
-          return;
-        } catch (_) {}
+      if (match != null &&
+          match.isCompleted &&
+          match.error == null &&
+          match.resolvedData != null) {
+        final rawList = match.resolvedData!;
+        final mediaList = rawList
+            .map((e) => Media.froDMedia(e, effectiveType)
+              ..sourceId = source.id
+              ..sourceName = source.name)
+            .toList();
+        _singleSourceCache[cacheKey] = mediaList;
+        setState(() {
+          _searchResults = List<Media>.from(mediaList);
+          _currentPage = 1;
+          _hasMoreResults = mediaList.isNotEmpty;
+          _lastSearchQuery = searchQuery;
+          _searchState =
+              mediaList.isEmpty ? SearchState.empty : SearchState.success;
+        });
+        _resetScrollToTop();
+        return;
       }
     }
 
@@ -866,31 +896,47 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _performSearch();
   }
 
-  void _performAllSourcesSearch(String searchQuery) {
+  void _scheduleAllSourcesResort() {
+    if (!mounted) return;
+    if (_allSourcesSortTimer?.isActive ?? false) return;
+    _allSourcesSortTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      setState(() {});
+    });
+  }
+
+  void _performAllSourcesSearch(String searchQuery, int requestId) {
     final key = '${effectiveType.name}|${searchQuery.toLowerCase().trim()}';
 
     if (_allSourcesCache.containsKey(key)) {
-      setState(() {
-        _extensionSearchItems =
-            List<ExtensionSearchItem>.from(_allSourcesCache[key]!);
-        _lastSearchQuery = searchQuery;
-        _searchState = _allSourcesCache[key]!.isEmpty
-            ? SearchState.empty
-            : SearchState.success;
-      });
-      _resetScrollToTop();
-      return;
+      final cachedItems = _allSourcesCache[key]!;
+      final allDone = cachedItems.every((e) => e.isCompleted);
+      if (allDone) {
+        setState(() {
+          _extensionSearchItems = List<ExtensionSearchItem>.from(cachedItems);
+          _lastSearchQuery = searchQuery;
+          _searchState =
+              cachedItems.isEmpty ? SearchState.empty : SearchState.success;
+        });
+        _resetScrollToTop();
+        return;
+      }
+      _allSourcesCache.remove(key);
     }
 
-    final installed = effectiveType.extensions;
-    final items = installed.map((s) {
-      final Future<List<dynamic>> future =
-          s.methods.search(searchQuery, 1, []).then<List<dynamic>>((res) {
-        return res.list;
-      });
-
-      return ExtensionSearchItem(source: s, future: future);
-    }).toList();
+    final installed = effectiveType.extensions.toList(growable: false);
+    final entries =
+        <({Source source, Completer<List<dynamic>> completer})>[];
+    final items = <ExtensionSearchItem>[];
+    for (final s in installed) {
+      final completer = Completer<List<dynamic>>();
+      entries.add((source: s, completer: completer));
+      items.add(ExtensionSearchItem(
+        source: s,
+        future: completer.future,
+        onStatusChanged: _scheduleAllSourcesResort,
+      ));
+    }
 
     _allSourcesCache[key] = items;
     setState(() {
@@ -899,6 +945,42 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       _searchState = items.isEmpty ? SearchState.empty : SearchState.success;
     });
     _resetScrollToTop();
+
+    if (entries.isEmpty) return;
+
+    int nextIdx = 0;
+    final workerCount = entries.length < _allSourcesMaxConcurrent
+        ? entries.length
+        : _allSourcesMaxConcurrent;
+
+    Future<void> runWorker() async {
+      while (true) {
+        if (!mounted || requestId != _searchGeneration) {
+          if (identical(_allSourcesCache[key], items)) {
+            _allSourcesCache.remove(key);
+          }
+          return;
+        }
+        if (nextIdx >= entries.length) return;
+        final current = entries[nextIdx++];
+        try {
+          final res = await current.source.methods
+              .search(searchQuery, 1, [])
+              .timeout(_allSourcesPerSourceTimeout);
+          if (!current.completer.isCompleted) {
+            current.completer.complete(res.list);
+          }
+        } catch (e) {
+          if (!current.completer.isCompleted) {
+            current.completer.completeError(e);
+          }
+        }
+      }
+    }
+
+    for (var i = 0; i < workerCount; i++) {
+      unawaited(runWorker());
+    }
   }
 
   Future<void> _loadMoreResults() async {
@@ -1041,6 +1123,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _allSourcesSortTimer?.cancel();
     _unregisterShortcuts?.call();
     _resultsScrollController
       ..removeListener(_onResultsScroll)
@@ -1703,33 +1786,129 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       return _buildInitialState();
     }
 
-    final bottomPadding = MediaQuery.paddingOf(context).bottom + 84.0;
+    final sortedItems = sortExtensionSearchItems(_extensionSearchItems);
+    int foundCount = 0;
+    int pendingCount = 0;
+    int failedCount = 0;
+    int emptyCount = 0;
+    for (final item in sortedItems) {
+      switch (item.sortBucket) {
+        case 0:
+          foundCount++;
+          break;
+        case 1:
+          pendingCount++;
+          break;
+        case 2:
+          failedCount++;
+          break;
+        default:
+          emptyCount++;
+          break;
+      }
+    }
 
-    return ListView.builder(
-      controller: _resultsScrollController,
-      physics: const BouncingScrollPhysics(),
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      padding: EdgeInsets.fromLTRB(0, 4, 0, bottomPadding),
-      itemCount: _extensionSearchItems.length,
-      itemBuilder: (context, index) {
-        final item = _extensionSearchItems[index];
-        return SourceSearchCarousel(
-          key: ObjectKey(item),
-          item: item,
-          source: item.source,
-          future: item.future,
-          type: effectiveType,
-          onRetry: () {
-            final retryFuture = item.source.methods.search(
-              _lastSearchQuery,
-              1,
-              [],
-            ).then<List<dynamic>>((res) => res.list);
-            item.retry(retryFuture);
-            return retryFuture;
-          },
-        );
-      },
+    final visibleItems = _hideEmptySources
+        ? sortedItems.where((e) => e.sortBucket != 3).toList(growable: false)
+        : sortedItems;
+    final bottomPadding = MediaQuery.paddingOf(context).bottom + 84.0;
+    final colors = Theme.of(context).colorScheme;
+    final totalCount = sortedItems.length;
+    final doneCount = totalCount - pendingCount;
+    final summaryText = pendingCount > 0
+        ? 'Searching $doneCount/$totalCount • $foundCount with results'
+        : '$foundCount with results${failedCount > 0 ? ' • $failedCount failed' : ''}${emptyCount > 0 ? ' • $emptyCount empty' : ''}';
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+          child: Row(
+            children: [
+              if (pendingCount > 0) ...[
+                SizedBox(
+                  width: 11,
+                  height: 11,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: colors.primary,
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: AnymeXText.regular(
+                  summaryText,
+                  size: 12,
+                  color: colors.onSurfaceVariant,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (emptyCount > 0)
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _hideEmptySources = !_hideEmptySources);
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _hideEmptySources
+                          ? colors.primary.opaque(0.16, iReallyMeanIt: true)
+                          : colors.surfaceContainerHighest
+                              .opaque(0.45, iReallyMeanIt: true),
+                      borderRadius: BorderRadius.circular(50),
+                    ),
+                    child: AnymeXText.semiBold(
+                      _hideEmptySources
+                          ? 'Show empty ($emptyCount)'
+                          : 'Hide empty ($emptyCount)',
+                      size: 11,
+                      color: _hideEmptySources
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: visibleItems.isEmpty
+              ? _buildEmptyState()
+              : ListView.builder(
+                  controller: _resultsScrollController,
+                  physics: const BouncingScrollPhysics(),
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: EdgeInsets.fromLTRB(0, 4, 0, bottomPadding),
+                  itemCount: visibleItems.length,
+                  itemBuilder: (context, index) {
+                    final item = visibleItems[index];
+                    return SourceSearchCarousel(
+                      key: ObjectKey(item),
+                      item: item,
+                      source: item.source,
+                      future: item.future,
+                      type: effectiveType,
+                      onRetry: () {
+                        final retryFuture = item.source.methods
+                            .search(
+                              _lastSearchQuery,
+                              1,
+                              [],
+                            )
+                            .timeout(_allSourcesPerSourceTimeout)
+                            .then<List<dynamic>>((res) => res.list);
+                        item.retry(retryFuture);
+                        return retryFuture;
+                      },
+                    );
+                  },
+                ),
+        ),
+      ],
     );
   }
 

@@ -23,7 +23,7 @@ import 'DesktopAniyomiSourceMethods.dart';
 class DesktopAniyomiExtensions extends DesktopExtensionBase {
   final _client = MClient.init();
   final Set<String> _pkgsNeedingRepair = <String>{};
-  final Set<String> _repairAttemptedPkgs = <String>{};
+  final Set<String> _repairAttemptedKeys = <String>{};
   final Map<String, Set<String>> _loadedJarPathsByPkg = <String, Set<String>>{};
   final Map<String, Set<String>> _loadedJarPathsById = <String, Set<String>>{};
   bool _isRepairingDamaged = false;
@@ -647,21 +647,47 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
     }
   }
 
-  bool _hasPendingRepairs() =>
-      _pkgsNeedingRepair.any((pkg) => !_repairAttemptedPkgs.contains(pkg));
+  bool _hasPendingRepairs([List<ASource>? available]) {
+    if (_pkgsNeedingRepair.isEmpty) return false;
+    if (available == null) return true;
+    return _pkgsNeedingRepair.any((pkg) {
+      final repoMatch = available.firstWhereOrNull(
+        (s) => s.pkgName == pkg && (s.apkUrl?.isNotEmpty ?? false),
+      );
+      if (repoMatch == null) return false;
+      return !_repairAttemptedKeys.contains('$pkg|${repoMatch.apkUrl!}');
+    });
+  }
 
   Future<void> _repairDamagedPackages(
     List<ASource> available,
     ItemType type,
   ) async {
     if (_isRepairingDamaged) return;
-    final candidates = _pkgsNeedingRepair
-        .where((pkg) => !_repairAttemptedPkgs.contains(pkg))
-        .toList(growable: false);
-    if (candidates.isEmpty) return;
+    final candidates = _pkgsNeedingRepair.where((pkg) {
+      final repoMatch = available.firstWhereOrNull(
+        (s) => s.pkgName == pkg && (s.apkUrl?.isNotEmpty ?? false),
+      );
+      if (repoMatch == null) return false;
+      return !_repairAttemptedKeys.contains('$pkg|${repoMatch.apkUrl!}');
+    }).toList(growable: false);
+    if (candidates.isEmpty) {
+      if (_pkgsNeedingRepair.isNotEmpty &&
+          !_repairRepoRefreshTriggered &&
+          _loadRepos(type).isNotEmpty) {
+        _repairRepoRefreshTriggered = true;
+        if (type == ItemType.anime) {
+          unawaited(fetchAnimeExtensions());
+        } else {
+          unawaited(fetchMangaExtensions());
+        }
+      }
+      return;
+    }
 
     _isRepairingDamaged = true;
     int repairedCount = 0;
+    bool hadDownloadFailure = false;
     try {
       final extDir = await _getExtensionsPath();
       final installed =
@@ -673,8 +699,8 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         );
         if (repoMatch == null) continue;
 
-        _repairAttemptedPkgs.add(pkgName);
         final apkUrl = repoMatch.apkUrl!;
+        _repairAttemptedKeys.add('$pkgName|$apkUrl');
         final tempApk = File(p.join(
           Directory.systemTemp.path,
           'repair_${pkgName}_${DateTime.now().millisecondsSinceEpoch}.apk',
@@ -684,10 +710,11 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
         try {
           Logger.log(
-            '[AutoRepair] Re-converting $pkgName from $apkUrl to restore graphics bytecode...',
+            '[AutoRepair] Re-converting $pkgName from $apkUrl to repair extension bytecode...',
           );
           final apkRes = await _client.get(Uri.parse(apkUrl));
           if (apkRes.statusCode != 200 || apkRes.bodyBytes.isEmpty) {
+            hadDownloadFailure = true;
             Logger.log(
               '[AutoRepair] Failed to download APK for $pkgName: HTTP ${apkRes.statusCode}',
             );
@@ -774,6 +801,18 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
       }
     } finally {
       _isRepairingDamaged = false;
+    }
+
+    if (hadDownloadFailure &&
+        _pkgsNeedingRepair.isNotEmpty &&
+        !_repairRepoRefreshTriggered &&
+        _loadRepos(type).isNotEmpty) {
+      _repairRepoRefreshTriggered = true;
+      if (type == ItemType.anime) {
+        unawaited(fetchAnimeExtensions());
+      } else {
+        unawaited(fetchMangaExtensions());
+      }
     }
 
     if (repairedCount > 0) {
@@ -1192,7 +1231,8 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         await KvStore.remove('desktop_ext_icon_$stem');
         await KvStore.remove('desktop_ext_version_$stem');
         _pkgsNeedingRepair.remove(stem);
-        _repairAttemptedPkgs.remove(stem);
+        _repairAttemptedKeys
+            .removeWhere((k) => k == stem || k.startsWith('$stem|'));
         _loadedJarPathsByPkg.remove(stem);
       }
       for (final idToUnload in idsToUnload) {

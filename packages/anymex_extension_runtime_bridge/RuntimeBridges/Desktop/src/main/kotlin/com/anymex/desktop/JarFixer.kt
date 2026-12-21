@@ -16,6 +16,8 @@ import org.objectweb.asm.tree.MethodInsnNode
 import org.objectweb.asm.tree.MethodNode
 import org.objectweb.asm.tree.TypeInsnNode
 import org.objectweb.asm.tree.VarInsnNode
+import org.objectweb.asm.tree.analysis.Analyzer
+import org.objectweb.asm.tree.analysis.SourceInterpreter
 import java.io.File
 import java.io.FileOutputStream
 import java.util.jar.JarEntry
@@ -24,14 +26,65 @@ import java.util.jar.JarOutputStream
 
 object JarFixer {
 
-    private const val FIX_MARKER = "META-INF/anymex-jarfixed-v5"
+    private const val FIX_MARKER = "META-INF/anymex-jarfixed-v6"
     private const val GRAPHICS_OK_MARKER = "META-INF/anymex-graphics-v1"
+    private const val FILTERS_OK_MARKER = "META-INF/anymex-filters-v1"
+
+    private val erasedFilterBases = setOf(
+        "eu/kanade/tachiyomi/source/model/Filter\$Select",
+        "eu/kanade/tachiyomi/source/model/Filter\$Text",
+        "eu/kanade/tachiyomi/source/model/Filter\$CheckBox",
+        "eu/kanade/tachiyomi/source/model/Filter\$TriState",
+        "eu/kanade/tachiyomi/source/model/Filter\$Group",
+        "eu/kanade/tachiyomi/source/model/Filter\$Sort",
+        "eu/kanade/tachiyomi/source/model/Filter\$AutoComplete",
+    )
 
     fun isFixed(jar: File): Boolean = try {
         JarFile(jar).use { jf -> 
             jf.getJarEntry(FIX_MARKER) != null
         }
     } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * Detects extension JARs converted before BytecodeEditor classified Tachiyomi's
+     * abstract Filter base classes as abstract, leaving dex2jar's erased
+     * `NEW Filter$Select`/`Group`/`Text`/`CheckBox`/`TriState`/`Sort` in place.
+     * Extensions calling `filters.first { it is MyFilter }` then throw
+     * `NoSuchElementException` during search.
+     */
+    fun hasErasedFilterSubclasses(jar: File): Boolean = try {
+        JarFile(jar).use { jf ->
+            if (jf.getJarEntry(FILTERS_OK_MARKER) != null) return false
+            val entries = jf.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory || !entry.name.endsWith(".class")) continue
+                val data = jf.getInputStream(entry).readBytes()
+                val cn = ClassNode()
+                try {
+                    ClassReader(data).accept(cn, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+                } catch (_: Throwable) {
+                    continue
+                }
+                for (mn in cn.methods) {
+                    val insns = mn.instructions
+                    for (i in 0 until insns.size()) {
+                        val insn = insns[i]
+                        if (insn is TypeInsnNode &&
+                            insn.opcode == Opcodes.NEW &&
+                            insn.desc in erasedFilterBases
+                        ) {
+                            return true
+                        }
+                    }
+                }
+            }
+            false
+        }
+    } catch (_: Throwable) {
         false
     }
 
@@ -163,6 +216,7 @@ object JarFixer {
             classes.values.forEach { cn ->
                 fixWrongInitOwner(cn, needInit, classes)
             }
+            fixUniqueErasedFilters(classes, needInit)
             fixBogusInterceptors(classes)
             fixInterfaceMethodRefs(classes, appLoader)
 
@@ -189,6 +243,13 @@ object JarFixer {
                 }
             }
 
+            fun hasRuntimeConstructor(internalName: String, ctorDesc: String): Boolean = try {
+                val c = Class.forName(internalName.replace('/', '.'), false, appLoader)
+                c.declaredConstructors.any { Type.getConstructorDescriptor(it) == ctorDesc }
+            } catch (_: Throwable) {
+                false
+            }
+
             var changed = true
             while (changed) {
                 changed = false
@@ -199,12 +260,22 @@ object JarFixer {
                     if (!has) {
                         val superName = cn.superName ?: "java/lang/Object"
                         val superCn = classes[superName + ".class"]
-                        val superHasExact = superCn?.methods?.any { it.name == "<init>" && it.desc == desc } ?: false
-                        val superHasNoArg = superCn?.methods?.any { it.name == "<init>" && it.desc == "()V" } ?: true
+                        val superHasExact = if (superCn != null) {
+                            superCn.methods.any { it.name == "<init>" && it.desc == desc }
+                        } else {
+                            hasRuntimeConstructor(superName, desc)
+                        }
+                        val superHasNoArg = if (superCn != null) {
+                            superCn.methods.any { it.name == "<init>" && it.desc == "()V" }
+                        } else {
+                            hasRuntimeConstructor(superName, "()V")
+                        }
 
                         val (superDesc, passArgs) = if (superHasExact) {
                             desc to true
-                        } else if (superCn == null || superHasNoArg) {
+                        } else if (superCn == null) {
+                            if (superHasNoArg) "()V" to false else desc to true
+                        } else if (superHasNoArg) {
                             "()V" to false
                         } else {
                             val anySuperInit = superCn.methods.firstOrNull { it.name == "<init>" }
@@ -531,6 +602,93 @@ object JarFixer {
                             insn.itf = actualIsInterface
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * In-place fallback repair for legacy JARs on disk where dex2jar erased a
+     * Tachiyomi Filter subclass to its base type (e.g. `NEW Filter$Select`) and
+     * the JAR contains exactly one concrete subclass of that base type. Multi-subclass
+     * JARs are left untouched here and flagged via [hasErasedFilterSubclasses] for
+     * full APK re-conversion with the DEX oracle.
+     */
+    private fun fixUniqueErasedFilters(
+        classes: Map<String, ClassNode>,
+        needInit: MutableSet<Pair<String, String>>,
+    ) {
+        val byBase = HashMap<String, MutableList<String>>()
+        for (cn in classes.values) {
+            if ((cn.access and (Opcodes.ACC_ABSTRACT or Opcodes.ACC_INTERFACE)) != 0) continue
+            var cur: ClassNode? = cn
+            var depth = 0
+            while (cur != null && depth++ < 8) {
+                val sup = cur.superName ?: break
+                if (sup in erasedFilterBases) {
+                    byBase.getOrPut(sup) { mutableListOf() }.add(cn.name)
+                    break
+                }
+                cur = classes["$sup.class"]
+            }
+        }
+
+        val uniqueByBase = byBase
+            .filterValues { it.size == 1 }
+            .mapValues { it.value.single() }
+        if (uniqueByBase.isEmpty()) return
+
+        val interpreter = object : SourceInterpreter(Opcodes.ASM9) {
+            override fun copyOperation(
+                insn: org.objectweb.asm.tree.AbstractInsnNode,
+                value: org.objectweb.asm.tree.analysis.SourceValue,
+            ) = value
+        }
+
+        for (cn in classes.values) {
+            for (mn in cn.methods) {
+                val insns = mn.instructions
+                if (insns.size() > 8000) continue
+                var hasCandidate = false
+                for (i in 0 until insns.size()) {
+                    val insn = insns[i]
+                    if (insn is TypeInsnNode &&
+                        insn.opcode == Opcodes.NEW &&
+                        insn.desc in uniqueByBase
+                    ) {
+                        hasCandidate = true
+                        break
+                    }
+                }
+                if (!hasCandidate) continue
+
+                val savedMaxStack = mn.maxStack
+                mn.maxStack = maxOf(savedMaxStack, insns.size() + 16)
+                val frames = try {
+                    Analyzer(interpreter).analyze(cn.name, mn)
+                } catch (_: Throwable) {
+                    mn.maxStack = savedMaxStack
+                    continue
+                }
+                mn.maxStack = savedMaxStack
+
+                for (i in 0 until insns.size()) {
+                    val invoke = insns[i]
+                    if (invoke !is MethodInsnNode ||
+                        invoke.opcode != Opcodes.INVOKESPECIAL ||
+                        invoke.name != "<init>"
+                    ) continue
+                    val targetSubclass = uniqueByBase[invoke.owner] ?: continue
+                    val frame = frames.getOrNull(i) ?: continue
+                    val receiverPos = frame.stackSize - Type.getArgumentTypes(invoke.desc).size - 1
+                    if (receiverPos < 0) continue
+                    val producers = frame.getStack(receiverPos).insns
+                    val newInsn = producers.singleOrNull() as? TypeInsnNode ?: continue
+                    if (newInsn.opcode != Opcodes.NEW || newInsn.desc != invoke.owner) continue
+
+                    newInsn.desc = targetSubclass
+                    invoke.owner = targetSubclass
+                    needInit.add(targetSubclass to invoke.desc)
                 }
             }
         }

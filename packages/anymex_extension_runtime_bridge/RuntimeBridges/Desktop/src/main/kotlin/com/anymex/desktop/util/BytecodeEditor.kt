@@ -164,7 +164,12 @@ object BytecodeEditor {
 
         clearErroneousAbstractFlags(classNodes, jarLabel)
 
-        for ((owner, desc) in constructorsNeeded) {
+        val ctorQueue = ArrayDeque(constructorsNeeded)
+        val processedCtors = HashSet<Pair<String, String>>()
+        while (ctorQueue.isNotEmpty()) {
+            val item = ctorQueue.removeFirst()
+            if (!processedCtors.add(item)) continue
+            val (owner, desc) = item
             val target = classNodes[owner]
             if (target == null) {
                 Logger.log(
@@ -173,7 +178,11 @@ object BytecodeEditor {
                 )
                 continue
             }
-            ensureConstructor(target, desc, target.superName ?: "java/lang/Object", jarLabel)
+            val superName = target.superName ?: "java/lang/Object"
+            ensureConstructor(target, desc, superName, jarLabel)
+            if (classNodes.containsKey(superName)) {
+                ctorQueue.addLast(superName to desc)
+            }
         }
 
         // entry name -> rewritten bytes (absent = keep the original entry bytes)
@@ -736,7 +745,33 @@ object BytecodeEditor {
 
     private enum class TypeKind { CONCRETE, ABSTRACT_OR_INTERFACE, UNRESOLVABLE }
 
+    /**
+     * Tachiyomi/Aniyomi Filter base classes that are `abstract` in upstream
+     * extensions-lib. The desktop bridge keeps `Filter.*` `open` so un-repaired
+     * legacy JARs don't crash with InstantiationError, so we explicitly classify
+     * them as abstract here to ensure Pass C consults the DEX oracle and restores
+     * each extension's concrete Filter subclass (required by `filters.first { it is ... }`).
+     */
+    private val abstractFilterBaseTypes = setOf(
+        "eu/kanade/tachiyomi/source/model/Filter\$Select",
+        "eu/kanade/tachiyomi/source/model/Filter\$Text",
+        "eu/kanade/tachiyomi/source/model/Filter\$CheckBox",
+        "eu/kanade/tachiyomi/source/model/Filter\$TriState",
+        "eu/kanade/tachiyomi/source/model/Filter\$Group",
+        "eu/kanade/tachiyomi/source/model/Filter\$Sort",
+        "eu/kanade/tachiyomi/source/model/Filter\$AutoComplete",
+        "eu/kanade/tachiyomi/animesource/model/AnimeFilter\$Select",
+        "eu/kanade/tachiyomi/animesource/model/AnimeFilter\$Text",
+        "eu/kanade/tachiyomi/animesource/model/AnimeFilter\$CheckBox",
+        "eu/kanade/tachiyomi/animesource/model/AnimeFilter\$TriState",
+        "eu/kanade/tachiyomi/animesource/model/AnimeFilter\$Group",
+        "eu/kanade/tachiyomi/animesource/model/AnimeFilter\$Sort",
+    )
+
     private fun classifyType(internalName: String, loader: ClassLoader): TypeKind {
+        if (internalName in abstractFilterBaseTypes) {
+            return TypeKind.ABSTRACT_OR_INTERFACE
+        }
         return try {
             val c = Class.forName(internalName.replace('/', '.'), false, loader)
             if (c.isInterface || java.lang.reflect.Modifier.isAbstract(c.modifiers)) {

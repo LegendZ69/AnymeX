@@ -477,11 +477,36 @@ class _SourceSearchCarouselState extends State<SourceSearchCarousel> {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: AnymeXText.bold(
-                  widget.source.name ?? 'Unknown',
-                  size: 15.5,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: AnymeXText.bold(
+                        widget.source.name ?? 'Unknown',
+                        size: 15.5,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if ((widget.source.lang?.trim().isNotEmpty ?? false)) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerHighest
+                              .opaque(0.55, iReallyMeanIt: true),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: AnymeXText.semiBold(
+                          widget.source.lang!.trim().toUpperCase(),
+                          size: 10,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
               const SizedBox(width: 10),

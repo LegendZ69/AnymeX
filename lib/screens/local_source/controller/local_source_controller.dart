@@ -542,15 +542,21 @@ class LocalSourceController extends GetxController
     selectedMedia.value = null;
     selectedSeason.value = null;
     isSearching.value = true;
-    final results =
-        (await selectedSource.value!.methods.search(query, 1, [])).list;
-    if (results.isNotEmpty) {
-      searchResults.value = results;
-    } else {
+    try {
+      final results =
+          (await selectedSource.value!.methods.search(query, 1, [])).list;
+      if (results.isNotEmpty) {
+        searchResults.value = results;
+      } else {
+        searchResults.value = [];
+        errorSnackBar(Get.context!.l10n.noResultsFoundFor(query.toString()));
+      }
+    } catch (e) {
       searchResults.value = [];
-      errorSnackBar(Get.context!.l10n.noResultsFoundFor(query.toString()));
+      errorSnackBar(e.toString());
+    } finally {
+      isSearching.value = false;
     }
-    isSearching.value = false;
   }
 
   Future<void> onSearchResultTap(d.DMedia? searchResult) async {

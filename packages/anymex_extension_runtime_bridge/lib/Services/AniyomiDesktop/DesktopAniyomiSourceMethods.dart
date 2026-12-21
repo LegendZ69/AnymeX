@@ -83,8 +83,25 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
     return data;
   }
 
+  Future<Pages> _parsePagesResult(dynamic result, String operation) async {
+    if (result is Map) {
+      final err = result['error']?.toString().trim();
+      if (err != null && err.isNotEmpty) {
+        Logger.log('AnymeX Bridge: $operation failed: $err');
+        throw Exception(err);
+      }
+      return await compute(
+        Pages.fromJson,
+        Map<String, dynamic>.from(result),
+      );
+    }
+    Logger.log('AnymeX Bridge: $operation returned invalid data: $result');
+    return Pages(list: []);
+  }
+
   @override
   Future<Pages> getLatestUpdates(int page, {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final result = await BridgeDispatcher().invokeMethod('getLatestUpdates', {
       'sourceId': source.id,
       'isAnime': isAnime,
@@ -92,14 +109,12 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
       if (parameters != null) 'parameters': parameters.toJson(),
     });
 
-    return await compute(
-      Pages.fromJson,
-      Map<String, dynamic>.from(result as Map),
-    );
+    return _parsePagesResult(result, 'getLatestUpdates');
   }
 
   @override
   Future<Pages> getPopular(int page, {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final result = await BridgeDispatcher().invokeMethod('getPopular', {
       'sourceId': source.id,
       'isAnime': isAnime,
@@ -107,10 +122,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
       if (parameters != null) 'parameters': parameters.toJson(),
     });
 
-    return await compute(
-      Pages.fromJson,
-      Map<String, dynamic>.from(result as Map),
-    );
+    return _parsePagesResult(result, 'getPopular');
   }
 
   @override
@@ -220,6 +232,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
   @override
   Future<Pages> search(String query, int page, List filters,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final mappedFilters = filters.map((f) {
       if (f is Map) return f;
       return _mapClassToAniyomiFilter(f);
@@ -234,10 +247,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
       if (parameters != null) 'parameters': parameters.toJson(),
     });
 
-    return await compute(
-      Pages.fromJson,
-      Map<String, dynamic>.from(result as Map),
-    );
+    return _parsePagesResult(result, 'search');
   }
 
   @override

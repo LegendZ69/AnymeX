@@ -138,9 +138,94 @@ void main() {
 
       expect(item.resolvedData, ['fresh']);
     });
+
+    test('sortExtensionSearchItems places results first, then searching, failed, empty',
+        () async {
+      final emptyCompleter = Completer<List<dynamic>>();
+      final failedCompleter = Completer<List<dynamic>>();
+      final pendingCompleter = Completer<List<dynamic>>();
+      final resultsCompleterA = Completer<List<dynamic>>();
+      final resultsCompleterB = Completer<List<dynamic>>();
+
+      int notifications = 0;
+      final emptyItem = ExtensionSearchItem(
+        source: Source(id: 'empty', name: 'Empty', itemType: ItemType.manga),
+        future: emptyCompleter.future,
+        onStatusChanged: () => notifications++,
+      );
+      final failedItem = ExtensionSearchItem(
+        source: Source(id: 'failed', name: 'Failed', itemType: ItemType.manga),
+        future: failedCompleter.future,
+        onStatusChanged: () => notifications++,
+      );
+      final pendingItem = ExtensionSearchItem(
+        source: Source(id: 'pending', name: 'Pending', itemType: ItemType.manga),
+        future: pendingCompleter.future,
+        onStatusChanged: () => notifications++,
+      );
+      final resultsItemA = ExtensionSearchItem(
+        source: Source(id: 'res-a', name: 'Res A', itemType: ItemType.manga),
+        future: resultsCompleterA.future,
+        onStatusChanged: () => notifications++,
+      );
+      final resultsItemB = ExtensionSearchItem(
+        source: Source(id: 'res-b', name: 'Res B', itemType: ItemType.manga),
+        future: resultsCompleterB.future,
+        onStatusChanged: () => notifications++,
+      );
+
+      emptyCompleter.complete(const []);
+      failedCompleter.completeError(Exception('HTTP error 403'));
+      resultsCompleterA.complete(['item1']);
+      resultsCompleterB.complete(['item2']);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(notifications, 4);
+      final sorted = sortExtensionSearchItems([
+        emptyItem,
+        failedItem,
+        pendingItem,
+        resultsItemA,
+        resultsItemB,
+      ]);
+      expect(
+        sorted.map((e) => e.source.id).toList(),
+        ['res-a', 'res-b', 'pending', 'failed', 'empty'],
+      );
+    });
   });
 
   group('SourceSearchCarousel scroll stability', () {
+    testWidgets('renders language badge when source lang is provided',
+        (tester) async {
+      final source = Source(
+        id: 'src-ja',
+        name: 'Gaugau',
+        lang: 'ja',
+        itemType: ItemType.manga,
+      );
+      final item = ExtensionSearchItem(
+        source: source,
+        future: Future<List<dynamic>>.value(const []),
+      );
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SourceSearchCarousel(
+              item: item,
+              source: source,
+              future: item.future,
+              type: ItemType.manga,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Gaugau'), findsOneWidget);
+      expect(find.text('JA'), findsOneWidget);
+    });
     testWidgets(
         'renders completed item synchronously on remount without skeleton flash',
         (tester) async {
