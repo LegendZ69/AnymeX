@@ -1023,8 +1023,31 @@ class Settings extends GetxController {
     return 'navigationTabOrder_${mode}_$service';
   }
 
+  /// Inserts `'Downloads'` once into an existing desktop navigation tab list
+  /// right before `'Extensions'` (or at the end) so upgrading desktop users
+  /// automatically get the Downloads sidebar tab while respecting explicit hides.
+  static List<String> seedDownloadsTabIfNeeded(
+    List<String> existing, {
+    required bool isDesktop,
+    required bool alreadySeeded,
+  }) {
+    if (!isDesktop || alreadySeeded || existing.contains('Downloads')) {
+      return existing;
+    }
+    final next = List<String>.from(existing);
+    final extIndex = next.indexOf('Extensions');
+    if (extIndex >= 0) {
+      next.insert(extIndex, 'Downloads');
+    } else {
+      next.add('Downloads');
+    }
+    return next;
+  }
+
   List<String> get navigationTabOrder {
-    final raw = KvHelper.get<String>(_currentTabOrderKey, defaultVal: '');
+    final orderKey = _currentTabOrderKey;
+    final seedKey = '${orderKey}_downloads_seeded_v1';
+    final raw = KvHelper.get<String>(orderKey, defaultVal: '');
     final isDesktop =
         Get.context != null && MediaQuery.of(Get.context!).size.width > 600;
     final authService =
@@ -1040,10 +1063,19 @@ class Settings extends GetxController {
                 'Manga',
                 'Library',
                 'Stats',
-                if (isDesktop) 'Extensions'
+                if (isDesktop) 'Downloads',
+                if (isDesktop) 'Extensions',
               ]
             : (isDesktop
-                ? ['Home', 'Anime', 'Manga', 'Library', 'Stats', 'Extensions']
+                ? [
+                    'Home',
+                    'Anime',
+                    'Manga',
+                    'Library',
+                    'Stats',
+                    'Downloads',
+                    'Extensions',
+                  ]
                 : ['Home', 'Anime', 'Manga', 'Library', 'Stats']))
         : (isExtensionsService
             ? [
@@ -1052,7 +1084,8 @@ class Settings extends GetxController {
                 'Library',
                 'History',
                 'Stats',
-                if (isDesktop) 'Extensions'
+                if (isDesktop) 'Downloads',
+                if (isDesktop) 'Extensions',
               ]
             : (isDesktop
                 ? [
@@ -1061,7 +1094,8 @@ class Settings extends GetxController {
                     'Library',
                     'History',
                     'Stats',
-                    'Extensions'
+                    'Downloads',
+                    'Extensions',
                   ]
                 : ['Home', 'Discover', 'Library', 'History', 'Stats']));
 
@@ -1072,14 +1106,28 @@ class Settings extends GetxController {
       final List<dynamic> list = jsonDecode(raw);
       final strings = list.map((e) => e.toString()).toList();
       if (strings.isNotEmpty) {
-        return strings;
+        final alreadySeeded = KvHelper.get<bool>(seedKey, defaultVal: false);
+        final seeded = seedDownloadsTabIfNeeded(
+          strings,
+          isDesktop: isDesktop,
+          alreadySeeded: alreadySeeded,
+        );
+        if (isDesktop && !alreadySeeded) {
+          KvHelper.set(seedKey, true);
+          if (seeded.length != strings.length) {
+            KvHelper.set(orderKey, jsonEncode(seeded));
+          }
+        }
+        return seeded;
       }
     } catch (_) {}
     return defaultTabs;
   }
 
   set navigationTabOrder(List<String> order) {
-    KvHelper.set(_currentTabOrderKey, jsonEncode(order));
+    final orderKey = _currentTabOrderKey;
+    KvHelper.set('${orderKey}_downloads_seeded_v1', true);
+    KvHelper.set(orderKey, jsonEncode(order));
     uiSettings.refresh();
     update();
   }

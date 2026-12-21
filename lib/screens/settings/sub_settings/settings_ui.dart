@@ -297,6 +297,7 @@ class _SettingsUiState extends State<SettingsUi> {
             'Novel',
             'Library',
             'Stats',
+            'Downloads',
             'Extensions'
           ]
         : [
@@ -305,6 +306,7 @@ class _SettingsUiState extends State<SettingsUi> {
             'Library',
             'History',
             'Stats',
+            'Downloads',
             'Extensions'
           ];
     final visibleTabs = settings.navigationTabOrder
@@ -323,6 +325,7 @@ class _SettingsUiState extends State<SettingsUi> {
       'Library': Icons.video_library_rounded,
       'History': Iconsax.clock,
       'Stats': IconlyBold.chart,
+      'Downloads': HugeIcons.strokeRoundedDownload04,
       'Extensions': Icons.extension_rounded,
     };
 

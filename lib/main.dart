@@ -8,6 +8,9 @@ import 'package:anymex/widgets/anymex_widgets/anymex_badge.dart';
 import 'package:rhttp/rhttp.dart';
 import 'package:anymex/controllers/cacher/cache_controller.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
+import 'package:anymex/screens/downloads/download_screen.dart';
+import 'package:anymex/screens/downloads/widgets/downloads_sidebar.dart';
 import 'package:anymex/controllers/discord/discord_rpc.dart';
 import 'package:anymex/controllers/offline/offline_storage_controller.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
@@ -330,6 +333,7 @@ void _initializeGetxController() async {
     Get.put(GistSyncController(), permanent: true);
     Get.put(CloudSyncController(), permanent: true);
     Get.put(DownloadController(), permanent: true);
+    Get.put(DownloadsSidebarController(), permanent: true);
     Get.put(NotificationService(), permanent: true);
     Get.put(AnilistNotificationService(), permanent: true);
     Get.put(NotificationController(), permanent: true);
@@ -370,7 +374,10 @@ class _MainAppState extends State<MainApp> {
     if (shortcuts == null || !shortcuts.enabled.value) {
       if (event is KeyDownEvent &&
           event.logicalKey == LogicalKeyboardKey.escape) {
-        if (_isFullScreen) {
+        if (Get.isRegistered<DownloadsSidebarController>() &&
+            Get.find<DownloadsSidebarController>().isOpen.value) {
+          Get.find<DownloadsSidebarController>().close();
+        } else if (_isFullScreen) {
           AnymeXTitleBar.setFullScreen(false);
         } else {
           BuildContext escapeContext = Get.context!;
@@ -514,12 +521,14 @@ class _MainAppState extends State<MainApp> {
                         right: 0,
                         child: AnymeXTitleBar.titleBar(),
                       ),
+                      const Positioned.fill(child: DownloadsSidebarOverlay()),
                       const FpsMeter(),
                     ],
                   )
                 : Stack(
                     children: [
                       child,
+                      const Positioned.fill(child: DownloadsSidebarOverlay()),
                       const FpsMeter(),
                     ],
                   );
@@ -582,6 +591,15 @@ class _FilterScreenState extends State<FilterScreen> {
       'nav.library': () => _goToTab('Library'),
       'nav.history': () => _goToTab('History'),
       'nav.stats': () => _goToTab('Stats'),
+      'nav.downloads': () {
+        final tabs =
+            _getNavTabs(Get.find<ServiceHandler>(), Get.find<Settings>());
+        if (tabs.contains('Downloads')) {
+          _goToTab('Downloads');
+        } else {
+          navigate(() => const DownloadScreen());
+        }
+      },
       'nav.extensions': () => _goToTab('Extensions'),
       'nav.search': () => _handleTabDoubleTap('Home'),
       'library.search': _openLibrarySearch,
@@ -808,6 +826,8 @@ class _FilterScreenState extends State<FilterScreen> {
         return const MangaHomePage();
       case 'Novel':
         return const NovelHomePage();
+      case 'Downloads':
+        return const DownloadScreen(isTabScreen: true);
       case 'Extensions':
         return const ExtensionScreen(isTabScreen: true);
       default:
@@ -924,6 +944,15 @@ class _FilterScreenState extends State<FilterScreen> {
           selectedIcon: Icons.auto_stories_rounded,
           onTap: onTap,
           label: context.l10n.navNovel,
+          subWidget: subWidget,
+        );
+      case 'Downloads':
+        return NavItem(
+          unselectedIcon: HugeIcons.strokeRoundedDownload04,
+          selectedIcon: HugeIcons.strokeRoundedDownload04,
+          onTap: onTap,
+          label: context.l10n.downloads,
+          badge: const _DownloadsNavBadge(),
           subWidget: subWidget,
         );
       case 'Extensions':
@@ -1150,6 +1179,54 @@ class _FilterScreenState extends State<FilterScreen> {
             ),
             extendBody: true,
           ));
+    });
+  }
+}
+
+class _DownloadsNavBadge extends StatelessWidget {
+  const _DownloadsNavBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Get.isRegistered<DownloadsSidebarController>()) {
+      return const SizedBox.shrink();
+    }
+    final sidebar = Get.find<DownloadsSidebarController>();
+    return Obx(() {
+      if (Get.isRegistered<DownloadController>()) {
+        final dl = Get.find<DownloadController>();
+        dl.activeTasks.length;
+        dl.activeMangaTasks.length;
+      }
+      if (Get.isRegistered<KoharuController>()) {
+        Get.find<KoharuController>().transfers.length;
+      }
+      final count = sidebar.totalPendingOrActiveCount;
+      if (count <= 0) return const SizedBox.shrink();
+      final cs = Theme.of(context).colorScheme;
+      return Container(
+        constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+        decoration: BoxDecoration(
+          color: cs.primary,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: cs.surface.withValues(alpha: 0.9),
+            width: 1.2,
+          ),
+        ),
+        child: Center(
+          child: Text(
+            count > 99 ? '99+' : '$count',
+            style: TextStyle(
+              fontSize: 9,
+              fontWeight: FontWeight.w800,
+              color: cs.onPrimary,
+              height: 1.1,
+            ),
+          ),
+        ),
+      );
     });
   }
 }

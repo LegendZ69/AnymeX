@@ -1,15 +1,17 @@
 import 'dart:io';
 
-import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/screens/koharu/koharu_hub_page.dart';
 import 'package:anymex/screens/manga/controller/reader_controller.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/services/koharu/koharu_ffi.dart';
 import 'package:anymex/services/koharu/koharu_matcher.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
+import 'package:anymex/services/koharu/koharu_transfer.dart';
+import 'package:anymex/utils/download_speed_tracker.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/reveal_in_file_manager.dart';
@@ -20,12 +22,17 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 
+enum _SendDialogAction { cancel, send, sendInBackground }
+
+enum KoharuProgressDialogExit { finished, backgrounded, openSidebar, cancelled }
+
 Future<void> sendChaptersToKoharuWithUi({
   required BuildContext context,
   required String mangaTitle,
   required String mediaId,
   required List<Chapter> chapters,
   Source? remoteSource,
+  String? poster,
 }) async {
   if (chapters.isEmpty) {
     errorSnackBar('No chapters selected.');
@@ -48,7 +55,7 @@ Future<void> sendChaptersToKoharuWithUi({
   var skipDuplicates = koharu.settings.value.skipDuplicatePagesOnSend;
   var openKoharuAfter = koharu.settings.value.autoOpenKoharuOnSend;
 
-  final confirmed = await showDialog<bool>(
+  final action = await showDialog<_SendDialogAction>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setDlgState) {
@@ -146,13 +153,21 @@ Future<void> sendChaptersToKoharuWithUi({
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: () => Navigator.of(ctx).pop(_SendDialogAction.cancel),
               child: const Text('Cancel'),
+            ),
+            OutlinedButton.icon(
+              onPressed: () {
+                if (nameController.text.trim().isEmpty) return;
+                Navigator.of(ctx).pop(_SendDialogAction.sendInBackground);
+              },
+              icon: const Icon(Icons.download_for_offline_outlined, size: 16),
+              label: const Text('Background'),
             ),
             FilledButton.icon(
               onPressed: () {
                 if (nameController.text.trim().isEmpty) return;
-                Navigator.of(ctx).pop(true);
+                Navigator.of(ctx).pop(_SendDialogAction.send);
               },
               icon: const Icon(Icons.translate_rounded, size: 16),
               label: const Text('Send'),
@@ -164,7 +179,12 @@ Future<void> sendChaptersToKoharuWithUi({
   );
   final confirmedName = nameController.text.trim();
   nameController.dispose();
-  if (confirmed != true || confirmedName.isEmpty || !context.mounted) return;
+  if (action == null ||
+      action == _SendDialogAction.cancel ||
+      confirmedName.isEmpty ||
+      !context.mounted) {
+    return;
+  }
 
   await _runSendChapters(
     context: context,
@@ -176,6 +196,8 @@ Future<void> sendChaptersToKoharuWithUi({
     skipDuplicates: skipDuplicates,
     openKoharuAfter: openKoharuAfter,
     remoteSource: remoteSource,
+    poster: poster,
+    startInBackground: action == _SendDialogAction.sendInBackground,
   );
 }
 
@@ -189,124 +211,338 @@ Future<void> _runSendChapters({
   bool? skipDuplicates,
   bool? openKoharuAfter,
   Source? remoteSource,
+  String? poster,
+  bool startInBackground = false,
 }) async {
   final koharu = KoharuController.to;
-  final statusNotifier = ValueNotifier<String>('Preparing pages...');
-  final progressNotifier = ValueNotifier<double?>(null);
+  final task = koharu.startSendChaptersTransfer(
+    mangaTitle: mangaTitle,
+    mediaId: mediaId,
+    chapters: chapters,
+    projectName: projectName,
+    appendIfExists: appendIfExists,
+    skipDuplicates: skipDuplicates,
+    openKoharuAfter: openKoharuAfter,
+    remoteSource: remoteSource,
+    poster: poster,
+    startInBackground: startInBackground,
+  );
 
-  showDialog<void>(
+  if (startInBackground) {
+    snackBar(
+      'Sending "$projectName" to Better Koharu in background. Track progress in Downloads.',
+    );
+    return;
+  }
+
+  if (!context.mounted) return;
+  final exit = await showKoharuTransferProgressDialog(
     context: context,
-    barrierDismissible: false,
-    builder: (ctx) => AlertDialog(
-      title: const Text('Sending to Better Koharu'),
-      content: ValueListenableBuilder<String>(
-        valueListenable: statusNotifier,
-        builder: (_, status, __) => ValueListenableBuilder<double?>(
-          valueListenable: progressNotifier,
-          builder: (_, progress, __) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(status, style: const TextStyle(fontSize: 13)),
-              const SizedBox(height: 12),
-              LinearProgressIndicator(value: progress),
-            ],
-          ),
+    task: task,
+  );
+
+  if (exit == KoharuProgressDialogExit.finished &&
+      task.isProjectLockedError &&
+      context.mounted) {
+    final now = DateTime.now();
+    final datedName = '$projectName (${now.month}-${now.day})';
+    final createCopy = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Project Open in Better Koharu'),
+        content: Text(
+          '"$projectName" is currently open in Better Koharu and locked for writing.\n\n'
+          'Create a separate copy "$datedName" instead?',
         ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Create Copy'),
+          ),
+        ],
       ),
+    );
+    if (createCopy == true && context.mounted) {
+      koharu.dismissTransfer(task.id);
+      await _runSendChapters(
+        context: context,
+        mangaTitle: mangaTitle,
+        mediaId: mediaId,
+        chapters: chapters,
+        projectName: datedName,
+        appendIfExists: true,
+        skipDuplicates: skipDuplicates,
+        openKoharuAfter: openKoharuAfter,
+        remoteSource: remoteSource,
+        poster: poster,
+      );
+    }
+  }
+}
+
+/// Shows a dismissable, backgroundable progress dialog for an active
+/// [KoharuTransferTask]. Tapping outside, pressing Escape, or clicking
+/// Background closes the dialog while the download continues in the background
+/// and remains visible in the Downloads sidebar and Active Downloads.
+Future<KoharuProgressDialogExit> showKoharuTransferProgressDialog({
+  required BuildContext context,
+  required KoharuTransferTask task,
+}) async {
+  final koharu = KoharuController.to;
+  final result = await showDialog<KoharuProgressDialogExit>(
+    context: context,
+    barrierDismissible: true,
+    builder: (ctx) => _KoharuTransferProgressDialog(
+      koharu: koharu,
+      taskId: task.id,
     ),
   );
 
-  try {
-    final result = await koharu.bridge.sendChaptersToKoharu(
-      mangaTitle: mangaTitle,
-      chapters: chapters,
-      projectName: projectName,
-      settings: koharu.settings.value,
-      appendIfExists: appendIfExists,
-      skipDuplicates:
-          skipDuplicates ?? koharu.settings.value.skipDuplicatePagesOnSend,
-      remoteSource: remoteSource ??
-          (Get.isRegistered<SourceController>()
-              ? sourceController.activeMangaSource.value
-              : null),
-      onProgress: (done, total, status) {
-        statusNotifier.value = status;
-        progressNotifier.value = total > 0 ? (done / total).clamp(0.0, 1.0) : null;
-      },
-    );
+  final effective = result ??
+      (task.isFinished
+          ? KoharuProgressDialogExit.finished
+          : KoharuProgressDialogExit.backgrounded);
 
-    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-
-    await koharu.linkMangaToProject(mediaId, mangaTitle, result.projectName);
-    if (chapters.length == 1) {
-      await koharu.linkChapterToProject(
-        mangaTitle,
-        chapters.first,
-        result.projectName,
-      );
+  if ((effective == KoharuProgressDialogExit.backgrounded ||
+          effective == KoharuProgressDialogExit.openSidebar) &&
+      task.isActive) {
+    koharu.markBackgrounded(task.id);
+    if (effective == KoharuProgressDialogExit.openSidebar) {
+      DownloadsSidebarController.to.open();
+    } else {
+      snackBar('Continuing "${task.projectName}" in background.');
     }
-    await Clipboard.setData(ClipboardData(text: result.projectName));
-    await koharu.refreshAll();
+  }
+  return effective;
+}
 
-    if (openKoharuAfter ?? koharu.settings.value.autoOpenKoharuOnSend) {
-      await koharu.bridge.launchKoharu(
-        koharu.settings.value,
-        projectPath: result.projectPath,
-      );
+class _KoharuTransferProgressDialog extends StatefulWidget {
+  const _KoharuTransferProgressDialog({
+    required this.koharu,
+    required this.taskId,
+  });
+
+  final KoharuController koharu;
+  final String taskId;
+
+  @override
+  State<_KoharuTransferProgressDialog> createState() =>
+      _KoharuTransferProgressDialogState();
+}
+
+class _KoharuTransferProgressDialogState
+    extends State<_KoharuTransferProgressDialog> {
+  Worker? _transfersWorker;
+  bool _popped = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _transfersWorker = ever(widget.koharu.transfers, (_) => _checkFinished());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkFinished());
+  }
+
+  void _checkFinished() {
+    if (!mounted || _popped) return;
+    final task = widget.koharu.getTransfer(widget.taskId);
+    if (task == null || task.isFinished) {
+      _popped = true;
+      Navigator.of(context).pop(KoharuProgressDialogExit.finished);
     }
+  }
 
-    successSnackBar(
-      'Sent ${result.addedPages} page(s) to "${result.projectName}"'
-      '${result.skippedDuplicates > 0 ? ' (${result.skippedDuplicates} duplicate skipped)' : ''}.',
-    );
-  } on KoharuFfiException catch (e) {
-    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-    if (e.isProjectLocked && context.mounted) {
-      final now = DateTime.now();
-      final datedName = '$projectName (${now.month}-${now.day})';
-      final createCopy = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Project Open in Better Koharu'),
-          content: Text(
-            '"$projectName" is currently open in Better Koharu and locked for writing.\n\n'
-            'Create a separate copy "$datedName" instead?',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
+  @override
+  void dispose() {
+    _transfersWorker?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Obx(() {
+      // Subscribe to transfer list and live speed ticks.
+      widget.koharu.transfers.length;
+      final task = widget.koharu.getTransfer(widget.taskId);
+      if (task == null) {
+        return const SizedBox.shrink();
+      }
+      final speed = widget.koharu.getTransferSpeed(task.id);
+      final progress = task.progress;
+      final pctText =
+          progress != null ? '${(progress * 100).round().clamp(0, 100)}%' : null;
+
+      return AlertDialog(
+        titlePadding: const EdgeInsets.fromLTRB(22, 18, 12, 6),
+        contentPadding: const EdgeInsets.fromLTRB(22, 6, 22, 14),
+        actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: cs.primaryContainer.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                task.kind == KoharuTransferKind.sendToKoharu
+                    ? Icons.translate_rounded
+                    : Icons.download_done_rounded,
+                size: 18,
+                color: cs.primary,
+              ),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Create Copy'),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    task.titleLabel,
+                    style: const TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    task.subtitle != null && task.subtitle!.isNotEmpty
+                        ? '${task.projectName} · ${task.subtitle}'
+                        : task.projectName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w400,
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Tooltip(
+              message: 'Dismiss to background',
+              child: IconButton(
+                onPressed: () {
+                  if (_popped) return;
+                  _popped = true;
+                  Navigator.of(context)
+                      .pop(KoharuProgressDialogExit.backgrounded);
+                },
+                icon: Icon(
+                  Icons.close_rounded,
+                  size: 19,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
             ),
           ],
         ),
+        content: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      task.statusText,
+                      style: const TextStyle(fontSize: 13),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (speed > 0) ...[
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: cs.primaryContainer.withValues(alpha: 0.4),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        DownloadSpeedTracker.formatSpeed(speed),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: cs.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (pctText != null) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      pctText,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: cs.primary,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 6,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Tap outside or choose Background to keep downloading while browsing.',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: cs.onSurfaceVariant.withValues(alpha: 0.8),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: cs.error),
+            onPressed: () {
+              if (_popped) return;
+              _popped = true;
+              widget.koharu.cancelTransfer(task.id);
+              Navigator.of(context).pop(KoharuProgressDialogExit.cancelled);
+            },
+            child: const Text('Cancel'),
+          ),
+          TextButton.icon(
+            onPressed: () {
+              if (_popped) return;
+              _popped = true;
+              Navigator.of(context).pop(KoharuProgressDialogExit.openSidebar);
+            },
+            icon: const Icon(Icons.view_sidebar_outlined, size: 16),
+            label: const Text('Downloads'),
+          ),
+          FilledButton.tonalIcon(
+            onPressed: () {
+              if (_popped) return;
+              _popped = true;
+              Navigator.of(context).pop(KoharuProgressDialogExit.backgrounded);
+            },
+            icon: const Icon(Icons.minimize_rounded, size: 16),
+            label: const Text('Background'),
+          ),
+        ],
       );
-      if (createCopy == true && context.mounted) {
-        await _runSendChapters(
-          context: context,
-          mangaTitle: mangaTitle,
-          mediaId: mediaId,
-          chapters: chapters,
-          projectName: datedName,
-          appendIfExists: true,
-          skipDuplicates: skipDuplicates,
-          openKoharuAfter: openKoharuAfter,
-          remoteSource: remoteSource,
-        );
-      }
-      return;
-    }
-    errorSnackBar('Failed to send to Better Koharu: $e');
-  } catch (e) {
-    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-    errorSnackBar('Failed to send to Better Koharu: $e');
-  } finally {
-    statusNotifier.dispose();
-    progressNotifier.dispose();
+    });
   }
 }
 
@@ -318,6 +554,7 @@ Future<void> showPickChaptersForKoharuDialog({
   required String mediaId,
   required List<Chapter> chapters,
   Source? remoteSource,
+  String? poster,
 }) async {
   if (chapters.isEmpty) {
     errorSnackBar('No chapters available to send.');
@@ -330,6 +567,7 @@ Future<void> showPickChaptersForKoharuDialog({
       mediaId: mediaId,
       chapters: chapters,
       remoteSource: remoteSource,
+      poster: poster,
     );
     return;
   }
@@ -426,6 +664,7 @@ Future<void> showPickChaptersForKoharuDialog({
     mediaId: mediaId,
     chapters: picked,
     remoteSource: remoteSource,
+    poster: poster,
   );
 }
 
@@ -589,6 +828,7 @@ Future<void> showSeriesKoharuAndFinderSheet({
                         mediaId: media.id,
                         chapters: downloadedChapters,
                         remoteSource: remoteSource,
+                        poster: media.poster,
                       );
                     },
                   ),
@@ -605,6 +845,7 @@ Future<void> showSeriesKoharuAndFinderSheet({
                         mediaId: media.id,
                         chapters: chapters,
                         remoteSource: remoteSource,
+                        poster: media.poster,
                       );
                     },
                   ),
@@ -621,6 +862,7 @@ Future<void> showSeriesKoharuAndFinderSheet({
                         mediaId: media.id,
                         chapters: chapters,
                         remoteSource: remoteSource,
+                        poster: media.poster,
                       );
                     },
                   ),
@@ -659,6 +901,7 @@ Future<void> showChapterKoharuAndFinderSheet({
   required bool isManga,
   String? localPath,
   Source? remoteSource,
+  String? poster,
   VoidCallback? onDownload,
   VoidCallback? onDeleteDownload,
 }) async {
@@ -790,6 +1033,7 @@ Future<void> showChapterKoharuAndFinderSheet({
                       mediaId: mediaId,
                       chapters: [chapForSend],
                       remoteSource: remoteSource,
+                      poster: poster,
                     );
                   },
                 ),
@@ -853,6 +1097,7 @@ Future<void> showChapterContextMenuAt({
   required bool isManga,
   String? localPath,
   Source? remoteSource,
+  String? poster,
   VoidCallback? onDownload,
   VoidCallback? onDeleteDownload,
 }) async {
@@ -1024,6 +1269,7 @@ Future<void> showChapterContextMenuAt({
         mediaId: mediaId,
         chapters: [chapForSend],
         remoteSource: remoteSource,
+        poster: poster,
       );
       break;
     case 'koharu_link':
@@ -1097,56 +1343,23 @@ Future<void> sendSinglePageBytesToKoharuWithUi({
 
 Future<void> syncProjectToLocalLibraryWithUi(
   BuildContext context,
-  KoharuProjectInfo project,
-) async {
+  KoharuProjectInfo project, {
+  bool startInBackground = false,
+}) async {
   final koharu = KoharuController.to;
-  final progressNotifier = ValueNotifier<String>('Rendering translated pages...');
-  final ratioNotifier = ValueNotifier<double?>(null);
-
-  showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (ctx) => AlertDialog(
-      title: Text('Syncing "${project.name}"'),
-      content: ValueListenableBuilder<String>(
-        valueListenable: progressNotifier,
-        builder: (_, label, __) => ValueListenableBuilder<double?>(
-          valueListenable: ratioNotifier,
-          builder: (_, ratio, __) => Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label, style: const TextStyle(fontSize: 13)),
-              const SizedBox(height: 12),
-              LinearProgressIndicator(value: ratio),
-            ],
-          ),
-        ),
-      ),
-    ),
+  final task = koharu.startSyncProjectTransfer(
+    project: project,
+    startInBackground: startInBackground,
   );
-
-  try {
-    final res = await koharu.syncService.syncProjectToLocalLibrary(
-      project: project,
-      settings: koharu.settings.value,
-      fallbackFonts: koharu.fallbackFonts,
-      onProgress: (done, total) {
-        progressNotifier.value = 'Rendering page $done / $total...';
-        ratioNotifier.value = total > 0 ? done / total : null;
-      },
-    );
-    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-    successSnackBar(
-      'Synced ${res.pageCount} pages to Local Library (${res.asCbz ? 'CBZ' : 'Folder'}).',
-    );
-  } catch (e) {
-    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-    errorSnackBar('Sync failed: $e');
-  } finally {
-    progressNotifier.dispose();
-    ratioNotifier.dispose();
+  if (startInBackground) {
+    snackBar('Syncing "${project.name}" to Local Library in background.');
+    return;
   }
+  if (!context.mounted) return;
+  await showKoharuTransferProgressDialog(
+    context: context,
+    task: task,
+  );
 }
 
 Future<void> showLinkKoharuProjectPicker({

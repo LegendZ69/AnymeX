@@ -541,13 +541,25 @@ class _FloatingPillNavItem extends StatelessWidget {
         ? theme.colorScheme.onPrimary
         : theme.colorScheme.onSurface.opaque(0.6, iReallyMeanIt: true);
 
+    final Widget iconWidget = item.altIcon ??
+        Icon(
+          isSelected ? item.selectedIcon : item.unselectedIcon,
+          color: iconColor,
+          size: item.iconSize ?? 20,
+        );
+    final Widget? badge = item.badge;
+    final Widget badgedIcon = badge == null
+        ? iconWidget
+        : Stack(
+            clipBehavior: Clip.none,
+            children: [
+              iconWidget,
+              Positioned(top: -5, right: -8, child: badge),
+            ],
+          );
+
     return [
-      item.altIcon ??
-          Icon(
-            isSelected ? item.selectedIcon : item.unselectedIcon,
-            color: iconColor,
-            size: item.iconSize ?? 20,
-          ),
+      badgedIcon,
       AnimatedSize(
         duration: const Duration(milliseconds: 450),
         curve: const Cubic(0.34, 1.56, 0.64, 1.0),

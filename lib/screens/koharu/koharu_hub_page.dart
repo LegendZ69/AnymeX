@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:anymex/controllers/local_library/local_library_controller.dart';
 import 'package:anymex/models/Media/media.dart';
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/koharu/koharu_settings_page.dart';
 import 'package:anymex/screens/library/local/local_library_page.dart';
@@ -115,10 +116,20 @@ class _KoharuHubPageState extends State<KoharuHubPage> {
       snackBar('All translated Koharu projects are already up to date.');
       return;
     }
-    for (final proj in targets) {
-      if (!mounted) return;
-      await syncProjectToLocalLibraryWithUi(context, proj);
+    if (targets.length == 1) {
+      await syncProjectToLocalLibraryWithUi(context, targets.first);
+      return;
     }
+    for (final proj in targets) {
+      _koharu.startSyncProjectTransfer(
+        project: proj,
+        startInBackground: true,
+      );
+    }
+    DownloadsSidebarController.to.open();
+    snackBar(
+      'Syncing ${targets.length} projects to Local Library in background.',
+    );
   }
 
   Future<void> _importExternalExport() async {

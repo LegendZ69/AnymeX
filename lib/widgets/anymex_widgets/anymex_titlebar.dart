@@ -2,11 +2,15 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:anymex/controllers/settings/settings.dart';
+import 'package:anymex/screens/downloads/controller/download_controller.dart';
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/utils/download_speed_tracker.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_animated_logo.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart';
+import 'package:hugeicons/hugeicons.dart';
 import 'package:iconsax/iconsax.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/controllers/discord/discord_rpc.dart';
@@ -381,6 +385,10 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
                 ),
               ),
             ),
+          Positioned(
+            right: Platform.isMacOS ? 12 : 94,
+            child: const _TitleBarDownloadsButton(),
+          ),
           if (!Platform.isMacOS)
             Positioned(
               right: 10,
@@ -447,5 +455,127 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
         ),
       ),
     );
+  }
+}
+
+class _TitleBarDownloadsButton extends StatefulWidget {
+  const _TitleBarDownloadsButton();
+
+  @override
+  State<_TitleBarDownloadsButton> createState() =>
+      _TitleBarDownloadsButtonState();
+}
+
+class _TitleBarDownloadsButtonState extends State<_TitleBarDownloadsButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!Get.isRegistered<DownloadsSidebarController>()) {
+      return const SizedBox.shrink();
+    }
+    final sidebar = Get.find<DownloadsSidebarController>();
+
+    return Obx(() {
+      final isOpen = sidebar.isOpen.value;
+      if (Get.isRegistered<DownloadController>()) {
+        final dl = Get.find<DownloadController>();
+        dl.activeTasks.length;
+        dl.activeMangaTasks.length;
+        dl.taskSpeedBytesPerSec.length;
+      }
+      if (Get.isRegistered<KoharuController>()) {
+        final koharu = Get.find<KoharuController>();
+        koharu.transfers.length;
+        koharu.transferSpeedBytesPerSec.length;
+      }
+
+      final activeCount = sidebar.activeDownloadCount;
+      final pendingCount = sidebar.totalPendingOrActiveCount;
+      final speed = sidebar.totalActiveSpeed;
+      final hasActivity = activeCount > 0 || pendingCount > 0;
+      final theme = context.colors;
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+
+      final label = activeCount > 0
+          ? (speed > 0
+              ? '${DownloadSpeedTracker.formatSpeed(speed)} · $activeCount'
+              : '$activeCount active')
+          : '$pendingCount queued';
+
+      final bgColor = isOpen
+          ? theme.primary.withValues(alpha: isDark ? 0.24 : 0.16)
+          : hasActivity
+              ? theme.primaryContainer.withValues(alpha: isDark ? 0.42 : 0.55)
+              : _hovered
+                  ? theme.onSurface.withValues(alpha: isDark ? 0.10 : 0.08)
+                  : Colors.transparent;
+
+      final borderColor = isOpen || hasActivity
+          ? theme.primary.withValues(alpha: isOpen ? 0.5 : 0.3)
+          : Colors.transparent;
+
+      final fgColor = isOpen || hasActivity
+          ? theme.primary
+          : theme.onSurface.withValues(alpha: _hovered ? 0.92 : 0.68);
+
+      final button = Semantics(
+        label: 'Downloads Sidebar',
+        button: true,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            key: const Key('titlebar_downloads_sidebar_btn'),
+            behavior: HitTestBehavior.opaque,
+            onTap: sidebar.toggle,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              height: 26,
+              padding: EdgeInsets.symmetric(
+                horizontal: hasActivity ? 9 : 7,
+              ),
+              decoration: BoxDecoration(
+                color: bgColor,
+                borderRadius: BorderRadius.circular(13),
+                border: Border.all(color: borderColor, width: 0.7),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    activeCount > 0 && speed > 0
+                        ? HugeIcons.strokeRoundedFlash
+                        : HugeIcons.strokeRoundedDownload04,
+                    size: 13.5,
+                    color: fgColor,
+                  ),
+                  if (hasActivity) ...[
+                    const SizedBox(width: 5),
+                    AnymeXText(
+                      label,
+                      size: 10.5,
+                      variant: TextVariant.bold,
+                      color: fgColor,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      if (Overlay.maybeOf(context) != null) {
+        return Tooltip(
+          message: 'Downloads Sidebar',
+          waitDuration: const Duration(milliseconds: 450),
+          child: button,
+        );
+      }
+      return button;
+    });
   }
 }

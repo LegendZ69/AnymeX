@@ -15,6 +15,7 @@ class NavItem {
   final double? iconSize;
   final Function(int n) onTap;
   final Widget? altIcon;
+  final Widget? badge;
   final List<NavItem>? subItems;
   final bool isSelected;
   final Widget? subWidget;
@@ -25,6 +26,7 @@ class NavItem {
     required this.label,
     this.iconSize,
     this.altIcon,
+    this.badge,
     required this.onTap,
     this.subItems,
     this.isSelected = false,

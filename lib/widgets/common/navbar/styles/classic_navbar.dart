@@ -462,21 +462,24 @@ class _ClassicMobileNavItem extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          item.altIcon ??
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                child: Icon(
-                  isSelected ? item.selectedIcon : item.unselectedIcon,
-                  key: ValueKey(isSelected),
-                  color: isSelected
-                      ? theme.colorScheme.primary
-                      : theme.colorScheme.onSurface
-                          .opaque(0.45, iReallyMeanIt: true),
-                  size: item.iconSize ?? 22,
+          _wrapClassicBadge(
+            item.altIcon ??
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: Icon(
+                    isSelected ? item.selectedIcon : item.unselectedIcon,
+                    key: ValueKey(isSelected),
+                    color: isSelected
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.onSurface
+                            .opaque(0.45, iReallyMeanIt: true),
+                    size: item.iconSize ?? 22,
+                  ),
                 ),
-              ),
+            item.badge,
+          ),
           const SizedBox(height: 3),
           SizedBox(
             width: double.infinity,
@@ -584,24 +587,27 @@ class _ClassicDesktopNavItemState extends State<_ClassicDesktopNavItem> {
                 ),
               ),
               const SizedBox(width: 8),
-              item.altIcon ??
-                  AnimatedScale(
-                    scale: _isHovered || isSelected ? 1.08 : 1.0,
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: Icon(
-                      isSelected ? item.selectedIcon : item.unselectedIcon,
-                      key: ValueKey(isSelected),
-                      color: isSelected
-                          ? theme.colorScheme.primary
-                          : _isHovered
-                              ? theme.colorScheme.onSurface
-                                  .opaque(0.85, iReallyMeanIt: true)
-                              : theme.colorScheme.onSurface
-                                  .opaque(0.5, iReallyMeanIt: true),
-                      size: item.iconSize ?? 22,
+              _wrapClassicBadge(
+                item.altIcon ??
+                    AnimatedScale(
+                      scale: _isHovered || isSelected ? 1.08 : 1.0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      child: Icon(
+                        isSelected ? item.selectedIcon : item.unselectedIcon,
+                        key: ValueKey(isSelected),
+                        color: isSelected
+                            ? theme.colorScheme.primary
+                            : _isHovered
+                                ? theme.colorScheme.onSurface
+                                    .opaque(0.85, iReallyMeanIt: true)
+                                : theme.colorScheme.onSurface
+                                    .opaque(0.5, iReallyMeanIt: true),
+                        size: item.iconSize ?? 22,
+                      ),
                     ),
-                  ),
+                item.badge,
+              ),
               const SizedBox(width: 8),
             ],
           ),
@@ -609,4 +615,15 @@ class _ClassicDesktopNavItemState extends State<_ClassicDesktopNavItem> {
       ),
     );
   }
+}
+
+Widget _wrapClassicBadge(Widget icon, Widget? badge) {
+  if (badge == null) return icon;
+  return Stack(
+    clipBehavior: Clip.none,
+    children: [
+      icon,
+      Positioned(top: -5, right: -8, child: badge),
+    ],
+  );
 }

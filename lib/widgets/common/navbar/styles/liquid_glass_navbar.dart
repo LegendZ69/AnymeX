@@ -237,20 +237,23 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar>
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              item.altIcon ??
-                                  AnimatedScale(
-                                    scale: isSelected ? 1.08 : 1.0,
-                                    duration:
-                                        const Duration(milliseconds: 220),
-                                    curve: Curves.easeOutCubic,
-                                    child: Icon(
-                                      isSelected
-                                          ? item.selectedIcon
-                                          : item.unselectedIcon,
-                                      color: color,
-                                      size: item.iconSize ?? 22,
+                              _wrapWithBadge(
+                                item.altIcon ??
+                                    AnimatedScale(
+                                      scale: isSelected ? 1.08 : 1.0,
+                                      duration:
+                                          const Duration(milliseconds: 220),
+                                      curve: Curves.easeOutCubic,
+                                      child: Icon(
+                                        isSelected
+                                            ? item.selectedIcon
+                                            : item.unselectedIcon,
+                                        color: color,
+                                        size: item.iconSize ?? 22,
+                                      ),
                                     ),
-                                  ),
+                                item.badge,
+                              ),
                               if (!isAvatar) ...[
                                 const SizedBox(height: 3),
                                 AnymeXText(
@@ -510,21 +513,24 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar>
                                       child: Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          item.altIcon ??
-                                              AnimatedScale(
-                                                scale: selected ? 1.08 : 1.0,
-                                                duration: const Duration(
-                                                  milliseconds: 220,
+                                          _wrapWithBadge(
+                                            item.altIcon ??
+                                                AnimatedScale(
+                                                  scale: selected ? 1.08 : 1.0,
+                                                  duration: const Duration(
+                                                    milliseconds: 220,
+                                                  ),
+                                                  curve: Curves.easeOutCubic,
+                                                  child: Icon(
+                                                    selected
+                                                        ? item.selectedIcon
+                                                        : item.unselectedIcon,
+                                                    size: item.iconSize ?? 22,
+                                                    color: color,
+                                                  ),
                                                 ),
-                                                curve: Curves.easeOutCubic,
-                                                child: Icon(
-                                                  selected
-                                                      ? item.selectedIcon
-                                                      : item.unselectedIcon,
-                                                  size: item.iconSize ?? 22,
-                                                  color: color,
-                                                ),
-                                              ),
+                                            item.badge,
+                                          ),
                                           const SizedBox(height: 2),
                                           AnymeXText(
                                             item.label,
@@ -576,18 +582,23 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar>
                                 alpha: isDark ? 0.78 : 0.60,
                               )
                             : null,
-                        child: widget.items[_standaloneIndex].altIcon ??
-                            Icon(
-                              isStandaloneActive
-                                  ? widget.items[_standaloneIndex].selectedIcon
-                                  : widget
-                                      .items[_standaloneIndex].unselectedIcon,
-                              size:
-                                  widget.items[_standaloneIndex].iconSize ?? 23,
-                              color: isStandaloneActive
-                                  ? activeColor
-                                  : inactiveColor,
-                            ),
+                        child: _wrapWithBadge(
+                          widget.items[_standaloneIndex].altIcon ??
+                              Icon(
+                                isStandaloneActive
+                                    ? widget
+                                        .items[_standaloneIndex].selectedIcon
+                                    : widget
+                                        .items[_standaloneIndex].unselectedIcon,
+                                size:
+                                    widget.items[_standaloneIndex].iconSize ??
+                                        23,
+                                color: isStandaloneActive
+                                    ? activeColor
+                                    : inactiveColor,
+                              ),
+                          widget.items[_standaloneIndex].badge,
+                        ),
                       ),
                     ),
                   ),
@@ -597,6 +608,17 @@ class _LiquidGlassNavBarState extends State<_LiquidGlassNavBar>
           ],
         ),
       ),
+    );
+  }
+
+  Widget _wrapWithBadge(Widget icon, Widget? badge) {
+    if (badge == null) return icon;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        icon,
+        Positioned(top: -5, right: -9, child: badge),
+      ],
     );
   }
 

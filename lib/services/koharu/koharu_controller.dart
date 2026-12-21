@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:anymex/controllers/local_library/local_library_controller.dart';
+import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/models/Media/media.dart';
@@ -18,12 +19,15 @@ import 'package:anymex/services/koharu/koharu_models.dart';
 import 'package:anymex/services/koharu/koharu_native_reader_service.dart';
 import 'package:anymex/services/koharu/koharu_settings_store.dart';
 import 'package:anymex/services/koharu/koharu_sync_service.dart';
+import 'package:anymex/services/koharu/koharu_transfer.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
+import 'package:anymex/utils/download_speed_tracker.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart'
-    show ItemType;
+    show ItemType, Source;
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
@@ -55,6 +59,15 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
   final RxBool isKoharuRunning = false.obs;
   final RxnString lastError = RxnString();
 
+  // Background Koharu transfer queue (send-to-Koharu & sync-to-local-library).
+  final RxList<KoharuTransferTask> transfers = <KoharuTransferTask>[].obs;
+  final RxMap<String, double> transferSpeedBytesPerSec =
+      <String, double>{}.obs;
+  final DownloadSpeedTracker _transferSpeedTracker = DownloadSpeedTracker();
+  final Map<String, Completer<KoharuTransferTask>> _transferCompleters = {};
+  Timer? _transferSpeedTicker;
+  int _transferSeq = 0;
+
   final List<StreamSubscription<FileSystemEvent>> _watchers = [];
   Timer? _debounceTimer;
   Timer? _lockProbeTimer;
@@ -71,6 +84,13 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
   void onClose() {
     WidgetsBinding.instance.removeObserver(this);
     _stopWatching();
+    _transferSpeedTicker?.cancel();
+    _transferSpeedTicker = null;
+    for (final task in transfers) {
+      if (task.isActive) {
+        task.cancelToken.cancel();
+      }
+    }
     super.onClose();
   }
 
@@ -461,6 +481,448 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
       }
     } catch (_) {}
     return removed;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Background Koharu transfers (Send to Better Koharu & Sync to Local Library)
+  // ---------------------------------------------------------------------------
+
+  List<KoharuTransferTask> get activeTransfers =>
+      transfers.where((t) => t.isActive).toList(growable: false);
+
+  int get activeTransferCount => transfers.where((t) => t.isActive).length;
+
+  bool get hasFinishedTransfers => transfers.any((t) => t.isFinished);
+
+  double getTransferSpeed(String taskId) {
+    final cached = transferSpeedBytesPerSec[taskId];
+    if (!_transferSpeedTracker.hasTask(taskId)) return 0.0;
+    return cached ?? _transferSpeedTracker.getSpeed(taskId);
+  }
+
+  double get totalTransferSpeed {
+    var sum = 0.0;
+    for (final task in transfers) {
+      if (task.isRunning) {
+        sum += getTransferSpeed(task.id);
+      }
+    }
+    return sum;
+  }
+
+  KoharuTransferTask? getTransfer(String taskId) =>
+      transfers.firstWhereOrNull((t) => t.id == taskId);
+
+  Future<KoharuTransferTask>? transferFuture(String taskId) =>
+      _transferCompleters[taskId]?.future;
+
+  List<KoharuTransferTask> activeTransfersForSeries(
+    String mangaTitle, {
+    String? mediaId,
+  }) {
+    final normTitle = mangaTitle.trim().toLowerCase();
+    final normId = mediaId?.trim() ?? '';
+    return transfers.where((t) {
+      if (!t.isActive) return false;
+      if (normId.isNotEmpty && t.mediaId.trim() == normId) return true;
+      if (normTitle.isNotEmpty &&
+          (t.mangaTitle.trim().toLowerCase() == normTitle ||
+              t.projectName.trim().toLowerCase() == normTitle)) {
+        return true;
+      }
+      return false;
+    }).toList(growable: false);
+  }
+
+  void _ensureTransferSpeedTicker() {
+    if (_transferSpeedTicker?.isActive ?? false) return;
+    _transferSpeedTicker = Timer.periodic(
+      const Duration(milliseconds: 500),
+      (_) => _refreshTransferSpeeds(),
+    );
+  }
+
+  void _refreshTransferSpeeds() {
+    final snapshots = _transferSpeedTracker.snapshotAll();
+    var changed = false;
+    for (final entry in snapshots.entries) {
+      final prev = transferSpeedBytesPerSec[entry.key];
+      if (prev == null ||
+          (prev - entry.value).abs() > 1.0 ||
+          (prev > 0 && entry.value == 0.0)) {
+        transferSpeedBytesPerSec[entry.key] = entry.value;
+        final task = getTransfer(entry.key);
+        if (task != null) {
+          task.speedBytesPerSec = entry.value;
+        }
+        changed = true;
+      }
+    }
+    if (changed) {
+      transferSpeedBytesPerSec.refresh();
+    }
+    if (activeTransferCount == 0 &&
+        _transferSpeedTracker.trackedTaskIds.isEmpty) {
+      _transferSpeedTicker?.cancel();
+      _transferSpeedTicker = null;
+    }
+  }
+
+  void _clearTransferSpeed(String taskId) {
+    _transferSpeedTracker.clear(taskId);
+    transferSpeedBytesPerSec.remove(taskId);
+    if (activeTransferCount == 0 &&
+        _transferSpeedTracker.trackedTaskIds.isEmpty) {
+      _transferSpeedTicker?.cancel();
+      _transferSpeedTicker = null;
+    }
+  }
+
+  void markBackgrounded(String taskId) {
+    final task = getTransfer(taskId);
+    if (task == null || task.isBackgrounded) return;
+    task.isBackgrounded = true;
+    transfers.refresh();
+  }
+
+  void cancelTransfer(String taskId) {
+    final task = getTransfer(taskId);
+    if (task == null || !task.isActive) return;
+    task.statusText = 'Cancelling...';
+    task.cancelToken.cancel();
+    transfers.refresh();
+  }
+
+  void dismissTransfer(String taskId) {
+    final task = getTransfer(taskId);
+    if (task == null) return;
+    if (task.isActive) {
+      task.cancelToken.cancel();
+    }
+    _clearTransferSpeed(taskId);
+    transfers.removeWhere((t) => t.id == taskId);
+    _transferCompleters.remove(taskId);
+  }
+
+  void clearFinishedTransfers() {
+    final removedIds = transfers
+        .where((t) => t.isFinished)
+        .map((t) => t.id)
+        .toList(growable: false);
+    for (final id in removedIds) {
+      _clearTransferSpeed(id);
+      _transferCompleters.remove(id);
+    }
+    transfers.removeWhere((t) => t.isFinished);
+  }
+
+  Future<KoharuTransferTask?> retryTransfer(String taskId) async {
+    final task = getTransfer(taskId);
+    if (task == null) return null;
+    final retryFn = task.onRetry;
+    if (retryFn == null) return null;
+    dismissTransfer(taskId);
+    return retryFn();
+  }
+
+  Future<KoharuTransferTask?> createCopyForLockedTransfer(String taskId) async {
+    final task = getTransfer(taskId);
+    if (task == null) return null;
+    final copyFn = task.onCreateCopy;
+    if (copyFn == null) return null;
+    dismissTransfer(taskId);
+    return copyFn();
+  }
+
+  /// Starts sending [chapters] to Better Koharu asynchronously so the UI can
+  /// either monitor progress in a dismissable dialog or run silently in the
+  /// background while tracked in the Downloads sidebar and Active Downloads.
+  KoharuTransferTask startSendChaptersTransfer({
+    required String mangaTitle,
+    required String mediaId,
+    required List<Chapter> chapters,
+    required String projectName,
+    bool appendIfExists = true,
+    bool? skipDuplicates,
+    bool? openKoharuAfter,
+    Source? remoteSource,
+    String? poster,
+    bool startInBackground = false,
+  }) {
+    final id =
+        'koharu_send_${DateTime.now().millisecondsSinceEpoch}_${++_transferSeq}';
+    final resolvedSource = remoteSource ??
+        (Get.isRegistered<SourceController>()
+            ? sourceController.activeMangaSource.value
+            : null);
+    final chapterSummary = chapters.length == 1
+        ? ((chapters.first.title?.trim().isNotEmpty ?? false)
+            ? chapters.first.title!.trim()
+            : 'Chapter ${chapters.first.formattedNumber}')
+        : '${chapters.length} chapters';
+
+    final task = KoharuTransferTask(
+      id: id,
+      kind: KoharuTransferKind.sendToKoharu,
+      mangaTitle: mangaTitle,
+      mediaId: mediaId,
+      projectName: projectName,
+      subtitle: chapterSummary,
+      poster: poster,
+      extensionName: resolvedSource?.name,
+      chapterCount: chapters.length,
+      status: KoharuTransferStatus.running,
+      statusText: 'Preparing pages...',
+      isBackgrounded: startInBackground,
+    );
+
+    task.onRetry = () async => startSendChaptersTransfer(
+          mangaTitle: mangaTitle,
+          mediaId: mediaId,
+          chapters: chapters,
+          projectName: projectName,
+          appendIfExists: appendIfExists,
+          skipDuplicates: skipDuplicates,
+          openKoharuAfter: openKoharuAfter,
+          remoteSource: resolvedSource,
+          poster: poster,
+          startInBackground: true,
+        );
+
+    task.onCreateCopy = () async {
+      final now = DateTime.now();
+      final datedName = '$projectName (${now.month}-${now.day})';
+      return startSendChaptersTransfer(
+        mangaTitle: mangaTitle,
+        mediaId: mediaId,
+        chapters: chapters,
+        projectName: datedName,
+        appendIfExists: true,
+        skipDuplicates: skipDuplicates,
+        openKoharuAfter: openKoharuAfter,
+        remoteSource: resolvedSource,
+        poster: poster,
+        startInBackground: true,
+      );
+    };
+
+    final completer = Completer<KoharuTransferTask>();
+    _transferCompleters[id] = completer;
+    transfers.insert(0, task);
+    _transferSpeedTracker.markStarted(id);
+    transferSpeedBytesPerSec[id] = 0.0;
+    _ensureTransferSpeedTicker();
+
+    unawaited(
+      _executeSendTransfer(
+        task: task,
+        completer: completer,
+        chapters: List<Chapter>.from(chapters),
+        appendIfExists: appendIfExists,
+        skipDuplicates: skipDuplicates,
+        openKoharuAfter: openKoharuAfter,
+        remoteSource: resolvedSource,
+      ),
+    );
+
+    return task;
+  }
+
+  Future<void> _executeSendTransfer({
+    required KoharuTransferTask task,
+    required Completer<KoharuTransferTask> completer,
+    required List<Chapter> chapters,
+    required bool appendIfExists,
+    required bool? skipDuplicates,
+    required bool? openKoharuAfter,
+    required Source? remoteSource,
+  }) async {
+    try {
+      final result = await bridge.sendChaptersToKoharu(
+        mangaTitle: task.mangaTitle,
+        chapters: chapters,
+        projectName: task.projectName,
+        settings: settings.value,
+        appendIfExists: appendIfExists,
+        skipDuplicates:
+            skipDuplicates ?? settings.value.skipDuplicatePagesOnSend,
+        remoteSource: remoteSource,
+        cancelToken: task.cancelToken,
+        onBytesDelta: (deltaBytes) {
+          task.downloadedBytes += deltaBytes;
+          final speed =
+              _transferSpeedTracker.recordDeltaBytes(task.id, deltaBytes);
+          task.speedBytesPerSec = speed;
+          transferSpeedBytesPerSec[task.id] = speed;
+          _ensureTransferSpeedTicker();
+        },
+        onProgress: (done, total, status) {
+          task.statusText = status;
+          task.completedUnits = done;
+          task.totalUnits = total;
+          task.progress = total > 0 ? (done / total).clamp(0.0, 1.0) : null;
+          transfers.refresh();
+        },
+      );
+
+      await linkMangaToProject(task.mediaId, task.mangaTitle, result.projectName);
+      if (chapters.length == 1) {
+        await linkChapterToProject(
+          task.mangaTitle,
+          chapters.first,
+          result.projectName,
+        );
+      }
+      try {
+        await Clipboard.setData(ClipboardData(text: result.projectName));
+      } catch (_) {}
+      await refreshAll();
+
+      if (openKoharuAfter ?? settings.value.autoOpenKoharuOnSend) {
+        await bridge.launchKoharu(
+          settings.value,
+          projectPath: result.projectPath,
+        );
+      }
+
+      final summary = 'Sent ${result.addedPages} page(s) to "${result.projectName}"'
+          '${result.skippedDuplicates > 0 ? ' (${result.skippedDuplicates} duplicate skipped)' : ''}.';
+      task.status = KoharuTransferStatus.completed;
+      task.statusText = 'Completed · ${result.addedPages} page(s)';
+      task.progress = 1.0;
+      task.speedBytesPerSec = 0.0;
+      task.resultProjectPath = result.projectPath;
+      task.resultSummary = summary;
+      task.completedAt = DateTime.now();
+      _clearTransferSpeed(task.id);
+      transfers.refresh();
+      successSnackBar(summary);
+    } on KoharuTransferCancelledException {
+      task.status = KoharuTransferStatus.cancelled;
+      task.statusText = 'Cancelled';
+      task.speedBytesPerSec = 0.0;
+      task.completedAt = DateTime.now();
+      _clearTransferSpeed(task.id);
+      transfers.refresh();
+      snackBar('Cancelled sending "${task.projectName}" to Better Koharu.');
+    } on KoharuFfiException catch (e) {
+      task.status = KoharuTransferStatus.failed;
+      task.statusText = e.isProjectLocked
+          ? 'Locked in Better Koharu'
+          : 'Failed';
+      task.errorMessage = e.message;
+      task.isProjectLockedError = e.isProjectLocked;
+      task.speedBytesPerSec = 0.0;
+      task.completedAt = DateTime.now();
+      _clearTransferSpeed(task.id);
+      transfers.refresh();
+      if (e.isProjectLocked) {
+        if (task.isBackgrounded) {
+          errorSnackBar(
+            '"${task.projectName}" is open in Better Koharu — open Downloads to create a copy.',
+          );
+        }
+      } else {
+        errorSnackBar('Failed to send to Better Koharu: $e');
+      }
+    } catch (e) {
+      task.status = KoharuTransferStatus.failed;
+      task.statusText = 'Failed';
+      task.errorMessage = e.toString();
+      task.speedBytesPerSec = 0.0;
+      task.completedAt = DateTime.now();
+      _clearTransferSpeed(task.id);
+      transfers.refresh();
+      errorSnackBar('Failed to send to Better Koharu: $e');
+    } finally {
+      if (!completer.isCompleted) {
+        completer.complete(task);
+      }
+    }
+  }
+
+  /// Starts syncing a translated `.khr` [project] to the Local Library in the
+  /// background with live progress and cancellation support.
+  KoharuTransferTask startSyncProjectTransfer({
+    required KoharuProjectInfo project,
+    bool startInBackground = false,
+  }) {
+    final id =
+        'koharu_sync_${DateTime.now().millisecondsSinceEpoch}_${++_transferSeq}';
+    final task = KoharuTransferTask(
+      id: id,
+      kind: KoharuTransferKind.syncToLocalLibrary,
+      mangaTitle: project.name,
+      mediaId: 'koharu::${project.documentId}',
+      projectName: project.name,
+      subtitle: '${project.pageCount} page(s)',
+      poster: project.coverBlobPath,
+      chapterCount: 1,
+      status: KoharuTransferStatus.running,
+      statusText: 'Rendering translated pages...',
+      isBackgrounded: startInBackground,
+    );
+
+    task.onRetry = () async => startSyncProjectTransfer(
+          project: project,
+          startInBackground: true,
+        );
+
+    final completer = Completer<KoharuTransferTask>();
+    _transferCompleters[id] = completer;
+    transfers.insert(0, task);
+
+    unawaited(_executeSyncTransfer(task: task, completer: completer, project: project));
+    return task;
+  }
+
+  Future<void> _executeSyncTransfer({
+    required KoharuTransferTask task,
+    required Completer<KoharuTransferTask> completer,
+    required KoharuProjectInfo project,
+  }) async {
+    try {
+      final res = await syncService.syncProjectToLocalLibrary(
+        project: project,
+        settings: settings.value,
+        fallbackFonts: fallbackFonts,
+        cancelToken: task.cancelToken,
+        onProgress: (done, total) {
+          task.completedUnits = done;
+          task.totalUnits = total;
+          task.statusText = 'Rendering page $done/$total...';
+          task.progress = total > 0 ? (done / total).clamp(0.0, 1.0) : null;
+          transfers.refresh();
+        },
+      );
+      final summary =
+          'Synced ${res.pageCount} pages to Local Library (${res.asCbz ? 'CBZ' : 'Folder'}).';
+      task.status = KoharuTransferStatus.completed;
+      task.statusText = 'Synced ${res.pageCount} page(s)';
+      task.progress = 1.0;
+      task.resultProjectPath = res.outputPath;
+      task.resultSummary = summary;
+      task.completedAt = DateTime.now();
+      transfers.refresh();
+      successSnackBar(summary);
+    } on KoharuTransferCancelledException {
+      task.status = KoharuTransferStatus.cancelled;
+      task.statusText = 'Cancelled';
+      task.completedAt = DateTime.now();
+      transfers.refresh();
+      snackBar('Cancelled syncing "${project.name}".');
+    } catch (e) {
+      task.status = KoharuTransferStatus.failed;
+      task.statusText = 'Sync failed';
+      task.errorMessage = e.toString();
+      task.completedAt = DateTime.now();
+      transfers.refresh();
+      errorSnackBar('Sync failed: $e');
+    } finally {
+      if (!completer.isCompleted) {
+        completer.complete(task);
+      }
+    }
   }
 
   /// Handles `anymex://koharu/{read,locate,local,deleted}` deep links sent by Better Koharu.

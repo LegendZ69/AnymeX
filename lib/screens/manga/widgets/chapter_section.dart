@@ -1,5 +1,8 @@
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/services/koharu/koharu_transfer.dart';
+import 'package:anymex/utils/download_speed_tracker.dart';
 import 'package:anymex/controllers/local_library/local_library_controller.dart';
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
@@ -280,10 +283,103 @@ class ChapterSection extends StatelessWidget {
     return Obx(() {
       if (!koharu.settings.value.enabled) return const SizedBox.shrink();
       final linked = koharu.matchForMedia(media);
+      final activeTransfers = koharu.activeTransfersForSeries(
+        media.title,
+        mediaId: media.id,
+      );
       final cs = Theme.of(context).colorScheme;
       final chapters = chapterList?.toList() ??
           detailsController?.chapterList.toList() ??
           const <Chapter>[];
+
+      Widget buildActiveTransferStrip(KoharuTransferTask task) {
+        final speed = koharu.getTransferSpeed(task.id);
+        final pct = task.progress != null
+            ? '${(task.progress! * 100).round().clamp(0, 100)}%'
+            : null;
+        return Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => DownloadsSidebarController.to.open(),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: cs.primary.opaque(0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: cs.primary.opaque(0.28)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 13,
+                        height: 13,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          value: task.progress,
+                          color: cs.primary,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: AnymeXText(
+                          '${task.shortKindLabel}: ${task.statusText}',
+                          size: 11.5,
+                          variant: TextVariant.semiBold,
+                          color: cs.onSurface,
+                          maxLines: 1,
+                        ),
+                      ),
+                      if (speed > 0) ...[
+                        const SizedBox(width: 6),
+                        AnymeXText(
+                          DownloadSpeedTracker.formatSpeed(speed),
+                          size: 11,
+                          variant: TextVariant.bold,
+                          color: cs.primary,
+                        ),
+                      ],
+                      if (pct != null) ...[
+                        const SizedBox(width: 6),
+                        AnymeXText(
+                          pct,
+                          size: 11,
+                          variant: TextVariant.semiBold,
+                          color: cs.primary,
+                        ),
+                      ],
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => koharu.cancelTransfer(task.id),
+                        child: Tooltip(
+                          message: 'Cancel transfer',
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 15,
+                            color: cs.error,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(4),
+                    child: LinearProgressIndicator(
+                      value: task.progress,
+                      minHeight: 3.5,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
 
       if (linked == null) {
         return Container(
@@ -293,63 +389,71 @@ class ChapterSection extends StatelessWidget {
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: cs.outlineVariant.opaque(0.25)),
           ),
-          child: Row(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.translate_rounded, size: 18, color: cs.primary),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: AnymeXText(
-                  'Better Koharu',
-                  size: 13,
-                  variant: TextVariant.semiBold,
-                ),
-              ),
-              if (chapters.isNotEmpty)
-                TextButton.icon(
-                  onPressed: () => showSeriesKoharuAndFinderSheet(
-                    context: context,
-                    media: media,
-                    chapters: chapters,
-                    extensionName: detailsController?.activeSource.value?.name,
-                    remoteSource: detailsController?.activeSource.value,
+              Row(
+                children: [
+                  Icon(Icons.translate_rounded, size: 18, color: cs.primary),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: AnymeXText(
+                      'Better Koharu',
+                      size: 13,
+                      variant: TextVariant.semiBold,
+                    ),
                   ),
-                  icon: const Icon(Icons.send_rounded, size: 15),
-                  label: const Text('Send'),
-                ),
-              TextButton.icon(
-                onPressed: () => showLinkKoharuProjectPicker(
-                  context: context,
-                  mediaId: media.id,
-                  mangaTitle: media.title,
-                ),
-                icon: const Icon(Icons.link_rounded, size: 15),
-                label: const Text('Link'),
-              ),
-              if (canRevealInFileManager)
-                IconButton(
-                  tooltip: revealInFileManagerLabel,
-                  icon: const Icon(Icons.folder_open_rounded, size: 18),
-                  onPressed: () async {
-                    final path = await resolveSeriesLocalPath(
-                      media: media,
-                      chapters: chapters,
-                      extensionName:
-                          detailsController?.activeSource.value?.name,
-                    );
-                    if (path != null) {
-                      await revealInFileManager(path);
-                    } else if (context.mounted) {
-                      await showSeriesKoharuAndFinderSheet(
+                  if (chapters.isNotEmpty)
+                    TextButton.icon(
+                      onPressed: () => showSeriesKoharuAndFinderSheet(
                         context: context,
                         media: media,
                         chapters: chapters,
                         extensionName:
                             detailsController?.activeSource.value?.name,
                         remoteSource: detailsController?.activeSource.value,
-                      );
-                    }
-                  },
-                ),
+                      ),
+                      icon: const Icon(Icons.send_rounded, size: 15),
+                      label: const Text('Send'),
+                    ),
+                  TextButton.icon(
+                    onPressed: () => showLinkKoharuProjectPicker(
+                      context: context,
+                      mediaId: media.id,
+                      mangaTitle: media.title,
+                    ),
+                    icon: const Icon(Icons.link_rounded, size: 15),
+                    label: const Text('Link'),
+                  ),
+                  if (canRevealInFileManager)
+                    IconButton(
+                      tooltip: revealInFileManagerLabel,
+                      icon: const Icon(Icons.folder_open_rounded, size: 18),
+                      onPressed: () async {
+                        final path = await resolveSeriesLocalPath(
+                          media: media,
+                          chapters: chapters,
+                          extensionName:
+                              detailsController?.activeSource.value?.name,
+                        );
+                        if (path != null) {
+                          await revealInFileManager(path);
+                        } else if (context.mounted) {
+                          await showSeriesKoharuAndFinderSheet(
+                            context: context,
+                            media: media,
+                            chapters: chapters,
+                            extensionName:
+                                detailsController?.activeSource.value?.name,
+                            remoteSource: detailsController?.activeSource.value,
+                          );
+                        }
+                      },
+                    ),
+                ],
+              ),
+              for (final task in activeTransfers)
+                buildActiveTransferStrip(task),
             ],
           ),
         );
@@ -473,6 +577,7 @@ class ChapterSection extends StatelessWidget {
                 ),
               ],
             ),
+            for (final task in activeTransfers) buildActiveTransferStrip(task),
           ],
         ),
       );

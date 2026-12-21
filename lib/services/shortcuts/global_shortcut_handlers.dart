@@ -1,6 +1,7 @@
 import 'package:anymex/controllers/theme.dart';
 import 'package:anymex/controllers/service_handler/service_handler.dart';
 import 'package:anymex/models/Media/media.dart';
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/screens/library/online/anime_list.dart';
 import 'package:anymex/screens/library/online/manga_list.dart';
 import 'package:anymex/screens/settings/registry/settings_registry.dart';
@@ -63,6 +64,11 @@ VoidCallback registerGlobalShortcutHandlers() {
 
   return service.registerHandlers({
     'nav.back': () {
+      if (Get.isRegistered<DownloadsSidebarController>() &&
+          Get.find<DownloadsSidebarController>().isOpen.value) {
+        Get.find<DownloadsSidebarController>().close();
+        return;
+      }
       if (AnymeXTitleBar.isFullScreen.value) {
         AnymeXTitleBar.setFullScreen(false);
         return;
@@ -72,6 +78,8 @@ VoidCallback registerGlobalShortcutHandlers() {
         Navigator.of(ctx).pop();
       }
     },
+
+    'downloads.toggleSidebar': () => DownloadsSidebarController.to.toggle(),
 
     'window.fullscreen': () => AnymeXTitleBar.toggleFullScreen(),
     'window.minimize': () => windowManager.minimize(),

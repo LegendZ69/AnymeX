@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:anymex/controllers/network/network_manager.dart';
+import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/services/koharu/koharu_ffi.dart';
 import 'package:anymex/services/koharu/koharu_matcher.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
 import 'package:anymex/services/koharu/koharu_native_reader_service.dart';
+import 'package:anymex/services/koharu/koharu_transfer.dart';
 import 'package:anymex/services/local_library/local_archive_service.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/image_header_inspector.dart';
@@ -51,7 +55,13 @@ class KoharuBridgeService {
     bool appendIfExists = true,
     Source? remoteSource,
     void Function(int done, int total, String status)? onProgress,
+    void Function(int deltaBytes)? onBytesDelta,
+    KoharuTransferCancellationToken? cancelToken,
+    int? parallelPages,
+    http.Client Function()? clientFactory,
   }) async {
+    cancelToken?.throwIfCancelled();
+
     final projectsDir = settings.resolvedProjectsDirectory;
     if (projectsDir.isEmpty) {
       throw const KoharuFfiException(
@@ -66,12 +76,26 @@ class KoharuBridgeService {
     final pages = <({String label, String filePath})>[];
     final tempDirs = <Directory>[];
 
+    final configuredParallel = parallelPages ??
+        (Get.isRegistered<Settings>()
+            ? Get.find<Settings>().parallelPages.value
+            : 6);
+    final maxWorkers = configuredParallel.clamp(1, 8);
+
     try {
       for (var cIdx = 0; cIdx < chapters.length; cIdx++) {
+        cancelToken?.throwIfCancelled();
+
         final chapter = chapters[cIdx];
         final chapLabel =
             (chapter.title ?? 'Ch ${chapter.formattedNumber}').trim();
-        onProgress?.call(cIdx, chapters.length, 'Gathering $chapLabel...');
+        onProgress?.call(
+          multiChapter ? cIdx * 1000 : 0,
+          multiChapter ? chapters.length * 1000 : 0,
+          multiChapter
+              ? 'Ch ${cIdx + 1}/${chapters.length} · Gathering $chapLabel...'
+              : 'Gathering $chapLabel...',
+        );
 
         final localPath = (chapter.localPath != null &&
                 chapter.localPath!.trim().isNotEmpty)
@@ -86,6 +110,7 @@ class KoharuBridgeService {
             final files =
                 LocalArchiveService.listSortedImagesInDirectory(localPath);
             for (var i = 0; i < files.length; i++) {
+              cancelToken?.throwIfCancelled();
               final f = files[i];
               final label = multiChapter
                   ? '$chapLabel - ${p.basename(f)}'
@@ -98,6 +123,7 @@ class KoharuBridgeService {
               LocalArchiveService.isMangaArchive(localPath)) {
             final extracted =
                 await LocalArchiveService.extractMangaArchiveToTemp(localPath);
+            cancelToken?.throwIfCancelled();
             for (final f in extracted) {
               final label = multiChapter
                   ? '$chapLabel - ${p.basename(f)}'
@@ -108,7 +134,7 @@ class KoharuBridgeService {
           }
         }
 
-        // Remote chapter: fetch page URLs and download to temp dir
+        // Remote chapter: fetch page URLs and download in parallel to temp dir
         if (chapter.link != null &&
             chapter.link!.isNotEmpty &&
             remoteSource != null) {
@@ -116,6 +142,8 @@ class KoharuBridgeService {
             await Get.find<NetworkManager>()
                 .syncWebViewCookiesForUrl(remoteSource.baseUrl);
           }
+          cancelToken?.throwIfCancelled();
+
           final remotePages = await remoteSource.methods.getPageList(
             DEpisode(
               episodeNumber: chapter.number?.toString() ?? '1',
@@ -123,6 +151,8 @@ class KoharuBridgeService {
               url: chapter.link!,
             ),
           );
+          cancelToken?.throwIfCancelled();
+
           if (remotePages.isNotEmpty) {
             final tmpRoot = await getTemporaryDirectory();
             final dlDir = await Directory(
@@ -133,48 +163,127 @@ class KoharuBridgeService {
             ).create(recursive: true);
             tempDirs.add(dlDir);
 
-            final client = http.Client();
+            final client = (clientFactory ?? http.Client.new)();
+            void abortClient() {
+              try {
+                client.close();
+              } catch (_) {}
+            }
+
+            cancelToken?.addListener(abortClient);
             try {
-              for (var i = 0; i < remotePages.length; i++) {
-                final pageUrl = remotePages[i];
-                onProgress?.call(
-                  i + 1,
-                  remotePages.length,
-                  'Downloading page ${i + 1}/${remotePages.length}...',
-                );
-                final res = await client
-                    .get(
-                      Uri.parse(pageUrl.url),
-                      headers: getPageImageHeaders(
+              final orderedPages =
+                  List<({String label, String filePath})?>.filled(
+                remotePages.length,
+                null,
+              );
+              var nextIndex = 0;
+              var finishedCount = 0;
+
+              void emitPageProgress() {
+                if (cancelToken?.isCancelled ?? false) return;
+                if (multiChapter) {
+                  final scaledDone = cIdx * 1000 +
+                      ((finishedCount * 1000) ~/ remotePages.length);
+                  onProgress?.call(
+                    scaledDone,
+                    chapters.length * 1000,
+                    'Ch ${cIdx + 1}/${chapters.length} · Downloading page $finishedCount/${remotePages.length}...',
+                  );
+                } else {
+                  onProgress?.call(
+                    finishedCount,
+                    remotePages.length,
+                    'Downloading page $finishedCount/${remotePages.length}...',
+                  );
+                }
+              }
+
+              emitPageProgress();
+
+              Future<void> runWorker() async {
+                while (true) {
+                  cancelToken?.throwIfCancelled();
+                  final i = nextIndex++;
+                  if (i >= remotePages.length) return;
+
+                  final pageUrl = remotePages[i];
+                  try {
+                    final request = http.Request('GET', Uri.parse(pageUrl.url));
+                    request.headers.addAll(
+                      getPageImageHeaders(
                         pageUrl.headers,
                         remoteSource.baseUrl,
                         pageUrl.url,
                       ),
-                    )
-                    .timeout(const Duration(seconds: 60));
-                if (res.statusCode != 200 ||
-                    res.bodyBytes.isEmpty ||
-                    ImageHeaderInspector.looksLikeNonImagePayload(
-                      res.bodyBytes,
-                      contentType: res.headers['content-type'],
-                    )) {
-                  continue;
+                    );
+                    final streamed = await client
+                        .send(request)
+                        .timeout(const Duration(seconds: 60));
+                    cancelToken?.throwIfCancelled();
+
+                    if (streamed.statusCode == 200) {
+                      final builder = BytesBuilder(copy: false);
+                      await for (final chunk in streamed.stream
+                          .timeout(const Duration(seconds: 60))) {
+                        cancelToken?.throwIfCancelled();
+                        if (chunk.isNotEmpty) {
+                          builder.add(chunk);
+                          onBytesDelta?.call(chunk.length);
+                        }
+                      }
+                      final bytes = builder.takeBytes();
+                      if (bytes.isNotEmpty &&
+                          !ImageHeaderInspector.looksLikeNonImagePayload(
+                            bytes,
+                            contentType: streamed.headers['content-type'],
+                          )) {
+                        final ext =
+                            KoharuNativeReaderService.detectImageExtension(
+                          bytes,
+                        );
+                        final num = (i + 1).toString().padLeft(4, '0');
+                        final fileName = 'page_$num$ext';
+                        cancelToken?.throwIfCancelled();
+                        final file = File(p.join(dlDir.path, fileName));
+                        await file.writeAsBytes(bytes, flush: true);
+                        final label =
+                            multiChapter ? '$chapLabel - $fileName' : fileName;
+                        orderedPages[i] = (label: label, filePath: file.path);
+                      }
+                    }
+                  } on KoharuTransferCancelledException {
+                    rethrow;
+                  } catch (_) {
+                    if (cancelToken?.isCancelled ?? false) {
+                      throw const KoharuTransferCancelledException();
+                    }
+                    // Skip failed page just like sequential loop did.
+                  } finally {
+                    finishedCount++;
+                    emitPageProgress();
+                  }
                 }
-                final ext =
-                    KoharuNativeReaderService.detectImageExtension(res.bodyBytes);
-                final num = (i + 1).toString().padLeft(4, '0');
-                final fileName = 'page_$num$ext';
-                final file = File(p.join(dlDir.path, fileName));
-                await file.writeAsBytes(res.bodyBytes, flush: true);
-                final label = multiChapter ? '$chapLabel - $fileName' : fileName;
-                pages.add((label: label, filePath: file.path));
+              }
+
+              final workerCount = math.min(maxWorkers, remotePages.length);
+              await Future.wait(
+                List.generate(workerCount, (_) => runWorker()),
+              );
+              cancelToken?.throwIfCancelled();
+
+              for (final entry in orderedPages) {
+                if (entry != null) pages.add(entry);
               }
             } finally {
-              client.close();
+              cancelToken?.removeListener(abortClient);
+              abortClient();
             }
           }
         }
       }
+
+      cancelToken?.throwIfCancelled();
 
       if (pages.isEmpty) {
         throw const KoharuFfiException(

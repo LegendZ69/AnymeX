@@ -6,7 +6,10 @@ import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/database/isar_models/video.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
+import 'package:anymex/screens/downloads/widgets/koharu_transfer_card.dart';
 import 'package:anymex/screens/other_features.dart';
+import 'package:anymex/services/koharu/koharu_controller.dart';
+import 'package:anymex/services/koharu/koharu_transfer.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_bottomsheet.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
@@ -20,7 +23,12 @@ import 'package:get/get.dart';
 import 'package:hugeicons/hugeicons.dart';
 
 class ActiveDownloads extends StatefulWidget {
-  const ActiveDownloads({super.key});
+  const ActiveDownloads({
+    super.key,
+    this.embedded = false,
+  });
+
+  final bool embedded;
 
   @override
   State<ActiveDownloads> createState() => _ActiveDownloadsState();
@@ -32,166 +40,232 @@ class _ActiveDownloadsState extends State<ActiveDownloads> {
   @override
   Widget build(BuildContext context) {
     final controller = Get.find<DownloadController>();
+    final koharu =
+        Get.isRegistered<KoharuController>() ? Get.find<KoharuController>() : null;
     final theme = context.colors;
 
-    return AnymeXScaffold(
-      body: Obx(() {
-        final animeTasks = controller.activeTasks
-            .map((e) => _UnifiedTask.fromAnime(e))
-            .toList();
-        final mangaTasks = controller.activeMangaTasks
-            .map((e) => _UnifiedTask.fromManga(e))
-            .toList();
-        final tasks = [...animeTasks, ...mangaTasks];
+    final bodyContent = Obx(() {
+      final animeTasks = controller.activeTasks
+          .map((e) => _UnifiedTask.fromAnime(e))
+          .toList();
+      final mangaTasks = controller.activeMangaTasks
+          .map((e) => _UnifiedTask.fromManga(e))
+          .toList();
+      final tasks = [...animeTasks, ...mangaTasks];
+      final koharuTransfers = koharu?.transfers.toList(growable: false) ??
+          const <KoharuTransferTask>[];
+      koharu?.transferSpeedBytesPerSec.length;
 
-        final Map<String, _MediaDownloadGroup> groupsMap = {};
-        for (final task in tasks) {
-          final groupKey =
-              '${task.isManga ? 'manga' : 'anime'}_${task.mediaTitle}_${task.extensionName}';
-          if (!groupsMap.containsKey(groupKey)) {
-            final poster = task.media?.poster ??
-                task.media?.cover ??
-                controller.downloadedMedia
-                    .firstWhereOrNull((s) =>
-                        s.title.toLowerCase() ==
-                        task.mediaTitle.toLowerCase())
-                    ?.poster;
+      final Map<String, _MediaDownloadGroup> groupsMap = {};
+      for (final task in tasks) {
+        final groupKey =
+            '${task.isManga ? 'manga' : 'anime'}_${task.mediaTitle}_${task.extensionName}';
+        if (!groupsMap.containsKey(groupKey)) {
+          final poster = task.media?.poster ??
+              task.media?.cover ??
+              controller.downloadedMedia
+                  .firstWhereOrNull((s) =>
+                      s.title.toLowerCase() == task.mediaTitle.toLowerCase())
+                  ?.poster;
 
-            groupsMap[groupKey] = _MediaDownloadGroup(
-              key: groupKey,
-              mediaTitle: task.mediaTitle,
-              isManga: task.isManga,
-              extensionName: task.extensionName,
-              poster: poster,
-              tasks: [task],
-            );
-          } else {
-            groupsMap[groupKey]!.tasks.add(task);
-          }
-        }
-        final groups = groupsMap.values.toList();
-
-        final activeCount = tasks.where((t) => t.isDownloading).length;
-        final activeSeriesCount =
-            groups.where((g) => g.downloadingCount > 0).length;
-        final totalActiveSpeed = controller.totalActiveSpeed;
-        final canPauseAll =
-            tasks.any((t) => t.isDownloading || t.isQueued);
-        final canResumeAll = !canPauseAll && tasks.any((t) => t.isPaused);
-
-        Widget? headerAction;
-        if (activeCount > 0 || canPauseAll || canResumeAll) {
-          headerAction = Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (activeCount > 0)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: theme.primary.opaque(0.15),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: theme.primary.opaque(0.25)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(HugeIcons.strokeRoundedFlash,
-                          size: 13, color: theme.primary),
-                      const SizedBox(width: 4),
-                      AnymeXText(
-                        DownloadController.formatSpeed(totalActiveSpeed),
-                        size: 11,
-                        variant: TextVariant.bold,
-                        color: theme.primary,
-                      ),
-                      if (activeCount > 1 || activeSeriesCount > 1) ...[
-                        const SizedBox(width: 6),
-                        AnymeXText(
-                          activeSeriesCount > 1
-                              ? '· $activeSeriesCount series · $activeCount active'
-                              : '· $activeCount active',
-                          size: 10.5,
-                          variant: TextVariant.semiBold,
-                          color: theme.primary.opaque(0.85),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              if (canPauseAll || canResumeAll) ...[
-                const SizedBox(width: 6),
-                Tooltip(
-                  message: canPauseAll ? 'Pause all' : 'Resume all',
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      if (canPauseAll) {
-                        controller.pauseAllDownloads();
-                      } else {
-                        controller.resumeAllDownloads();
-                      }
-                    },
-                    child: Container(
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                        color: theme.primaryContainer.opaque(0.35),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: theme.primary.opaque(0.2)),
-                      ),
-                      child: Icon(
-                        canPauseAll
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        size: 15,
-                        color: theme.primary,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
+          groupsMap[groupKey] = _MediaDownloadGroup(
+            key: groupKey,
+            mediaTitle: task.mediaTitle,
+            isManga: task.isManga,
+            extensionName: task.extensionName,
+            poster: poster,
+            tasks: [task],
           );
+        } else {
+          groupsMap[groupKey]!.tasks.add(task);
         }
+      }
+      final groups = groupsMap.values.toList();
 
-        return Column(
+      final koharuActiveCount = koharu?.activeTransferCount ?? 0;
+      final activeCount =
+          tasks.where((t) => t.isDownloading).length + koharuActiveCount;
+      final activeSeriesCount =
+          groups.where((g) => g.downloadingCount > 0).length;
+      final totalActiveSpeed =
+          controller.totalActiveSpeed + (koharu?.totalTransferSpeed ?? 0.0);
+      final canPauseAll = tasks.any((t) => t.isDownloading || t.isQueued);
+      final canResumeAll = !canPauseAll && tasks.any((t) => t.isPaused);
+
+      Widget? headerAction;
+      if (activeCount > 0 || canPauseAll || canResumeAll) {
+        headerAction = Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            NestedHeader(
-              title: context.l10n.activeDownloads,
-              action: headerAction,
-            ),
-            Expanded(
-              child: groups.isEmpty
-                  ? _buildEmptyState(context)
-                  : ListView.builder(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
-                      itemCount: groups.length,
-                      itemBuilder: (context, index) {
-                        final group = groups[index];
-                        final isExpanded =
-                            !_collapsedGroupKeys.contains(group.key);
-                        return _buildMediaExpandableCard(
-                          context: context,
-                          group: group,
-                          isExpanded: isExpanded,
-                          controller: controller,
-                          onToggleExpand: () {
-                            setState(() {
-                              if (_collapsedGroupKeys.contains(group.key)) {
-                                _collapsedGroupKeys.remove(group.key);
-                              } else {
-                                _collapsedGroupKeys.add(group.key);
-                              }
-                            });
-                          },
-                        );
-                      },
+            if (activeCount > 0)
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: theme.primary.opaque(0.15),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: theme.primary.opaque(0.25)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(HugeIcons.strokeRoundedFlash,
+                        size: 13, color: theme.primary),
+                    const SizedBox(width: 4),
+                    AnymeXText(
+                      DownloadController.formatSpeed(totalActiveSpeed),
+                      size: 11,
+                      variant: TextVariant.bold,
+                      color: theme.primary,
                     ),
-            ),
+                    if (activeCount > 1 || activeSeriesCount > 1) ...[
+                      const SizedBox(width: 6),
+                      AnymeXText(
+                        activeSeriesCount > 1
+                            ? '· $activeSeriesCount series · $activeCount active'
+                            : '· $activeCount active',
+                        size: 10.5,
+                        variant: TextVariant.semiBold,
+                        color: theme.primary.opaque(0.85),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            if (canPauseAll || canResumeAll) ...[
+              const SizedBox(width: 6),
+              Tooltip(
+                message: canPauseAll ? 'Pause all' : 'Resume all',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (canPauseAll) {
+                      controller.pauseAllDownloads();
+                    } else {
+                      controller.resumeAllDownloads();
+                    }
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: theme.primaryContainer.opaque(0.35),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: theme.primary.opaque(0.2)),
+                    ),
+                    child: Icon(
+                      canPauseAll
+                          ? Icons.pause_rounded
+                          : Icons.play_arrow_rounded,
+                      size: 15,
+                      color: theme.primary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         );
-      }),
-    );
+      }
+
+      final hasAny = groups.isNotEmpty || koharuTransfers.isNotEmpty;
+
+      final listWidget = !hasAny
+          ? _buildEmptyState(context)
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
+              children: [
+                if (widget.embedded && headerAction != null) ...[
+                  Row(
+                    children: [
+                      const AnymeXText(
+                        'Live Queue',
+                        size: 13,
+                        variant: TextVariant.bold,
+                      ),
+                      const Spacer(),
+                      headerAction,
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                if (koharu != null && koharuTransfers.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      Icon(Icons.translate_rounded,
+                          size: 15, color: theme.primary),
+                      const SizedBox(width: 6),
+                      const AnymeXText(
+                        'Better Koharu Transfers',
+                        size: 13,
+                        variant: TextVariant.bold,
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 7, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: theme.primaryContainer.opaque(0.35),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: AnymeXText(
+                          '${koharuTransfers.length}',
+                          size: 10.5,
+                          variant: TextVariant.bold,
+                          color: theme.primary,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (koharu.hasFinishedTransfers)
+                        TextButton(
+                          onPressed: koharu.clearFinishedTransfers,
+                          child: const Text('Clear finished'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  for (final transfer in koharuTransfers)
+                    KoharuTransferCard(task: transfer, koharu: koharu),
+                  if (groups.isNotEmpty) const SizedBox(height: 8),
+                ],
+                for (final group in groups)
+                  _buildMediaExpandableCard(
+                    context: context,
+                    group: group,
+                    isExpanded: !_collapsedGroupKeys.contains(group.key),
+                    controller: controller,
+                    onToggleExpand: () {
+                      setState(() {
+                        if (_collapsedGroupKeys.contains(group.key)) {
+                          _collapsedGroupKeys.remove(group.key);
+                        } else {
+                          _collapsedGroupKeys.add(group.key);
+                        }
+                      });
+                    },
+                  ),
+              ],
+            );
+
+      if (widget.embedded) {
+        return listWidget;
+      }
+
+      return Column(
+        children: [
+          NestedHeader(
+            title: context.l10n.activeDownloads,
+            action: headerAction,
+          ),
+          Expanded(child: listWidget),
+        ],
+      );
+    });
+
+    if (widget.embedded) {
+      return bodyContent;
+    }
+
+    return AnymeXScaffold(body: bodyContent);
   }
 
   Widget _buildEmptyState(BuildContext context) {

@@ -4,7 +4,10 @@ import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/controllers/track/track_binding_controller.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/controller/download_search_controller.dart';
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
+import 'package:anymex/screens/settings/sub_settings/settings_downloads.dart';
+import 'package:anymex/widgets/header/header.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/database/isar_models/episode.dart';
 import 'package:anymex/database/isar_models/offline_media.dart';
@@ -157,27 +160,45 @@ Widget _buildDynamicTabBar({
 }
 
 class DownloadScreen extends StatefulWidget {
-  const DownloadScreen({super.key});
+  const DownloadScreen({
+    super.key,
+    this.isTabScreen = false,
+    this.initialTab = 0,
+  });
+
+  final bool isTabScreen;
+  final int initialTab;
 
   @override
   State<DownloadScreen> createState() => _DownloadScreenState();
 }
 
 class _DownloadScreenState extends State<DownloadScreen> {
-  int _currentTab = 0;
+  late int _currentTab;
   int _mediaTypeFilter = 0;
   final searchController = Get.put(DownloadSearchController());
 
   bool _isPermissionsGranted = false;
   bool _isCheckingPermissions = true;
   bool _hasDownloadDir = false;
+  Worker? _downloadPathWorker;
 
   Settings get _settings => Get.find<Settings>();
 
   @override
   void initState() {
     super.initState();
+    _currentTab = widget.initialTab.clamp(0, 2);
     _checkPermissions();
+    _downloadPathWorker = ever<String>(_settings.downloadPath, (_) {
+      if (mounted) _checkPermissions();
+    });
+  }
+
+  @override
+  void dispose() {
+    _downloadPathWorker?.dispose();
+    super.dispose();
   }
 
   Future<void> _checkPermissions() async {
@@ -191,7 +212,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
       if (mounted) {
         setState(() {
           _isPermissionsGranted = true;
-          _hasDownloadDir = Platform.isIOS || dirAlreadySet;
+          _hasDownloadDir = true;
           _isCheckingPermissions = false;
         });
       }
@@ -239,114 +260,211 @@ class _DownloadScreenState extends State<DownloadScreen> {
     }
   }
 
+  Widget _buildActiveSummaryAction(ColorScheme theme) {
+    return Obx(() {
+      final dl = Get.find<DownloadController>();
+      final koharu = Get.isRegistered<KoharuController>()
+          ? Get.find<KoharuController>()
+          : null;
+      dl.activeTasks.length;
+      dl.activeMangaTasks.length;
+      dl.taskSpeedBytesPerSec.length;
+      koharu?.transfers.length;
+      koharu?.transferSpeedBytesPerSec.length;
+
+      final activeCount =
+          dl.activeDownloadingCount + (koharu?.activeTransferCount ?? 0);
+      final queuedCount = dl.pendingOrActiveTasks.length +
+          dl.pendingOrActiveMangaTasks.length +
+          (koharu?.activeTransferCount ?? 0);
+      final speed = dl.totalActiveSpeed + (koharu?.totalTransferSpeed ?? 0.0);
+
+      void jumpToActive() {
+        if (_isPermissionsGranted) {
+          setState(() => _currentTab = 1);
+        } else {
+          navigate(() => const ActiveDownloads());
+        }
+      }
+
+      if (activeCount > 0 || queuedCount > 0) {
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: jumpToActive,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: theme.primaryContainer.opaque(0.4),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.primary.opaque(0.3)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  activeCount > 0 && speed > 0
+                      ? HugeIcons.strokeRoundedFlash
+                      : HugeIcons.strokeRoundedDownload04,
+                  size: 14,
+                  color: theme.primary,
+                ),
+                const SizedBox(width: 5),
+                AnymeXText(
+                  activeCount > 0
+                      ? (speed > 0
+                          ? '${DownloadController.formatSpeed(speed)} · $activeCount'
+                          : '$activeCount active')
+                      : '$queuedCount queued',
+                  size: 11.5,
+                  variant: TextVariant.bold,
+                  color: theme.primary,
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+
+      return Tooltip(
+        message: 'Downloads Sidebar',
+        child: Container(
+          decoration: BoxDecoration(
+            color: theme.primaryContainer.opaque(0.3),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: IconButton(
+            onPressed: () {
+              if (Get.isRegistered<DownloadsSidebarController>()) {
+                DownloadsSidebarController.to.toggle();
+              } else {
+                jumpToActive();
+              }
+            },
+            icon: Icon(
+              HugeIcons.strokeRoundedDownload04,
+              color: theme.primary,
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = context.colors;
+    final isDesktop = MediaQuery.sizeOf(context).width > 600;
+    final statusBarHeight = MediaQuery.paddingOf(context).top;
+
     return AnymeXScaffold(
-        body: Column(
-      children: [
-        NestedHeader(
-          title: context.l10n.downloads,
-          action: Obx(() {
-            final dl = Get.find<DownloadController>();
-            final activeCount = dl.activeDownloadingCount;
-            final queuedCount =
-                dl.pendingOrActiveTasks.length + dl.pendingOrActiveMangaTasks.length;
-            final speed = dl.totalActiveSpeed;
-            if (activeCount > 0 || queuedCount > 0) {
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => navigate(() => const ActiveDownloads()),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: theme.primaryContainer.opaque(0.4),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: theme.primary.opaque(0.3)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        activeCount > 0
-                            ? HugeIcons.strokeRoundedFlash
-                            : HugeIcons.strokeRoundedDownload04,
-                        size: 14,
-                        color: theme.primary,
-                      ),
-                      const SizedBox(width: 5),
-                      AnymeXText(
-                        activeCount > 0
-                            ? '${DownloadController.formatSpeed(speed)} · $activeCount'
-                            : '$queuedCount queued',
-                        size: 11.5,
-                        variant: TextVariant.bold,
-                        color: theme.primary,
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-            return Container(
-              decoration: BoxDecoration(
-                color: theme.primaryContainer.opaque(0.3),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: IconButton(
-                onPressed: () => navigate(() => const ActiveDownloads()),
-                icon: Icon(
-                  HugeIcons.strokeRoundedDownload04,
-                  color: theme.primary,
-                ),
-              ),
-            );
-          }),
-        ),
-        if (_isCheckingPermissions)
-          const Expanded(
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (!_isPermissionsGranted)
-          Expanded(child: _buildPermissionRoadblock(theme))
-        else if (!_hasDownloadDir)
-          Expanded(child: _buildDirectoryPickerGate(theme))
-        else ...[
-          const SizedBox(height: 16),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: _buildDynamicTabBar(
-              colors: theme,
-              tabs: [
-                (
-                  label: context.l10n.downloadedMedia,
-                  icon: HugeIcons.strokeRoundedFolderLibrary,
-                  type: 0
-                ),
-                (
-                  label: context.l10n.newDownload,
-                  icon: HugeIcons.strokeRoundedAdd01,
-                  type: 1
+      disabled: widget.isTabScreen,
+      isTabScreen: widget.isTabScreen,
+      body: Column(
+        children: [
+          if (widget.isTabScreen && isDesktop) ...[
+            SizedBox(height: statusBarHeight + 10),
+            Header(
+              title: context.l10n.downloads,
+              subtitle: context.l10n.savedOfflineEpisodesChapters,
+              actions: [
+                _buildActiveSummaryAction(theme),
+                const SizedBox(width: 6),
+                HeaderActionButton(
+                  icon: Icons.tune_rounded,
+                  onTap: () => navigate(() => const SettingsDownloads()),
                 ),
               ],
-              currentTab: _currentTab,
-              onChanged: (v) => setState(() => _currentTab = v),
             ),
-          ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: IndexedStack(
-              index: _currentTab,
-              children: [
-                _buildMyDownloadsTab(context),
-                _buildNewDownloadTab(context),
-              ],
+          ] else
+            NestedHeader(
+              title: context.l10n.downloads,
+              disablePrefix: widget.isTabScreen,
+              action: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _buildActiveSummaryAction(theme),
+                  if (widget.isTabScreen) ...[
+                    const SizedBox(width: 4),
+                    IconButton(
+                      tooltip: 'Download Settings',
+                      onPressed: () =>
+                          navigate(() => const SettingsDownloads()),
+                      icon: Icon(
+                        Icons.tune_rounded,
+                        color: theme.primary,
+                        size: 20,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ),
-        ]
-      ],
-    ));
+          if (_isCheckingPermissions)
+            const Expanded(
+              child: Center(child: CircularProgressIndicator()),
+            )
+          else if (!_isPermissionsGranted)
+            Expanded(child: _buildPermissionRoadblock(theme))
+          else ...[
+            const SizedBox(height: 16),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Obx(() {
+                final dl = Get.find<DownloadController>();
+                final koharu = Get.isRegistered<KoharuController>()
+                    ? Get.find<KoharuController>()
+                    : null;
+                final pendingCount = dl.pendingOrActiveTasks.length +
+                    dl.pendingOrActiveMangaTasks.length +
+                    (koharu?.activeTransferCount ?? 0);
+                final activeLabel = pendingCount > 0
+                    ? '${context.l10n.downloadsActive} ($pendingCount)'
+                    : context.l10n.downloadsActive;
+                return _buildDynamicTabBar(
+                  colors: theme,
+                  tabs: [
+                    (
+                      label: context.l10n.downloadedMedia,
+                      icon: HugeIcons.strokeRoundedFolderLibrary,
+                      type: 0
+                    ),
+                    (
+                      label: activeLabel,
+                      icon: pendingCount > 0
+                          ? HugeIcons.strokeRoundedFlash
+                          : HugeIcons.strokeRoundedDownload04,
+                      type: 1
+                    ),
+                    (
+                      label: context.l10n.newDownload,
+                      icon: HugeIcons.strokeRoundedAdd01,
+                      type: 2
+                    ),
+                  ],
+                  currentTab: _currentTab,
+                  onChanged: (v) => setState(() => _currentTab = v),
+                );
+              }),
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: IndexedStack(
+                index: _currentTab,
+                children: [
+                  _hasDownloadDir
+                      ? _buildMyDownloadsTab(context)
+                      : _buildDirectoryPickerGate(theme),
+                  const ActiveDownloads(embedded: true),
+                  _hasDownloadDir
+                      ? _buildNewDownloadTab(context)
+                      : _buildDirectoryPickerGate(theme),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _buildDirectoryPickerGate(ColorScheme theme) {

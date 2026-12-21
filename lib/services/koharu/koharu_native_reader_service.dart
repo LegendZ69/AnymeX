@@ -8,6 +8,7 @@ import 'package:anymex/services/koharu/koharu_ffi.dart';
 import 'package:anymex/services/koharu/koharu_font_loader.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
 import 'package:anymex/services/koharu/koharu_page_renderer.dart';
+import 'package:anymex/services/koharu/koharu_transfer.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart'
     show ItemType;
 import 'package:path/path.dart' as p;
@@ -119,9 +120,12 @@ class KoharuNativeReaderService {
     required List<String> fallbackFonts,
     bool showOriginal = false,
     void Function(int done, int total)? onProgress,
+    KoharuTransferCancellationToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     final resolvedPath = resolveExistingProjectPath(projectPath);
     final project = await native.inspectProject(resolvedPath);
+    cancelToken?.throwIfCancelled();
     if (project.pages.isEmpty) return const [];
 
     final cacheDir =
@@ -132,6 +136,7 @@ class KoharuNativeReaderService {
     final paths = <String>[];
 
     for (var i = 0; i < total; i++) {
+      cancelToken?.throwIfCancelled();
       final page = project.pages[i];
       if ((showOriginal || _canUseRawBlob(page)) &&
           page.sourceBlobPath != null &&

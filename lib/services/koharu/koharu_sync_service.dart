@@ -5,6 +5,7 @@ import 'package:anymex/services/koharu/koharu_matcher.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
 import 'package:anymex/services/koharu/koharu_native_reader_service.dart';
 import 'package:anymex/services/koharu/koharu_settings_store.dart';
+import 'package:anymex/services/koharu/koharu_transfer.dart';
 import 'package:anymex/services/local_library/local_archive_service.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart'
@@ -86,12 +87,16 @@ class KoharuSyncService {
     required KoharuSettings settings,
     required List<String> fallbackFonts,
     void Function(int done, int total)? onProgress,
+    KoharuTransferCancellationToken? cancelToken,
   }) async {
+    cancelToken?.throwIfCancelled();
     final pagePaths = await reader.materializeProjectPages(
       projectPath: project.path,
       fallbackFonts: fallbackFonts,
       onProgress: onProgress,
+      cancelToken: cancelToken,
     );
+    cancelToken?.throwIfCancelled();
     if (pagePaths.isEmpty) {
       throw StateError('No pages found in Koharu project "${project.name}".');
     }
@@ -106,6 +111,7 @@ class KoharuSyncService {
       final tmpCbz = File('$outputPath.tmp');
       final archive = Archive();
       for (var i = 0; i < pagePaths.length; i++) {
+        cancelToken?.throwIfCancelled();
         final srcFile = File(pagePaths[i]);
         var bytes = await srcFile.readAsBytes();
         var ext = p.extension(srcFile.path).toLowerCase();
@@ -125,6 +131,7 @@ class KoharuSyncService {
         archive.addFile(entry);
       }
       final encoded = ZipEncoder().encode(archive);
+      cancelToken?.throwIfCancelled();
       await tmpCbz.writeAsBytes(encoded, flush: true);
       await tmpCbz.rename(outputPath);
     } else {
@@ -132,6 +139,7 @@ class KoharuSyncService {
       final chapDir = Directory(p.join(mangaDir.path, 'Chapter 1'));
       await chapDir.create(recursive: true);
       for (var i = 0; i < pagePaths.length; i++) {
+        cancelToken?.throwIfCancelled();
         final srcFile = File(pagePaths[i]);
         var bytes = await srcFile.readAsBytes();
         var ext = p.extension(srcFile.path).toLowerCase();

@@ -93,6 +93,18 @@ abstract final class ShortcutActions {
         id: 'nav.extensions', title: 'Go to Extensions', category: _nav,
         scope: ShortcutScope.global, blockInImmersive: true,
         defaults: [_mod(_L.digit9)], searchTags: ['tab', 'sources']),
+    const ShortcutAction(
+        id: 'nav.downloads', title: 'Go to Downloads', category: _nav,
+        scope: ShortcutScope.global, blockInImmersive: true,
+        searchTags: ['tab', 'offline', 'koharu']),
+    ShortcutAction(
+        id: 'downloads.toggleSidebar',
+        title: 'Toggle Downloads Sidebar',
+        category: _nav,
+        scope: ShortcutScope.global,
+        blockInImmersive: false,
+        defaults: [_mod(_L.keyD, shift: true)],
+        searchTags: ['downloads', 'sidebar', 'drawer', 'queue', 'koharu']),
     ShortcutAction(
         id: 'nav.search', title: 'Search', category: _nav,
         scope: ShortcutScope.global, blockInImmersive: true,

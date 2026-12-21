@@ -18,6 +18,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_progress.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
+import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
 import 'package:anymex/screens/downloads/nested_screens/active_downloads/active_downloads.dart';
 import 'package:anymex/screens/downloads/widgets/manga_chapter_download_confirm.dart';
@@ -596,7 +597,13 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     const SizedBox(height: 10),
                     InkWell(
                       borderRadius: BorderRadius.circular(12),
-                      onTap: () => navigate(() => const ActiveDownloads()),
+                      onTap: () {
+                        if (Get.isRegistered<DownloadsSidebarController>()) {
+                          DownloadsSidebarController.to.open();
+                        } else {
+                          navigate(() => const ActiveDownloads());
+                        }
+                      },
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 8),
@@ -1064,6 +1071,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     isManga: true,
                     localPath: localPath,
                     remoteSource: activeSource,
+                    poster: widget.anilistData?.poster,
                   );
                 } else {
                   final chapForSend = localPath != null &&
@@ -1084,6 +1092,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     mediaId: mediaId,
                     chapters: [chapForSend],
                     remoteSource: activeSource,
+                    poster: widget.anilistData?.poster,
                   );
                 }
               },
