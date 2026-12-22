@@ -9,6 +9,7 @@ import 'package:anymex/screens/downloads/model/download_models.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_downloads.dart';
 import 'package:anymex/widgets/header/header.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
+import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/database/isar_models/episode.dart';
 import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/screens/anime/widgets/episode_range.dart';
@@ -640,22 +641,29 @@ class _DownloadScreenState extends State<DownloadScreen> {
     final dir = await resolveDownloadedSeriesPath(meta);
     if (!context.mounted) return;
 
-    Future<void> openKoharu() async {
+    Future<void> deleteSeries() async {
+      await confirmDeleteDownloadedMedia(context, meta);
+    }
+
+    Future<void> openSeriesSheet() async {
       final dl = Get.find<DownloadController>();
-      final mangaMeta =
-          await dl.getMangaMeta(meta.extensionName, meta.folderName);
-      final chapters = (mangaMeta?.chapters ?? const []).map((c) {
-        final ch = c.chapter;
-        ch.localPath = c.imageDir;
-        return ch;
-      }).toList();
+      final chapters = isManga
+          ? ((await dl.getMangaMeta(meta.extensionName, meta.folderName))
+                      ?.chapters ??
+                  const [])
+              .map((c) {
+              final ch = c.chapter;
+              ch.localPath = c.imageDir;
+              return ch;
+            }).toList()
+          : const <Chapter>[];
       final media = Media.fromOfflineMedia(
         OfflineMedia(
           mediaId: meta.folderName,
           name: meta.title,
           poster: meta.poster,
         ),
-        ItemType.manga,
+        isManga ? ItemType.manga : ItemType.anime,
       );
       if (!context.mounted) return;
       await showSeriesKoharuAndFinderSheet(
@@ -664,11 +672,15 @@ class _DownloadScreenState extends State<DownloadScreen> {
         chapters: chapters,
         seriesLocalPath: dir,
         extensionName: meta.extensionName,
+        onDeleteDownload: () {
+          unawaited(deleteSeries());
+        },
       );
     }
 
     if (globalPosition != null) {
       if (overlaySize == null) return;
+      final hasFinder = canRevealInFileManager && dir != null;
       final selected = await showMenu<String>(
         context: context,
         position: RelativeRect.fromRect(
@@ -676,7 +688,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
           Offset.zero & overlaySize,
         ),
         items: [
-          if (canRevealInFileManager && dir != null)
+          if (hasFinder)
             PopupMenuItem<String>(
               value: 'finder',
               child: Row(
@@ -698,21 +710,38 @@ class _DownloadScreenState extends State<DownloadScreen> {
                 ],
               ),
             ),
+          if (hasFinder || hasKoharu) const PopupMenuDivider(height: 8),
+          PopupMenuItem<String>(
+            value: 'delete',
+            child: Row(
+              children: [
+                Icon(
+                  Icons.delete_outline_rounded,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Delete Download',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
+            ),
+          ),
         ],
       );
+      if (!context.mounted) return;
       if (selected == 'finder' && dir != null) {
         await revealInFileManager(dir);
       } else if (selected == 'koharu') {
-        await openKoharu();
+        await openSeriesSheet();
+      } else if (selected == 'delete') {
+        await deleteSeries();
       }
       return;
     }
 
-    if (hasKoharu) {
-      await openKoharu();
-    } else if (canRevealInFileManager && dir != null) {
-      await revealInFileManager(dir);
-    }
+    await openSeriesSheet();
   }
 
   Widget _buildMediaCard({

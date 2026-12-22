@@ -3973,8 +3973,12 @@ class DownloadController extends GetxController {
     return result;
   }
 
-  Future<void> deleteMedia(String ext, String title,
-      {String mediaType = 'Anime'}) async {
+  Future<void> deleteMedia(
+    String ext,
+    String title, {
+    String mediaType = 'Anime',
+    String? displayTitle,
+  }) async {
     final root = await _getRootDir();
     final sExt = DownloadPaths.sanitizeSegment(ext);
     final sTitle = DownloadPaths.sanitizeSegment(title);
@@ -3984,6 +3988,18 @@ class DownloadController extends GetxController {
       p.join(root.path, mediaType, sExt, sTitle),
       p.join(root.path, sExt, sTitle),
     };
+    final isSafeRawSegment = title.isNotEmpty &&
+        p.basename(title) == title &&
+        title != '.' &&
+        title != '..';
+    if (isSafeRawSegment && title != sTitle) {
+      candidates.addAll([
+        p.join(root.path, mediaType, title),
+        p.join(root.path, mediaType, 'AnymeX', title),
+        p.join(root.path, mediaType, sExt, title),
+        p.join(root.path, sExt, title),
+      ]);
+    }
     final resolved = await DownloadPaths.findTitleDir(
       rootPath: root.path,
       mediaType: mediaType,
@@ -4000,13 +4016,16 @@ class DownloadController extends GetxController {
         await DownloadPaths.pruneEmptyParentDirs(dir, root.path);
       }
     }
-    mediaMetaCache.remove(_cacheKey(ext, title));
-    mediaMetaCache.remove(_cacheKey('AnymeX', title));
-    mangaMetaCache.remove(_cacheKey(ext, title));
-    mangaMetaCache.remove(_cacheKey('AnymeX', title));
-    await _removeFromGlobalIndex(ext, title);
+    final cache = mediaType == 'Manga' ? mangaMetaCache : mediaMetaCache;
+    cache.remove(_cacheKey(ext, title));
+    cache.remove(_cacheKey('AnymeX', title));
+    if (displayTitle != null && displayTitle.isNotEmpty) {
+      cache.remove(_cacheKey(ext, displayTitle));
+      cache.remove(_cacheKey('AnymeX', displayTitle));
+    }
+    await _removeFromGlobalIndex(ext, title, mediaType: mediaType);
     if (ext != 'AnymeX') {
-      await _removeFromGlobalIndex('AnymeX', title);
+      await _removeFromGlobalIndex('AnymeX', title, mediaType: mediaType);
     }
     await _loadIndex();
   }
@@ -4121,7 +4140,11 @@ class DownloadController extends GetxController {
     await _loadIndex();
   }
 
-  Future<void> _removeFromGlobalIndex(String ext, String title) async {
+  Future<void> _removeFromGlobalIndex(
+    String ext,
+    String title, {
+    String? mediaType,
+  }) async {
     final root = await _getRootDir();
     final indexFile = await DownloadPaths.getStateFile(
       'metadata.json',
@@ -4133,8 +4156,13 @@ class DownloadController extends GetxController {
         jsonDecode(await indexFile.readAsString()) as Map<String, dynamic>;
     final items = (raw['items'] as List<dynamic>? ?? [])
         .map((e) => e as Map<String, dynamic>)
-        .where((i) => !(i['extensionName'] == ext &&
-            (i['folderName'] == title || i['title'] == title)))
+        .where((i) {
+          if (mediaType != null && i['mediaType'] != mediaType) {
+            return true;
+          }
+          return !(i['extensionName'] == ext &&
+              (i['folderName'] == title || i['title'] == title));
+        })
         .toList();
     await indexFile.writeAsString(jsonEncode({'items': items}), flush: true);
   }

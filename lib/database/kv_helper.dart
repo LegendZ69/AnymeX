@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:anymex/database/isar_models/key_value.dart';
 import 'package:anymex/main.dart';
 import 'package:anymex/utils/logger.dart';
+import 'package:flutter/foundation.dart';
 import 'package:isar_community/isar.dart';
 
 extension KvExtensions on Enum {
@@ -23,6 +24,7 @@ extension KvExtensions on Enum {
 class KvHelper {
   static final Map<String, dynamic> _cache = {};
   static final Set<String> _missingKeys = {};
+  static bool _memoryOnlyForTesting = false;
 
   /// Drops cached values so subsequent reads come from Isar.
   static void clearCache() {
@@ -30,8 +32,25 @@ class KvHelper {
     _missingKeys.clear();
   }
 
+  /// Enables an in-memory-only mode for unit/widget tests where Isar is not opened.
+  @visibleForTesting
+  static void setMemoryOnlyForTesting(bool enabled) {
+    _memoryOnlyForTesting = enabled;
+    clearCache();
+  }
+
+  /// Seeds in-memory values for unit/widget tests where Isar is not opened.
+  @visibleForTesting
+  static void seedCacheForTesting(Map<String, dynamic> entries) {
+    for (final entry in entries.entries) {
+      _missingKeys.remove(entry.key);
+      _cache[entry.key] = entry.value;
+    }
+  }
+
   static bool containsKey(String key) {
     if (_cache.containsKey(key)) return true;
+    if (_memoryOnlyForTesting) return false;
 
     final result = isar
         .collection<KeyValue>()
@@ -66,7 +85,7 @@ class KvHelper {
       }
     }
 
-    if (_missingKeys.contains(key)) {
+    if (_missingKeys.contains(key) || _memoryOnlyForTesting) {
       if (defaultVal != null) return defaultVal;
       return null as T;
     }
@@ -127,6 +146,7 @@ class KvHelper {
   static void set<T>(String key, T value) {
     _missingKeys.remove(key);
     _cache[key] = value;
+    if (_memoryOnlyForTesting) return;
 
     final data = KeyValue()
       ..key = key
@@ -140,6 +160,7 @@ class KvHelper {
   static Future<void> setAsync<T>(String key, T value) async {
     _missingKeys.remove(key);
     _cache[key] = value;
+    if (_memoryOnlyForTesting) return;
 
     final data = KeyValue()
       ..key = key
@@ -153,6 +174,7 @@ class KvHelper {
   static void remove(String key) {
     _cache.remove(key);
     _missingKeys.add(key);
+    if (_memoryOnlyForTesting) return;
 
     isar.writeTxn(() async {
       final col = isar.collection<KeyValue>();
@@ -166,6 +188,7 @@ class KvHelper {
   static Future<void> removeAsync(String key) async {
     _cache.remove(key);
     _missingKeys.add(key);
+    if (_memoryOnlyForTesting) return;
 
     final col = isar.collection<KeyValue>();
     final data = await col.filter().keyEqualTo(key).findFirst();

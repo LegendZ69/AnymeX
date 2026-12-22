@@ -1,4 +1,5 @@
 import 'package:anymex/l10n/l10n_extension.dart';
+import 'dart:async';
 import 'dart:io';
 import 'package:anymex/controllers/offline/offline_storage_controller.dart';
 import 'package:anymex/controllers/settings/settings.dart';
@@ -27,6 +28,105 @@ import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:hugeicons/hugeicons.dart';
+
+Future<void> confirmDeleteDownloadedMedia(
+  BuildContext context,
+  DownloadedMediaSummary summary, {
+  int? itemCount,
+  VoidCallback? onDeleted,
+}) async {
+  final downloadController = Get.find<DownloadController>();
+  final isManga = summary.mediaType == 'Manga';
+  int count;
+  if (itemCount != null) {
+    count = itemCount;
+  } else if (isManga) {
+    final meta = await downloadController.getMangaMeta(
+      summary.extensionName,
+      summary.folderName,
+    );
+    count = meta?.chapters.length ?? 0;
+  } else {
+    final meta = await downloadController.getMediaMeta(
+      summary.extensionName,
+      summary.folderName,
+    );
+    count = meta?.episodes.length ?? 0;
+  }
+  if (!context.mounted) return;
+
+  final l10n = context.l10n;
+  final rootNav = Navigator.of(context, rootNavigator: true);
+
+  await AnymeXDialog(
+    title: isManga
+        ? l10n.deleteAllChaptersQuestion
+        : l10n.deleteAllEpisodesQuestion,
+    message:
+        '"${summary.title}" — ${isManga ? l10n.chaptersCountRemoved(count) : l10n.episodesCountRemoved(count)}',
+    confirmText: l10n.delete,
+    onConfirm: () async {
+      var loadingDismissed = false;
+      if (context.mounted) {
+        final loadingFuture = showDialog<void>(
+          context: context,
+          useRootNavigator: true,
+          barrierDismissible: false,
+          builder: (ctx) => PopScope(
+            canPop: false,
+            child: Dialog(
+              backgroundColor: Theme.of(ctx).colorScheme.surfaceContainer,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const AnymeXProgressIndicator(),
+                    const SizedBox(width: 20),
+                    Expanded(
+                      child: AnymeXText(
+                        isManga
+                            ? l10n.deletingMangaEllipsis
+                            : l10n.deletingAnimeEllipsis,
+                        size: 15,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        unawaited(loadingFuture.whenComplete(() => loadingDismissed = true));
+      } else {
+        loadingDismissed = true;
+      }
+
+      try {
+        await downloadController.deleteMedia(
+          summary.extensionName,
+          summary.folderName,
+          mediaType: summary.mediaType,
+          displayTitle: summary.title,
+        );
+        if (!loadingDismissed && rootNav.mounted && rootNav.canPop()) {
+          rootNav.pop();
+        }
+        snackBar(l10n.deleted(summary.title));
+        onDeleted?.call();
+      } catch (e) {
+        if (!loadingDismissed && rootNav.mounted && rootNav.canPop()) {
+          rootNav.pop();
+        }
+        errorSnackBar(l10n.failedToDeleteMedia);
+      }
+    },
+  ).show(context);
+}
 
 class DownloadedMediaView extends StatefulWidget {
   final DownloadedMediaSummary summary;
@@ -184,34 +284,16 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
     final count = _isManga
         ? (_mangaMeta?.chapters.length ?? 0)
         : (_meta?.episodes.length ?? 0);
-    AnymeXDialog(
-      title: _isManga
-          ? context.l10n.deleteAllChaptersQuestion
-          : context.l10n.deleteAllEpisodesQuestion,
-      message:
-          '"${widget.summary.title}" — ${_isManga ? context.l10n.chaptersCountRemoved(count) : context.l10n.episodesCountRemoved(count)}',
-      onConfirm: () async {
-        _showLoadingDialog(
-            context,
-            _isManga
-                ? context.l10n.deletingMangaEllipsis
-                : context.l10n.deletingAnimeEllipsis);
-        try {
-          await downloadController.deleteMedia(
-              _currentSummary.extensionName, _currentSummary.folderName,
-              mediaType: _currentSummary.mediaType);
-          if (context.mounted) {
-            Navigator.of(context, rootNavigator: true).pop();
-            Navigator.of(this.context).pop();
-          }
-        } catch (e) {
-          if (context.mounted) {
-            Navigator.of(context, rootNavigator: true).pop();
-            snackBar(context.l10n.failedToDeleteMedia);
-          }
+    confirmDeleteDownloadedMedia(
+      context,
+      _currentSummary,
+      itemCount: count,
+      onDeleted: () {
+        if (mounted) {
+          Navigator.of(this.context).pop();
         }
       },
-    ).show(context);
+    );
   }
 
   @override
@@ -591,6 +673,7 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
                         chapters: chapters,
                         seriesLocalPath: dir,
                         extensionName: _currentSummary.extensionName,
+                        onDeleteDownload: () => _showDeleteAllDialog(context),
                       );
                     },
                   ),

@@ -676,6 +676,8 @@ Future<void> showSeriesKoharuAndFinderSheet({
   String? seriesLocalPath,
   String? extensionName,
   Source? remoteSource,
+  VoidCallback? onDeleteDownload,
+  String? deleteDownloadSubtitle,
 }) async {
   final hasKoharu = Get.isRegistered<KoharuController>() &&
       KoharuController.to.settings.value.enabled;
@@ -712,6 +714,9 @@ Future<void> showSeriesKoharuAndFinderSheet({
 
   if (!context.mounted) return;
   final isManga = media.mediaType == ItemType.manga;
+  final hasOtherActions =
+      (canRevealInFileManager && resolvedLocalPath != null) ||
+      (isManga && koharu != null);
 
   await showModalBottomSheet<void>(
     context: context,
@@ -881,6 +886,26 @@ Future<void> showSeriesKoharuAndFinderSheet({
                       mediaId: media.id,
                       mangaTitle: media.title,
                     );
+                  },
+                ),
+              ],
+              if (onDeleteDownload != null) ...[
+                if (hasOtherActions) const Divider(height: 16),
+                ListTile(
+                  leading: Icon(
+                    Icons.delete_outline_rounded,
+                    color: Theme.of(ctx).colorScheme.error,
+                  ),
+                  title: Text(
+                    'Delete Download',
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                  subtitle: deleteDownloadSubtitle != null
+                      ? Text(deleteDownloadSubtitle)
+                      : null,
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    onDeleteDownload();
                   },
                 ),
               ],
