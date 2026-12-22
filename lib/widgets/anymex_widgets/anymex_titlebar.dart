@@ -6,6 +6,7 @@ import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/utils/download_speed_tracker.dart';
+import 'package:anymex/utils/popup_dismiss_manager.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_animated_logo.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:ffi/ffi.dart';
@@ -203,7 +204,10 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
             : Colors.black.withValues(alpha: 0.18));
 
     return GestureDetector(
-      onTap: onPressed,
+      onTap: () {
+        PopupDismissManager.instance.dismissAll();
+        onPressed();
+      },
       behavior: HitTestBehavior.opaque,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
@@ -298,12 +302,16 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
         alignment: Alignment.center,
         children: [
           Positioned.fill(
-            child: GestureDetector(
+            child: Listener(
               behavior: HitTestBehavior.translucent,
-              onPanStart: (_) {
-                windowManager.startDragging();
-              },
-              onDoubleTap: _toggleMaximize,
+              onPointerDown: (_) => PopupDismissManager.instance.dismissAll(),
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onPanStart: (_) {
+                  windowManager.startDragging();
+                },
+                onDoubleTap: _toggleMaximize,
+              ),
             ),
           ),
           IgnorePointer(
@@ -529,7 +537,12 @@ class _TitleBarDownloadsButtonState extends State<_TitleBarDownloadsButton> {
           child: GestureDetector(
             key: const Key('titlebar_downloads_sidebar_btn'),
             behavior: HitTestBehavior.opaque,
-            onTap: sidebar.toggle,
+            onTap: () {
+              PopupDismissManager.instance.dismissAll(
+                includeDownloadsSidebar: false,
+              );
+              sidebar.toggle();
+            },
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,

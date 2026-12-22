@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import WebKit
 
 /// Non-interactive behind-window vibrancy backdrop placed below `FlutterView`
 /// inside `FlutterViewController.view`.
@@ -19,8 +20,18 @@ private final class PassiveVisualEffectView: NSVisualEffectView {
 
 class MainFlutterWindow: NSWindow {
   private var windowChannel: FlutterMethodChannel?
+  private var popupDismissChannel: FlutterMethodChannel?
   private weak var flutterViewController: FlutterViewController?
   private var backdropView: PassiveVisualEffectView?
+  private var mouseDownMonitor: Any?
+  private var hasOpenDismissiblePopup: Bool = false
+
+  deinit {
+    if let monitor = mouseDownMonitor {
+      NSEvent.removeMonitor(monitor)
+      mouseDownMonitor = nil
+    }
+  }
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -76,7 +87,83 @@ class MainFlutterWindow: NSWindow {
     }
     self.windowChannel = channel
 
+    let dismissChannel = FlutterMethodChannel(
+      name: "anymex/popup_dismiss",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    dismissChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      if call.method == "setHasOpenPopup" {
+        let args = call.arguments as? [String: Any] ?? [:]
+        let open = args["open"] as? Bool ?? false
+        DispatchQueue.main.async {
+          self.hasOpenDismissiblePopup = open
+          result(true)
+        }
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.popupDismissChannel = dismissChannel
+    installOutsideClickMonitor()
+
     super.awakeFromNib()
+  }
+
+  private func isInsideWKWebView(_ view: NSView?) -> Bool {
+    var cursor = view
+    while let current = cursor {
+      if current is WKWebView {
+        return true
+      }
+      cursor = current.superview
+    }
+    return false
+  }
+
+  private func installOutsideClickMonitor() {
+    if let existing = mouseDownMonitor {
+      NSEvent.removeMonitor(existing)
+    }
+    mouseDownMonitor = NSEvent.addLocalMonitorForEvents(
+      matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+    ) { [weak self] event in
+      guard let self = self, self.hasOpenDismissiblePopup else {
+        return event
+      }
+      guard event.window === self else {
+        return event
+      }
+      guard let contentView = self.contentView else {
+        return event
+      }
+
+      let locationInSuperview =
+        contentView.superview?.convert(event.locationInWindow, from: nil)
+        ?? event.locationInWindow
+      let hitView = contentView.hitTest(locationInSuperview)
+
+      // 1) Clicks that hit a native WKWebView (AppKitView) bypass Flutter's
+      //    transparent ModalBarrier. Dismiss all open Flutter menus/popups
+      //    and consume the click so it does not trigger webpage links underneath.
+      if self.isInsideWKWebView(hitView) {
+        self.popupDismissChannel?.invokeMethod("dismissAll", arguments: nil)
+        return nil
+      }
+
+      // 2) Clicks in the native window frame outside contentView (e.g. macOS
+      //    titlebar / chrome) never reach Flutter. Dismiss popups while letting
+      //    AppKit still handle the window button / drag.
+      if hitView == nil {
+        self.popupDismissChannel?.invokeMethod("dismissAll", arguments: nil)
+        return event
+      }
+
+      return event
+    }
   }
 
   private func installBackdropView(in contentView: NSView) {

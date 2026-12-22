@@ -13,6 +13,7 @@ import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/services/koharu/koharu_transfer.dart';
 import 'package:anymex/utils/download_speed_tracker.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/popup_dismiss_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
@@ -44,6 +45,7 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
   late final AnimationController _animController;
   late final Animation<double> _curved;
   Worker? _openWorker;
+  VoidCallback? _unregisterPopupDismiss;
   final Set<String> _expandedGroupKeys = {};
 
   DownloadsSidebarController get _sidebar => DownloadsSidebarController.to;
@@ -62,7 +64,9 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
       curve: Curves.easeOutCubic,
       reverseCurve: Curves.easeInCubic,
     );
+    _syncPopupDismiss(_sidebar.isOpen.value);
     _openWorker = ever<bool>(_sidebar.isOpen, (open) {
+      _syncPopupDismiss(open);
       if (!mounted) return;
       if (open) {
         _animController.forward();
@@ -72,8 +76,22 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
     });
   }
 
+  void _syncPopupDismiss(bool open) {
+    if (open) {
+      _unregisterPopupDismiss ??= PopupDismissManager.instance.registerOverlay(
+        _sidebar.close,
+        isDownloadsSidebar: true,
+      );
+    } else {
+      _unregisterPopupDismiss?.call();
+      _unregisterPopupDismiss = null;
+    }
+  }
+
   @override
   void dispose() {
+    _unregisterPopupDismiss?.call();
+    _unregisterPopupDismiss = null;
     _openWorker?.dispose();
     _animController.dispose();
     super.dispose();
@@ -121,10 +139,10 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
                 children: [
                   // Click-outside scrim
                   Positioned.fill(
-                    child: GestureDetector(
+                    child: Listener(
                       key: const Key('downloads_sidebar_scrim'),
                       behavior: HitTestBehavior.opaque,
-                      onTap: _sidebar.close,
+                      onPointerDown: (_) => _sidebar.close(),
                       child: ColoredBox(
                         color: Colors.black.withValues(alpha: 0.34 * t),
                       ),

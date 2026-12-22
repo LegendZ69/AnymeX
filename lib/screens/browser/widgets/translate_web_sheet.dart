@@ -9,6 +9,7 @@ class TranslateWebSheet extends StatefulWidget {
     required this.currentHost,
     required this.targetLangCode,
     required this.bilingual,
+    required this.translateEnabled,
     required this.autoTranslateHost,
     required this.isTranslated,
     required this.isTranslating,
@@ -26,6 +27,7 @@ class TranslateWebSheet extends StatefulWidget {
   final String currentHost;
   final String targetLangCode;
   final bool bilingual;
+  final bool translateEnabled;
   final bool autoTranslateHost;
   final bool isTranslated;
   final bool isTranslating;
@@ -149,9 +151,11 @@ class _TranslateWebSheetState extends State<TranslateWebSheet> {
                           ),
                         ),
                         Text(
-                          widget.isTranslated
-                              ? '${WebTranslateLanguage.displayNameForCode(widget.detectedSourceLang)} → ${targetLangObj.name}'
-                              : 'Privacy-safe in-page translation (zero cookies leaked)',
+                          widget.translateEnabled
+                              ? 'ON across pages until turned off · ${WebTranslateLanguage.displayNameForCode(widget.detectedSourceLang)} → ${targetLangObj.name}'
+                              : (widget.isTranslated
+                                  ? '${WebTranslateLanguage.displayNameForCode(widget.detectedSourceLang)} → ${targetLangObj.name}'
+                                  : 'Privacy-safe in-page translation (zero cookies leaked)'),
                           style: TextStyle(fontSize: 11.5, color: subFg),
                         ),
                       ],
@@ -175,28 +179,29 @@ class _TranslateWebSheetState extends State<TranslateWebSheet> {
                     children: [
                       Expanded(
                         child: FilledButton.icon(
-                          onPressed: widget.currentHost.isEmpty
-                              ? null
-                              : () async {
-                                  Navigator.of(context).pop();
-                                  await widget.onTranslatePage(_targetLang);
-                                },
+                          onPressed: () async {
+                            Navigator.of(context).pop();
+                            await widget.onTranslatePage(_targetLang);
+                          },
                           icon: const Icon(Icons.g_translate_rounded, size: 18),
                           label: Text(
-                            widget.isTranslated
+                            widget.translateEnabled || widget.isTranslated
                                 ? 'Re-translate to ${targetLangObj.name}'
-                                : 'Translate Page to ${targetLangObj.name}',
+                                : 'Translate to ${targetLangObj.name} (Keep On)',
                           ),
                         ),
                       ),
-                      if (widget.isTranslated || widget.isTranslating) ...[
+                      if (widget.translateEnabled ||
+                          widget.isTranslated ||
+                          widget.isTranslating) ...[
                         const SizedBox(width: 8),
-                        OutlinedButton(
+                        OutlinedButton.icon(
                           onPressed: () async {
                             Navigator.of(context).pop();
                             await widget.onRestoreOriginal();
                           },
-                          child: const Text('Original'),
+                          icon: const Icon(Icons.power_settings_new_rounded, size: 16),
+                          label: const Text('Turn Off'),
                         ),
                       ],
                     ],

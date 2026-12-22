@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/l10n/l10n_extension.dart';
+import 'package:anymex/screens/browser/widgets/site_info_popover.dart';
 import 'package:anymex/screens/browser/widgets/translate_web_sheet.dart';
 import 'package:anymex/screens/browser/widgets/ublock_shield_sheet.dart';
 import 'package:anymex/services/browser/browser_privacy_settings.dart';
@@ -61,11 +62,13 @@ class _BrowserTab {
   int translateSessionId = 0;
   bool isTranslating = false;
   bool isTranslated = false;
+  bool translateSilentEmpty = false;
   String? translatedTargetLang;
   String? detectedSourceLang;
   int translatedNodeCount = 0;
   int totalTranslateNodes = 0;
   int activeTranslateJobs = 0;
+  Timer? spaTranslateTimer;
   final List<({int sessionId, List<({int id, String text})> items})>
       pendingTranslateBatches = [];
 
@@ -123,7 +126,10 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
 
   final TextEditingController _urlController = TextEditingController();
   final FocusNode _urlFocusNode = FocusNode();
+  final GlobalKey _lockIconKey = GlobalKey();
   bool _urlEditing = false;
+
+  VoidCallback? _removeNavStateListener;
 
   bool _showFindBar = false;
   final TextEditingController _findController = TextEditingController();
@@ -139,6 +145,10 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     super.initState();
     _settings = BrowserPrivacySettings.load();
     _urlFocusNode.addListener(_onUrlFocusChange);
+    _removeNavStateListener =
+        NativeBrowserPrivacyBridge.addNavigationStateListener(
+      _onNativeNavigationStateChanged,
+    );
     _bootstrap();
   }
 
@@ -171,6 +181,8 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
 
   @override
   void dispose() {
+    _removeNavStateListener?.call();
+    _removeNavStateListener = null;
     _urlFocusNode.removeListener(_onUrlFocusChange);
     _urlFocusNode.dispose();
     _urlController.dispose();
@@ -184,8 +196,11 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
   }
 
   void _disposeTabResources(_BrowserTab tab) {
+    tab.spaTranslateTimer?.cancel();
+    tab.spaTranslateTimer = null;
     final ctrl = tab.controller;
     if (ctrl != null && Platform.isMacOS) {
+      unawaited(NativeBrowserPrivacyBridge.stopObservingNavigationState(ctrl));
       unawaited(NativeBrowserPrivacyBridge.detachRuleLists(ctrl));
     }
     final session = tab.privateSession;
@@ -193,6 +208,167 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     if (session != null && !session.isClosed) {
       unawaited(session.close());
     }
+  }
+
+  void _onNativeNavigationStateChanged(
+    int webViewId,
+    NativeNavigationState state,
+  ) {
+    if (!mounted) return;
+    _BrowserTab? target;
+    for (final tab in _tabs) {
+      final ctrl = tab.controller;
+      if (ctrl != null &&
+          NativeBrowserPrivacyBridge.extractWebViewId(ctrl) == webViewId) {
+        target = tab;
+        break;
+      }
+    }
+    if (target == null) return;
+
+    var changed = false;
+    if (target.canGoBack != state.canGoBack) {
+      target.canGoBack = state.canGoBack;
+      changed = true;
+    }
+    if (target.canGoForward != state.canGoForward) {
+      target.canGoForward = state.canGoForward;
+      changed = true;
+    }
+    final prevUrl = target.url;
+    if (state.url.isNotEmpty && state.url != target.url) {
+      target.url = state.url;
+      _recordUrl(target, state.url);
+      changed = true;
+    }
+    if (state.title.trim().isNotEmpty && state.title.trim() != target.title) {
+      target.title = state.title.trim();
+      changed = true;
+    }
+
+    if (state.url.isNotEmpty &&
+        state.url != prevUrl &&
+        !target.isLoading &&
+        _shouldAutoTranslateTab(target)) {
+      _scheduleSpaTranslation(target);
+    }
+
+    if (changed && mounted) {
+      setState(() {});
+      if (_activeTab.id == target.id) {
+        _syncAddressBarToActiveTab();
+      }
+    }
+  }
+
+  Future<void> _refreshTabNavigationState(_BrowserTab tab) async {
+    final ctrl = tab.controller;
+    if (ctrl == null) return;
+    bool back = tab.canGoBack;
+    bool forward = tab.canGoForward;
+    String? latestUrl;
+    String? latestTitle;
+
+    if (NativeBrowserPrivacyBridge.isMacOsSupported) {
+      final native = await NativeBrowserPrivacyBridge.getNavigationState(ctrl);
+      if (native != null) {
+        back = native.canGoBack;
+        forward = native.canGoForward;
+        if (native.url.isNotEmpty) latestUrl = native.url;
+        if (native.title.trim().isNotEmpty) latestTitle = native.title.trim();
+      } else {
+        try {
+          back = await ctrl.canGoBack();
+          forward = await ctrl.canGoForward();
+        } catch (_) {}
+      }
+    } else {
+      try {
+        back = await ctrl.canGoBack();
+        forward = await ctrl.canGoForward();
+      } catch (_) {}
+    }
+
+    if (!mounted) return;
+    var changed = false;
+    if (tab.canGoBack != back) {
+      tab.canGoBack = back;
+      changed = true;
+    }
+    if (tab.canGoForward != forward) {
+      tab.canGoForward = forward;
+      changed = true;
+    }
+    if (latestUrl != null && latestUrl != tab.url) {
+      tab.url = latestUrl;
+      _recordUrl(tab, latestUrl);
+      changed = true;
+    }
+    if (latestTitle != null && latestTitle != tab.title) {
+      tab.title = latestTitle;
+      changed = true;
+    }
+    if (changed) {
+      setState(() {});
+      if (_activeTab.id == tab.id) {
+        _syncAddressBarToActiveTab();
+      }
+    }
+  }
+
+  bool _tabCanGoBack(_BrowserTab tab) {
+    if (tab.isNewTabPage) {
+      return tab.controller != null && tab.url.isNotEmpty;
+    }
+    return tab.canGoBack;
+  }
+
+  bool _tabCanGoForward(_BrowserTab tab) {
+    if (tab.isNewTabPage) return false;
+    return tab.canGoForward;
+  }
+
+  Future<void> _goBack(_BrowserTab tab) async {
+    if (tab.isNewTabPage) {
+      if (tab.controller != null && tab.url.isNotEmpty) {
+        setState(() {
+          tab.isNewTabPage = false;
+          _syncAddressBarToActiveTab();
+        });
+        await _refreshTabNavigationState(tab);
+      }
+      return;
+    }
+    final ctrl = tab.controller;
+    if (ctrl == null) return;
+    try {
+      await ctrl.goBack();
+    } catch (_) {
+      await NativeBrowserPrivacyBridge.goBack(ctrl);
+    }
+    await _refreshTabNavigationState(tab);
+    Future.delayed(const Duration(milliseconds: 220), () {
+      if (mounted && _tabs.contains(tab)) {
+        unawaited(_refreshTabNavigationState(tab));
+      }
+    });
+  }
+
+  Future<void> _goForward(_BrowserTab tab) async {
+    if (tab.isNewTabPage) return;
+    final ctrl = tab.controller;
+    if (ctrl == null) return;
+    try {
+      await ctrl.goForward();
+    } catch (_) {
+      await NativeBrowserPrivacyBridge.goForward(ctrl);
+    }
+    await _refreshTabNavigationState(tab);
+    Future.delayed(const Duration(milliseconds: 220), () {
+      if (mounted && _tabs.contains(tab)) {
+        unawaited(_refreshTabNavigationState(tab));
+      }
+    });
   }
 
   void _onUrlFocusChange() {
@@ -400,6 +576,21 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     }
 
     tab.controller = controller;
+    if (NativeBrowserPrivacyBridge.isMacOsSupported) {
+      unawaited(NativeBrowserPrivacyBridge.observeNavigationState(controller));
+    }
+    try {
+      await (controller.platform as dynamic).setOnCanGoBackChange(
+        (bool canGoBack) {
+          if (!mounted) return;
+          if (tab.canGoBack != canGoBack) {
+            tab.canGoBack = canGoBack;
+            setState(() {});
+          }
+          unawaited(_refreshTabNavigationState(tab));
+        },
+      );
+    } catch (_) {}
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
 
     // JS channel for live uBlock telemetry and interactive Element Zapper.
@@ -440,7 +631,13 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           tab.progress = 0.1;
           tab.blockedCount = 0;
           tab.zapperActive = false;
-          _resetTabTranslationState(tab);
+          tab.spaTranslateTimer?.cancel();
+          tab.spaTranslateTimer = null;
+          _resetTabTranslationState(
+            tab,
+            keepActiveIndicator: _shouldAutoTranslateTab(tab),
+          );
+          unawaited(_refreshTabNavigationState(tab));
           if (mounted) {
             setState(() {});
             if (_activeTab.id == tab.id) _syncAddressBarToActiveTab();
@@ -453,8 +650,15 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
         onUrlChange: (change) {
           final nextUrl = change.url;
           if (nextUrl != null && nextUrl.isNotEmpty) {
+            final prevUrl = tab.url;
             tab.url = nextUrl;
             _recordUrl(tab, nextUrl);
+            unawaited(_refreshTabNavigationState(tab));
+            if (nextUrl != prevUrl &&
+                !tab.isLoading &&
+                _shouldAutoTranslateTab(tab)) {
+              _scheduleSpaTranslation(tab);
+            }
             if (mounted && _activeTab.id == tab.id) {
               setState(() {});
               _syncAddressBarToActiveTab();
@@ -468,6 +672,11 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           }
         },
         onWebResourceError: (error) async {
+          if (error.isForMainFrame == true) {
+            tab.isLoading = false;
+            unawaited(_refreshTabNavigationState(tab));
+            if (mounted) setState(() {});
+          }
           // Graceful HTTPS-Only fallback if a host doesn't support HTTPS.
           final cur = tab.parsedUri;
           if (error.isForMainFrame == true &&
@@ -541,9 +750,8 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           tab.isLoading = false;
           tab.progress = 1.0;
 
+          await _refreshTabNavigationState(tab);
           try {
-            tab.canGoBack = await controller.canGoBack();
-            tab.canGoForward = await controller.canGoForward();
             final title = await controller.getTitle();
             if (title != null && title.trim().isNotEmpty) {
               tab.title = title.trim();
@@ -564,11 +772,16 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           final cleared = await _syncCookiesAndUserAgent(tab);
           tab.initialLoad = false;
 
-          // Auto-translate host if configured by the user.
-          if (!isChallenging &&
-              tab.displayHost.isNotEmpty &&
-              _settings.isHostAutoTranslate(tab.displayHost)) {
-            unawaited(_startTranslateTab(tab, _settings.translateTargetLang));
+          // Keep translation active across pages until manually turned off.
+          if (!isChallenging && _shouldAutoTranslateTab(tab)) {
+            unawaited(
+              _startTranslateTab(
+                tab,
+                _settings.translateTargetLang,
+                persistEnabled: false,
+                silentEmpty: true,
+              ),
+            );
           }
 
           if (mounted) {
@@ -907,11 +1120,39 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     if (mounted) setState(() {});
   }
 
-  void _resetTabTranslationState(_BrowserTab tab) {
+  bool _shouldAutoTranslateTab(_BrowserTab tab) {
+    if (tab.isNewTabPage) return false;
+    if (_settings.translateEnabled) return true;
+    return tab.displayHost.isNotEmpty &&
+        _settings.isHostAutoTranslate(tab.displayHost);
+  }
+
+  void _scheduleSpaTranslation(_BrowserTab tab) {
+    tab.spaTranslateTimer?.cancel();
+    tab.spaTranslateTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || !_tabs.contains(tab)) return;
+      if (!_shouldAutoTranslateTab(tab) || tab.controller == null) return;
+      unawaited(
+        _startTranslateTab(
+          tab,
+          _settings.translateTargetLang,
+          persistEnabled: false,
+          silentEmpty: true,
+        ),
+      );
+    });
+  }
+
+  void _resetTabTranslationState(
+    _BrowserTab tab, {
+    bool keepActiveIndicator = false,
+  }) {
     tab.translateSessionId++;
     tab.isTranslating = false;
-    tab.isTranslated = false;
-    tab.translatedTargetLang = null;
+    tab.isTranslated = keepActiveIndicator;
+    tab.translateSilentEmpty = false;
+    tab.translatedTargetLang =
+        keepActiveIndicator ? _settings.translateTargetLang : null;
     tab.detectedSourceLang = null;
     tab.translatedNodeCount = 0;
     tab.totalTranslateNodes = 0;
@@ -919,22 +1160,41 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     tab.pendingTranslateBatches.clear();
   }
 
-  Future<void> _startTranslateTab(_BrowserTab tab, String targetLangCode) async {
-    final ctrl = tab.controller;
-    if (ctrl == null || tab.isNewTabPage) return;
-
-    if (_settings.translateTargetLang != targetLangCode) {
-      final next = _settings.copyWith(translateTargetLang: targetLangCode);
-      setState(() => _settings = next);
+  Future<void> _startTranslateTab(
+    _BrowserTab tab,
+    String targetLangCode, {
+    bool persistEnabled = true,
+    bool silentEmpty = false,
+  }) async {
+    if (persistEnabled ||
+        _settings.translateTargetLang != targetLangCode) {
+      final next = _settings.copyWith(
+        translateTargetLang: targetLangCode,
+        translateEnabled: persistEnabled ? true : _settings.translateEnabled,
+      );
+      if (mounted) {
+        setState(() => _settings = next);
+      } else {
+        _settings = next;
+      }
       await next.save();
     }
 
+    final ctrl = tab.controller;
+    if (ctrl == null || tab.isNewTabPage) {
+      if (mounted) setState(() {});
+      return;
+    }
+
+    tab.spaTranslateTimer?.cancel();
+    tab.spaTranslateTimer = null;
     tab.translateSessionId++;
     final sessionId = tab.translateSessionId;
     tab.pendingTranslateBatches.clear();
     tab.activeTranslateJobs = 0;
     tab.isTranslating = true;
-    tab.isTranslated = false;
+    tab.isTranslated = _shouldAutoTranslateTab(tab);
+    tab.translateSilentEmpty = silentEmpty;
     tab.translatedTargetLang = targetLangCode;
     tab.detectedSourceLang = null;
     tab.translatedNodeCount = 0;
@@ -952,13 +1212,52 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
       if (tab.translateSessionId == sessionId) {
         tab.isTranslating = false;
         if (mounted) setState(() {});
-        errorSnackBar('Could not start web translation: $e');
+        if (!silentEmpty) {
+          errorSnackBar('Could not start web translation: $e');
+        }
       }
     }
   }
 
-  Future<void> _restoreOriginalTab(_BrowserTab tab) async {
+  Future<void> _restoreOriginalTab(
+    _BrowserTab tab, {
+    bool turnOffPersistent = true,
+  }) async {
+    if (turnOffPersistent) {
+      final host = BrowserPrivacySettings.normalizeHost(tab.displayHost);
+      final nextHosts = Set<String>.from(_settings.autoTranslateHosts);
+      if (host.isNotEmpty) {
+        nextHosts.remove(host);
+      }
+      final next = _settings.copyWith(
+        translateEnabled: false,
+        autoTranslateHosts: nextHosts,
+      );
+      if (mounted) {
+        setState(() => _settings = next);
+      } else {
+        _settings = next;
+      }
+      await next.save();
+
+      for (final t in _tabs) {
+        t.spaTranslateTimer?.cancel();
+        t.spaTranslateTimer = null;
+        _resetTabTranslationState(t);
+        final c = t.controller;
+        if (c != null && !t.isNewTabPage) {
+          try {
+            await c.runJavaScript(WebTranslatorScripts.restoreOriginalScript);
+          } catch (_) {}
+        }
+      }
+      if (mounted) setState(() {});
+      return;
+    }
+
     final ctrl = tab.controller;
+    tab.spaTranslateTimer?.cancel();
+    tab.spaTranslateTimer = null;
     _resetTabTranslationState(tab);
     if (mounted) setState(() {});
     if (ctrl != null && !tab.isNewTabPage) {
@@ -978,8 +1277,14 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
       final type = decoded['type']?.toString() ?? '';
       if (type == 'empty') {
         tab.isTranslating = false;
+        if (_shouldAutoTranslateTab(tab)) {
+          tab.isTranslated = true;
+          tab.translatedTargetLang ??= _settings.translateTargetLang;
+        }
         if (mounted) setState(() {});
-        snackBar('No translatable text found on this page.');
+        if (!tab.translateSilentEmpty) {
+          snackBar('No translatable text found on this page.');
+        }
         return;
       }
       if (type == 'batch') {
@@ -1105,6 +1410,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
       builder: (_) => TranslateWebSheet(
         currentHost: tab.isNewTabPage ? '' : tab.displayHost,
         targetLangCode: _settings.translateTargetLang,
+        translateEnabled: _settings.translateEnabled,
         bilingual: _settings.translateBilingual,
         autoTranslateHost: !tab.isNewTabPage &&
             _settings.isHostAutoTranslate(tab.displayHost),
@@ -1121,10 +1427,11 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           final next = _settings.copyWith(translateBilingual: bilingual);
           setState(() => _settings = next);
           await next.save();
-          if (tab.isTranslated) {
+          if (tab.isTranslated || _settings.translateEnabled) {
             await _startTranslateTab(
               tab,
               tab.translatedTargetLang ?? next.translateTargetLang,
+              persistEnabled: _settings.translateEnabled,
             );
           }
         },
@@ -1437,6 +1744,86 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     if (mounted) {
       setState(() => _sessionBlockedCount = 0);
       successSnackBar('All browser cookies, cache, storage & history burned.');
+    }
+  }
+
+  Future<void> _openSiteInfoPopover() async {
+    final tab = _activeTab;
+    Rect? anchorRect;
+    final box = _lockIconKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box != null && box.hasSize) {
+      anchorRect = box.localToGlobal(Offset.zero) & box.size;
+    }
+
+    NativeSecurityInfo? securityInfo;
+    int cookieCount = 0;
+
+    if (!tab.isNewTabPage && tab.controller != null) {
+      if (NativeBrowserPrivacyBridge.isMacOsSupported) {
+        securityInfo = await NativeBrowserPrivacyBridge.getSecurityInfo(
+          tab.controller!,
+        );
+      }
+      final uri = tab.parsedUri;
+      if (uri != null && uri.hasScheme && uri.host.isNotEmpty) {
+        try {
+          final cm = tab.cookieManager ?? WebViewCookieManager();
+          final cookies = await cm.getCookies(
+            domain: Uri(scheme: uri.scheme, host: uri.host),
+          );
+          cookieCount = cookies.length;
+        } catch (_) {}
+      }
+    }
+    if (!mounted) return;
+
+    final isSiteProtected = _settings.ublockEnabled &&
+        (tab.displayHost.isEmpty || !_settings.isHostPaused(tab.displayHost));
+
+    await showBrowserSiteInfoPopover(
+      context: context,
+      anchorRect: anchorRect,
+      url: tab.url,
+      host: tab.displayHost,
+      isNewTabPage: tab.isNewTabPage,
+      isPrivate: tab.isPrivate,
+      isHttps: tab.isHttps,
+      blockedCount: tab.blockedCount,
+      cookieCount: cookieCount,
+      isSiteProtected: isSiteProtected,
+      translateEnabled: _shouldAutoTranslateTab(tab),
+      translateTargetLang:
+          tab.translatedTargetLang ?? _settings.translateTargetLang,
+      settings: _settings,
+      securityInfo: securityInfo,
+      onOpenShieldPanel: () => unawaited(_openShieldPanel()),
+      onSyncCookies: () => unawaited(_onSyncPressed()),
+      onClearSiteData: () => unawaited(_clearCurrentSiteData(tab)),
+      onOpenTranslateSheet: () => unawaited(_openTranslateSheet()),
+    );
+  }
+
+  Future<void> _clearCurrentSiteData(_BrowserTab tab) async {
+    final host = tab.displayHost;
+    try {
+      final cm = tab.cookieManager ?? WebViewCookieManager();
+      await cm.clearCookies();
+      await tab.controller?.clearCache();
+      await tab.controller?.clearLocalStorage();
+    } catch (_) {}
+    tab.synced = false;
+    if (!tab.isNewTabPage && tab.controller != null) {
+      try {
+        await tab.controller!.reload();
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {});
+      successSnackBar(
+        host.isNotEmpty
+            ? 'Cleared cookies & cache for $host.'
+            : 'Cleared site cookies & cache.',
+      );
     }
   }
 
@@ -1762,6 +2149,21 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
         },
         child: CallbackShortcuts(
           bindings: <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true):
+                () {
+              if (isMac && _tabCanGoBack(tab)) unawaited(_goBack(tab));
+            },
+            const SingleActivator(LogicalKeyboardKey.bracketRight, meta: true):
+                () {
+              if (isMac && _tabCanGoForward(tab)) unawaited(_goForward(tab));
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): () {
+              if (!isMac && _tabCanGoBack(tab)) unawaited(_goBack(tab));
+            },
+            const SingleActivator(LogicalKeyboardKey.arrowRight, alt: true):
+                () {
+              if (!isMac && _tabCanGoForward(tab)) unawaited(_goForward(tab));
+            },
             SingleActivator(LogicalKeyboardKey.keyL,
                 meta: isMac, control: !isMac): () {
               _urlFocusNode.requestFocus();
@@ -1825,7 +2227,9 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                             : colors.primary,
                       ),
                     if (_showFindBar) _buildFindBar(colors),
-                    if (tab.isTranslating || tab.isTranslated)
+                    if ((!tab.isNewTabPage && _settings.translateEnabled) ||
+                        tab.isTranslating ||
+                        tab.isTranslated)
                       _buildTranslateBanner(colors, tab),
                     if (tab.zapperActive) _buildZapperBanner(colors),
                     if (tab.isChallengeActive || widget.autoCloseOnClearance)
@@ -1898,6 +2302,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                       _urlEditing = false;
                       _syncAddressBarToActiveTab();
                     });
+                    unawaited(_refreshTabNavigationState(_tabs[idx]));
                   },
                   child: Container(
                     constraints:
@@ -2015,6 +2420,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     _BrowserTab tab,
     bool isSiteProtected,
   ) {
+    final isMac = Platform.isMacOS;
     return Container(
       padding: const EdgeInsets.fromLTRB(6, 6, 8, 6),
       decoration: BoxDecoration(
@@ -2029,28 +2435,29 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
         children: [
           IconButton(
             visualDensity: VisualDensity.compact,
-            tooltip: 'Back',
+            tooltip: isMac ? 'Back (⌘[)' : 'Back (Alt+←)',
             icon: Icon(
               Icons.arrow_back_ios_new_rounded,
               size: 16,
-              color: tab.canGoBack
-                  ? colors.onSurface
-                  : colors.onSurface.withValues(alpha: 0.3),
-            ),
-            onPressed: tab.canGoBack ? () => tab.controller?.goBack() : null,
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            tooltip: 'Forward',
-            icon: Icon(
-              Icons.arrow_forward_ios_rounded,
-              size: 16,
-              color: tab.canGoForward
+              color: _tabCanGoBack(tab)
                   ? colors.onSurface
                   : colors.onSurface.withValues(alpha: 0.3),
             ),
             onPressed:
-                tab.canGoForward ? () => tab.controller?.goForward() : null,
+                _tabCanGoBack(tab) ? () => unawaited(_goBack(tab)) : null,
+          ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: isMac ? 'Forward (⌘])' : 'Forward (Alt+→)',
+            icon: Icon(
+              Icons.arrow_forward_ios_rounded,
+              size: 16,
+              color: _tabCanGoForward(tab)
+                  ? colors.onSurface
+                  : colors.onSurface.withValues(alpha: 0.3),
+            ),
+            onPressed:
+                _tabCanGoForward(tab) ? () => unawaited(_goForward(tab)) : null,
           ),
           IconButton(
             visualDensity: VisualDensity.compact,
@@ -2103,23 +2510,46 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
               ),
               child: Row(
                 children: [
-                  const SizedBox(width: 10),
-                  Icon(
-                    tab.isPrivate
-                        ? Icons.visibility_off_rounded
-                        : (tab.isNewTabPage
-                            ? Icons.search_rounded
-                            : (tab.isHttps
-                                ? Icons.lock_rounded
-                                : Icons.lock_open_rounded)),
-                    size: 14,
-                    color: tab.isPrivate
-                        ? Colors.deepPurpleAccent
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: tab.isNewTabPage
+                        ? 'Browser Privacy Info'
                         : (tab.isHttps
-                            ? Colors.green.shade400
-                            : colors.onSurfaceVariant),
+                            ? 'Connection is secure — click for site & certificate info'
+                            : 'Connection is not secure — click for site info'),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: InkWell(
+                        key: _lockIconKey,
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: _openSiteInfoPopover,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 6,
+                          ),
+                          child: Icon(
+                            tab.isPrivate && tab.isNewTabPage
+                                ? Icons.visibility_off_rounded
+                                : (tab.isNewTabPage
+                                    ? Icons.search_rounded
+                                    : (tab.isHttps
+                                        ? Icons.lock_rounded
+                                        : Icons.lock_open_rounded)),
+                            size: 14,
+                            color: tab.isPrivate && tab.isNewTabPage
+                                ? Colors.deepPurpleAccent
+                                : (tab.isHttps
+                                    ? Colors.green.shade400
+                                    : (tab.isNewTabPage
+                                        ? colors.onSurfaceVariant
+                                        : Colors.orangeAccent)),
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 4),
                   Expanded(
                     child: TextField(
                       controller: _urlController,
@@ -2219,8 +2649,8 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           Tooltip(
             message: tab.isTranslating
                 ? 'Translating web page...'
-                : (tab.isTranslated
-                    ? 'Translated to ${WebTranslateLanguage.displayNameForCode(tab.translatedTargetLang)} (click for options)'
+                : ((_settings.translateEnabled || tab.isTranslated)
+                    ? 'Translate ON (${WebTranslateLanguage.displayNameForCode(tab.translatedTargetLang ?? _settings.translateTargetLang)}) — stays on across pages until turned off'
                     : 'Translate Web Page (Alt+T)'),
             child: InkWell(
               borderRadius: BorderRadius.circular(10),
@@ -2229,12 +2659,16 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                 height: 34,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
-                  color: (tab.isTranslated || tab.isTranslating)
+                  color: (_settings.translateEnabled ||
+                          tab.isTranslated ||
+                          tab.isTranslating)
                       ? colors.primary.withValues(alpha: 0.16)
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: (tab.isTranslated || tab.isTranslating)
+                    color: (_settings.translateEnabled ||
+                            tab.isTranslated ||
+                            tab.isTranslating)
                         ? colors.primary.withValues(alpha: 0.5)
                         : colors.outlineVariant.withValues(alpha: 0.28),
                   ),
@@ -2255,11 +2689,11 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                       Icon(
                         Icons.translate_rounded,
                         size: 16,
-                        color: tab.isTranslated
+                        color: (_settings.translateEnabled || tab.isTranslated)
                             ? colors.primary
                             : colors.onSurface,
                       ),
-                    if (tab.isTranslated) ...[
+                    if (_settings.translateEnabled || tab.isTranslated) ...[
                       const SizedBox(width: 4),
                       Text(
                         (tab.translatedTargetLang ?? _settings.translateTargetLang)
@@ -2660,7 +3094,9 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
         ? (tab.totalTranslateNodes > 0
             ? 'Translating to $targetName (${tab.translatedNodeCount}/${tab.totalTranslateNodes})...'
             : 'Translating page to $targetName...')
-        : 'Translated ($sourceName → $targetName)${_settings.translateBilingual ? ' · Bilingual' : ''}';
+        : (tab.translatedNodeCount > 0
+            ? 'Translated ($sourceName → $targetName)${_settings.translateBilingual ? ' · Bilingual' : ''}${_settings.translateEnabled ? ' · Auto ON' : ''}'
+            : 'Auto-translate ON ($targetName)${_settings.translateBilingual ? ' · Bilingual' : ''}');
 
     return Container(
       width: double.infinity,
@@ -2715,7 +3151,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
               padding: const EdgeInsets.symmetric(horizontal: 8),
             ),
             onPressed: () => _restoreOriginalTab(tab),
-            child: const Text('Show Original', style: TextStyle(fontSize: 12)),
+            child: const Text('Turn Off', style: TextStyle(fontSize: 12)),
           ),
         ],
       ),
@@ -2932,8 +3368,10 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                   _shieldBadge(
                     colors,
                     Icons.translate_rounded,
-                    'Translate (${WebTranslateLanguage.fromCode(_settings.translateTargetLang).name})',
-                    true,
+                    _settings.translateEnabled
+                        ? 'Translate ON (${WebTranslateLanguage.fromCode(_settings.translateTargetLang).name})'
+                        : 'Translate (${WebTranslateLanguage.fromCode(_settings.translateTargetLang).name})',
+                    _settings.translateEnabled,
                     onTap: _openTranslateSheet,
                   ),
                 ],

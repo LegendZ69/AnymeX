@@ -1,4 +1,5 @@
 import 'package:anymex/l10n/l10n_extension.dart';
+import 'package:anymex/utils/popup_dismiss_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:flutter/material.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
@@ -44,6 +45,7 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
 
   final LayerLink _layerLink = LayerLink();
   OverlayEntry? _overlayEntry;
+  VoidCallback? _unregisterPopupDismiss;
 
   @override
   void initState() {
@@ -78,6 +80,8 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
 
   @override
   void dispose() {
+    _unregisterPopupDismiss?.call();
+    _unregisterPopupDismiss = null;
     _animationController.dispose();
     _fadeController.dispose();
     _overlayEntry?.remove();
@@ -137,12 +141,23 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
 
     _overlayEntry = _createOverlayEntry();
     Overlay.of(context).insert(_overlayEntry!);
+    _unregisterPopupDismiss?.call();
+    _unregisterPopupDismiss = PopupDismissManager.instance.registerOverlay(
+      _closeDropdown,
+    );
   }
 
   void _closeDropdown() {
-    setState(() {
+    if (!_isOpen && _overlayEntry == null) return;
+    _unregisterPopupDismiss?.call();
+    _unregisterPopupDismiss = null;
+    if (mounted) {
+      setState(() {
+        _isOpen = false;
+      });
+    } else {
       _isOpen = false;
-    });
+    }
 
     _animationController.reverse();
     _fadeController.reverse().then((_) {
@@ -160,9 +175,10 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
       builder: (context) => Stack(
         children: [
           Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: _closeDropdown,
+            child: Listener(
+              behavior: HitTestBehavior.opaque,
+              onPointerDown: (_) => _closeDropdown(),
+              child: const SizedBox.expand(),
             ),
           ),
           CompositedTransformFollower(
@@ -224,9 +240,11 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
                       ),
                       child: child!,
                     ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: ListView.separated(
+                    child: ColoredBox(
+                      color: const Color(0x01000000),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(20),
+                        child: ListView.separated(
                           padding: EdgeInsets.zero,
                           shrinkWrap: true,
                           itemCount: widget.items.length,
@@ -375,6 +393,7 @@ class _AnymexDropdownState extends State<AnymeXDropdown>
                   ),
                 ),
               ),
+            ),
           ),
         ]
       ),

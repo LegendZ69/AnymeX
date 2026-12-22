@@ -34,14 +34,102 @@ class NativeRuleAttachResult {
   final List<String> errors;
 }
 
+class NativeNavigationState {
+  const NativeNavigationState({
+    required this.canGoBack,
+    required this.canGoForward,
+    this.backCount = 0,
+    this.forwardCount = 0,
+    this.url = '',
+    this.title = '',
+  });
+
+  final bool canGoBack;
+  final bool canGoForward;
+  final int backCount;
+  final int forwardCount;
+  final String url;
+  final String title;
+}
+
+class NativeSecurityInfo {
+  const NativeSecurityInfo({
+    required this.url,
+    required this.hasOnlySecureContent,
+    required this.hasServerTrust,
+    required this.isTrusted,
+    this.subject,
+    this.commonName,
+    this.issuer,
+    this.validFromMs,
+    this.validUntilMs,
+    this.chainSummaries = const [],
+  });
+
+  final String url;
+  final bool hasOnlySecureContent;
+  final bool hasServerTrust;
+  final bool isTrusted;
+  final String? subject;
+  final String? commonName;
+  final String? issuer;
+  final int? validFromMs;
+  final int? validUntilMs;
+  final List<String> chainSummaries;
+}
+
+typedef NativeNavigationStateCallback = void Function(
+  int webViewId,
+  NativeNavigationState state,
+);
+
 /// Bridge to `macos/Runner/NativeBrowserPrivacyPlugin.swift` for full-scale
 /// native `WKContentRuleList` compilation (up to 150k rules per filter list),
-/// native WebKit page zoom, popup suppression, and trackpad gestures.
+/// native WebKit page zoom, popup suppression, live KVO navigation state,
+/// live TLS certificate inspection, and trackpad gestures.
 class NativeBrowserPrivacyBridge {
   static const MethodChannel _channel =
       MethodChannel('anymex/native_browser_privacy');
 
+  static bool _handlerInstalled = false;
+  static final Set<NativeNavigationStateCallback> _navListeners = {};
+
   static bool get isMacOsSupported => Platform.isMacOS;
+
+  static void _ensureChannelHandler() {
+    if (_handlerInstalled || !isMacOsSupported) return;
+    _handlerInstalled = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onNavigationStateChanged') {
+        final args = call.arguments;
+        if (args is Map) {
+          final webViewId = (args['webViewId'] as num?)?.toInt();
+          if (webViewId == null) return;
+          final state = NativeNavigationState(
+            canGoBack: args['canGoBack'] == true,
+            canGoForward: args['canGoForward'] == true,
+            backCount: (args['backCount'] as num?)?.toInt() ?? 0,
+            forwardCount: (args['forwardCount'] as num?)?.toInt() ?? 0,
+            url: args['url']?.toString() ?? '',
+            title: args['title']?.toString() ?? '',
+          );
+          for (final listener in List<NativeNavigationStateCallback>.from(_navListeners)) {
+            try {
+              listener(webViewId, state);
+            } catch (_) {}
+          }
+        }
+      }
+    });
+  }
+
+  static VoidCallback addNavigationStateListener(
+    NativeNavigationStateCallback listener,
+  ) {
+    _ensureChannelHandler();
+    _navListeners.add(listener);
+    return () => _navListeners.remove(listener);
+  }
 
   /// Resolves the underlying `WKWebView` identifier from a `webview_all`
   /// [WebViewController] on macOS/iOS.
@@ -182,6 +270,122 @@ class NativeBrowserPrivacyBridge {
       return await _channel.invokeMethod<bool>('clearRuleCache') ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  static Future<bool> observeNavigationState(
+    WebViewController controller,
+  ) async {
+    if (!isMacOsSupported) return false;
+    _ensureChannelHandler();
+    final webViewId = extractWebViewId(controller);
+    if (webViewId == null) return false;
+    try {
+      await controller.currentUrl();
+      return await _channel.invokeMethod<bool>('observeNavigationState', {
+            'webViewId': webViewId,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> stopObservingNavigationState(
+    WebViewController controller,
+  ) async {
+    if (!isMacOsSupported) return;
+    final webViewId = extractWebViewId(controller);
+    if (webViewId == null) return;
+    try {
+      await _channel.invokeMethod<bool>('stopObservingNavigationState', {
+        'webViewId': webViewId,
+      });
+    } catch (_) {}
+  }
+
+  static Future<NativeNavigationState?> getNavigationState(
+    WebViewController controller,
+  ) async {
+    if (!isMacOsSupported) return null;
+    final webViewId = extractWebViewId(controller);
+    if (webViewId == null) return null;
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'getNavigationState',
+        {'webViewId': webViewId},
+      );
+      if (res == null) return null;
+      return NativeNavigationState(
+        canGoBack: res['canGoBack'] == true,
+        canGoForward: res['canGoForward'] == true,
+        backCount: (res['backCount'] as num?)?.toInt() ?? 0,
+        forwardCount: (res['forwardCount'] as num?)?.toInt() ?? 0,
+        url: res['url']?.toString() ?? '',
+        title: res['title']?.toString() ?? '',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> goBack(WebViewController controller) async {
+    if (!isMacOsSupported) return false;
+    final webViewId = extractWebViewId(controller);
+    if (webViewId == null) return false;
+    try {
+      return await _channel.invokeMethod<bool>('goBack', {
+            'webViewId': webViewId,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> goForward(WebViewController controller) async {
+    if (!isMacOsSupported) return false;
+    final webViewId = extractWebViewId(controller);
+    if (webViewId == null) return false;
+    try {
+      return await _channel.invokeMethod<bool>('goForward', {
+            'webViewId': webViewId,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<NativeSecurityInfo?> getSecurityInfo(
+    WebViewController controller,
+  ) async {
+    if (!isMacOsSupported) return null;
+    final webViewId = extractWebViewId(controller);
+    if (webViewId == null) return null;
+    try {
+      final res = await _channel.invokeMapMethod<String, dynamic>(
+        'getSecurityInfo',
+        {'webViewId': webViewId},
+      );
+      if (res == null) return null;
+      return NativeSecurityInfo(
+        url: res['url']?.toString() ?? '',
+        hasOnlySecureContent: res['hasOnlySecureContent'] == true,
+        hasServerTrust: res['hasServerTrust'] == true,
+        isTrusted: res['isTrusted'] == true,
+        subject: res['subject']?.toString(),
+        commonName: res['commonName']?.toString(),
+        issuer: res['issuer']?.toString(),
+        validFromMs: (res['validFromMs'] as num?)?.toInt(),
+        validUntilMs: (res['validUntilMs'] as num?)?.toInt(),
+        chainSummaries: (res['chainSummaries'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [],
+      );
+    } catch (_) {
+      return null;
     }
   }
 }

@@ -432,8 +432,12 @@ class WebTranslatorScripts {
       var origTitle = null;
       var activeSession = 0;
       var activeBilingual = false;
+      var isApplying = false;
+      var lastAppliedTitle = null;
       var observer = null;
+      var titleObserver = null;
       var pendingRoots = new Set();
+      var pendingTextNodes = new Set();
       var debounceTimer = null;
 
       function post(payload) {
@@ -459,9 +463,9 @@ class WebTranslatorScripts {
         return true;
       }
 
-      function registerNode(node) {
+      function registerNode(node, forceRefresh) {
         var existingId = nodeToId.get(node);
-        if (existingId !== undefined) {
+        if (existingId !== undefined && !forceRefresh) {
           return idToRec.get(existingId);
         }
         var orig = node.nodeValue || '';
@@ -470,11 +474,33 @@ class WebTranslatorScripts {
         var lead = leadMatch ? leadMatch[0] : '';
         var trail = trailMatch ? trailMatch[0] : '';
         var core = orig.trim();
-        var id = nextId++;
-        var rec = { id: id, node: node, orig: orig, lead: lead, core: core, trail: trail };
+        var id = existingId !== undefined ? existingId : nextId++;
+        var rec = { id: id, node: node, orig: orig, lead: lead, core: core, trail: trail, applied: null };
         idToRec.set(id, rec);
         nodeToId.set(node, id);
         return rec;
+      }
+
+      function pruneDisconnected() {
+        idToRec.forEach(function(rec, id) {
+          if (!rec.node || !rec.node.isConnected) {
+            idToRec.delete(id);
+          }
+        });
+      }
+
+      function scoreNode(n) {
+        var score = 100000;
+        try {
+          var r = n.parentElement.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) return -1;
+          if (r.bottom >= -150 && r.top <= window.innerHeight + 250) {
+            score = Math.max(0, Math.round(r.top + 150));
+          } else {
+            score = 10000 + Math.abs(Math.round(r.top));
+          }
+        } catch (_) {}
+        return score;
       }
 
       function collectFromRoot(root, onlyNew) {
@@ -488,19 +514,24 @@ class WebTranslatorScripts {
         }
         var n;
         while ((n = walker.nextNode())) {
-          if (onlyNew && nodeToId.has(n)) continue;
-          if (!isEligibleTextNode(n)) continue;
-          var rec = registerNode(n);
-          var score = 100000;
-          try {
-            var r = n.parentElement.getBoundingClientRect();
-            if (r.width === 0 && r.height === 0) continue;
-            if (r.bottom >= -150 && r.top <= window.innerHeight + 250) {
-              score = Math.max(0, Math.round(r.top + 150));
-            } else {
-              score = 10000 + Math.abs(Math.round(r.top));
+          if (onlyNew && nodeToId.has(n)) {
+            var oldRec = idToRec.get(nodeToId.get(n));
+            var curVal = n.nodeValue || '';
+            if (oldRec && (curVal === oldRec.applied || curVal === oldRec.orig)) {
+              continue;
             }
-          } catch (_) {}
+            if (!isEligibleTextNode(n)) continue;
+            var refreshed = registerNode(n, true);
+            var rScore = scoreNode(n);
+            if (rScore < 0) continue;
+            items.push({ id: refreshed.id, text: refreshed.core, score: rScore });
+            if (items.length >= 1600) break;
+            continue;
+          }
+          if (!isEligibleTextNode(n)) continue;
+          var rec = registerNode(n, false);
+          var score = scoreNode(n);
+          if (score < 0) continue;
           items.push({ id: rec.id, text: rec.core, score: score });
           if (items.length >= 1600) break;
         }
@@ -511,8 +542,11 @@ class WebTranslatorScripts {
       function emitBatches(sessionId, items, includeTitle) {
         var queue = [];
         if (includeTitle) {
-          if (origTitle === null) origTitle = document.title || '';
-          var t = origTitle.trim();
+          var curTitle = document.title || '';
+          if (origTitle === null || (lastAppliedTitle !== null && curTitle !== lastAppliedTitle && curTitle !== origTitle)) {
+            origTitle = curTitle;
+          }
+          var t = (origTitle || '').trim();
           if (t && !PURE_NOISE.test(t)) {
             queue.push({ id: 0, text: t });
           }
@@ -556,51 +590,120 @@ class WebTranslatorScripts {
           debounceTimer = null;
         }
         pendingRoots.clear();
+        pendingTextNodes.clear();
         if (observer) {
           try { observer.disconnect(); } catch (_) {}
           observer = null;
         }
+        if (titleObserver) {
+          try { titleObserver.disconnect(); } catch (_) {}
+          titleObserver = null;
+        }
+      }
+
+      function scheduleFlush(sessionId) {
+        if (debounceTimer) return;
+        debounceTimer = setTimeout(function() {
+          debounceTimer = null;
+          if (activeSession !== sessionId) return;
+          var collected = [];
+          var seenIds = new Set();
+          pendingRoots.forEach(function(r) {
+            if (r && document.body && document.body.contains(r)) {
+              var found = collectFromRoot(r, true);
+              for (var k = 0; k < found.length; k++) {
+                if (!seenIds.has(found[k].id)) {
+                  seenIds.add(found[k].id);
+                  collected.push(found[k]);
+                }
+              }
+            }
+          });
+          pendingRoots.clear();
+          pendingTextNodes.forEach(function(tn) {
+            if (!tn || !tn.isConnected) return;
+            var cur = tn.nodeValue || '';
+            var existingId = nodeToId.get(tn);
+            if (existingId !== undefined) {
+              var existingRec = idToRec.get(existingId);
+              if (existingRec && cur === existingRec.applied) return;
+            }
+            var trimmed = cur.trim();
+            if (!trimmed || trimmed.length > 1800 || PURE_NOISE.test(trimmed)) return;
+            var parent = tn.parentElement;
+            if (!parent || SKIP_TAGS[parent.tagName]) return;
+            if (parent.closest && parent.closest('[contenteditable="true"], [translate="no"], .notranslate, #__anymex_zapper_banner, #__anymex_zapper_overlay')) {
+              return;
+            }
+            var rec = registerNode(tn, true);
+            if (!seenIds.has(rec.id)) {
+              var sc = scoreNode(tn);
+              if (sc >= 0) {
+                seenIds.add(rec.id);
+                collected.push({ id: rec.id, text: rec.core, score: sc });
+              }
+            }
+          });
+          pendingTextNodes.clear();
+          if (collected.length > 0) {
+            collected.sort(function(a, b) { return a.score - b.score; });
+            emitBatches(sessionId, collected, false);
+          }
+        }, 350);
       }
 
       function startObserver(sessionId) {
         stopObserver();
         if (!document.body) return;
         observer = new MutationObserver(function(mutations) {
-          if (activeSession !== sessionId) return;
+          if (activeSession !== sessionId || isApplying) return;
           for (var i = 0; i < mutations.length; i++) {
-            var added = mutations[i].addedNodes;
-            for (var j = 0; j < added.length; j++) {
-              var nd = added[j];
-              if (nd && (nd.nodeType === 1 || nd.nodeType === 3)) {
-                pendingRoots.add(nd.nodeType === 1 ? nd : nd.parentElement);
+            var m = mutations[i];
+            if (m.type === 'characterData' && m.target && m.target.nodeType === 3) {
+              pendingTextNodes.add(m.target);
+            } else if (m.type === 'childList') {
+              var added = m.addedNodes;
+              for (var j = 0; j < added.length; j++) {
+                var nd = added[j];
+                if (nd && nd.nodeType === 1) {
+                  pendingRoots.add(nd);
+                } else if (nd && nd.nodeType === 3) {
+                  pendingTextNodes.add(nd);
+                }
               }
             }
           }
-          if (pendingRoots.size > 0 && !debounceTimer) {
-            debounceTimer = setTimeout(function() {
-              debounceTimer = null;
-              if (activeSession !== sessionId) return;
-              var collected = [];
-              pendingRoots.forEach(function(r) {
-                if (r && document.body && document.body.contains(r)) {
-                  var found = collectFromRoot(r, true);
-                  for (var k = 0; k < found.length; k++) collected.push(found[k]);
-                }
-              });
-              pendingRoots.clear();
-              if (collected.length > 0) {
-                emitBatches(sessionId, collected, false);
-              }
-            }, 400);
+          if (pendingRoots.size > 0 || pendingTextNodes.size > 0) {
+            scheduleFlush(sessionId);
           }
         });
-        observer.observe(document.body, { childList: true, subtree: true });
+        observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+        var titleEl = document.querySelector('title');
+        if (titleEl) {
+          titleObserver = new MutationObserver(function() {
+            if (activeSession !== sessionId || isApplying) return;
+            var cur = (document.title || '').trim();
+            if (!cur || cur === lastAppliedTitle || PURE_NOISE.test(cur)) return;
+            origTitle = document.title || '';
+            post({
+              type: 'batch',
+              sessionId: sessionId,
+              batchIndex: 0,
+              totalNodes: 1,
+              isFinal: true,
+              items: [{ id: 0, text: cur }]
+            });
+          });
+          titleObserver.observe(titleEl, { childList: true, subtree: true, characterData: true });
+        }
       }
 
       window.__anymexTranslator = {
         start: function(sessionId, bilingual) {
           activeSession = sessionId;
           activeBilingual = !!bilingual;
+          pruneDisconnected();
           var items = collectFromRoot(document.body, false);
           emitBatches(sessionId, items, true);
           startObserver(sessionId);
@@ -608,40 +711,56 @@ class WebTranslatorScripts {
         apply: function(sessionId, mapObj, bilingual) {
           if (activeSession !== sessionId) return;
           var useBilingual = bilingual !== undefined ? !!bilingual : activeBilingual;
-          for (var key in mapObj) {
-            if (!Object.prototype.hasOwnProperty.call(mapObj, key)) continue;
-            var id = Number(key);
-            var tr = String(mapObj[key] || '');
-            if (!tr) continue;
-            if (id === 0) {
-              document.title = tr;
-              continue;
-            }
-            var rec = idToRec.get(id);
-            if (!rec || !rec.node || !rec.node.isConnected) continue;
-            try {
-              if (useBilingual && tr.trim().toLowerCase() !== rec.core.toLowerCase()) {
-                var sep = rec.core.length > 48 ? '\\n' : ' · ';
-                rec.node.nodeValue = rec.lead + rec.core + sep + tr + rec.trail;
-              } else {
-                rec.node.nodeValue = rec.lead + tr + rec.trail;
+          isApplying = true;
+          try {
+            for (var key in mapObj) {
+              if (!Object.prototype.hasOwnProperty.call(mapObj, key)) continue;
+              var id = Number(key);
+              var tr = String(mapObj[key] || '');
+              if (!tr) continue;
+              if (id === 0) {
+                lastAppliedTitle = tr;
+                document.title = tr;
+                continue;
               }
-            } catch (_) {}
+              var rec = idToRec.get(id);
+              if (!rec || !rec.node || !rec.node.isConnected) continue;
+              try {
+                var nextVal;
+                if (useBilingual && tr.trim().toLowerCase() !== rec.core.toLowerCase()) {
+                  var sep = rec.core.length > 48 ? '\\n' : ' · ';
+                  nextVal = rec.lead + rec.core + sep + tr + rec.trail;
+                } else {
+                  nextVal = rec.lead + tr + rec.trail;
+                }
+                rec.applied = nextVal;
+                rec.node.nodeValue = nextVal;
+              } catch (_) {}
+            }
+          } finally {
+            isApplying = false;
           }
         },
         restore: function() {
           activeSession = 0;
           stopObserver();
-          if (origTitle !== null) {
-            try { document.title = origTitle; } catch (_) {}
+          isApplying = true;
+          try {
+            if (origTitle !== null) {
+              try { document.title = origTitle; } catch (_) {}
+            }
+            lastAppliedTitle = null;
+            idToRec.forEach(function(rec) {
+              try {
+                if (rec.node && rec.node.isConnected) {
+                  rec.node.nodeValue = rec.orig;
+                  rec.applied = null;
+                }
+              } catch (_) {}
+            });
+          } finally {
+            isApplying = false;
           }
-          idToRec.forEach(function(rec) {
-            try {
-              if (rec.node && rec.node.isConnected) {
-                rec.node.nodeValue = rec.orig;
-              }
-            } catch (_) {}
-          });
         }
       };
     })();

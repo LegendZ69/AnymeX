@@ -160,6 +160,7 @@ class BrowserPrivacySettings {
     this.oledExcludedHosts = const {},
     this.translateTargetLang = 'en',
     this.translateBilingual = false,
+    this.translateEnabled = false,
     this.autoTranslateHosts = const {},
     this.searchEngine = BrowserSearchEngine.duckDuckGo,
     this.userAgentPreset = BrowserUserAgentPreset.defaultUa,
@@ -183,6 +184,7 @@ class BrowserPrivacySettings {
   final Set<String> oledExcludedHosts;
   final String translateTargetLang;
   final bool translateBilingual;
+  final bool translateEnabled;
   final Set<String> autoTranslateHosts;
   final BrowserSearchEngine searchEngine;
   final BrowserUserAgentPreset userAgentPreset;
@@ -232,6 +234,7 @@ class BrowserPrivacySettings {
     Set<String>? oledExcludedHosts,
     String? translateTargetLang,
     bool? translateBilingual,
+    bool? translateEnabled,
     Set<String>? autoTranslateHosts,
     BrowserSearchEngine? searchEngine,
     BrowserUserAgentPreset? userAgentPreset,
@@ -255,6 +258,7 @@ class BrowserPrivacySettings {
       oledExcludedHosts: oledExcludedHosts ?? this.oledExcludedHosts,
       translateTargetLang: translateTargetLang ?? this.translateTargetLang,
       translateBilingual: translateBilingual ?? this.translateBilingual,
+      translateEnabled: translateEnabled ?? this.translateEnabled,
       autoTranslateHosts: autoTranslateHosts ?? this.autoTranslateHosts,
       searchEngine: searchEngine ?? this.searchEngine,
       userAgentPreset: userAgentPreset ?? this.userAgentPreset,
@@ -280,6 +284,7 @@ class BrowserPrivacySettings {
         'oledExcludedHosts': oledExcludedHosts.toList(),
         'translateTargetLang': translateTargetLang,
         'translateBilingual': translateBilingual,
+        'translateEnabled': translateEnabled,
         'autoTranslateHosts': autoTranslateHosts.toList(),
         'searchEngine': searchEngine.id,
         'userAgentPreset': userAgentPreset.id,
@@ -338,6 +343,7 @@ class BrowserPrivacySettings {
       oledExcludedHosts: oledExcluded,
       translateTargetLang: rawTargetLang.isNotEmpty ? rawTargetLang : 'en',
       translateBilingual: json['translateBilingual'] as bool? ?? false,
+      translateEnabled: json['translateEnabled'] as bool? ?? false,
       autoTranslateHosts: autoTranslate,
       searchEngine: BrowserSearchEngine.fromId(json['searchEngine']?.toString()),
       userAgentPreset:

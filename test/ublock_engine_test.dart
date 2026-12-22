@@ -300,6 +300,7 @@ manga.example.org##.unsupported:has-text(Sponsored)
         pureOledBlack: true,
         oledDarkenWebPages: true,
         oledExcludedHosts: {'photos.example.org'},
+        translateEnabled: true,
         translateTargetLang: 'ja',
         translateBilingual: true,
         autoTranslateHosts: {'raw.manga.jp'},
@@ -326,7 +327,9 @@ manga.example.org##.unsupported:has-text(Sponsored)
       expect(restored.oledExcludedHosts, equals({'photos.example.org'}));
       expect(restored.isWebPageOledActiveForHost('www.photos.example.org'), isFalse);
       expect(restored.isWebPageOledActiveForHost('mangadex.org'), isTrue);
+      expect(restored.translateEnabled, isTrue);
       expect(restored.translateTargetLang, equals('ja'));
+      expect(restored.copyWith(translateEnabled: false).translateEnabled, isFalse);
       expect(restored.translateBilingual, isTrue);
       expect(restored.isHostAutoTranslate('www.raw.manga.jp'), isTrue);
       expect(restored.searchEngine, equals(BrowserSearchEngine.brave));
@@ -415,6 +418,9 @@ manga.example.org##.unsupported:has-text(Sponsored)
       expect(startJs, contains('AnymeXTranslate'));
       expect(startJs, contains('SESSION_ID = 7'));
       expect(startJs, contains('BILINGUAL = true'));
+      expect(startJs, contains('characterData: true'));
+      expect(startJs, contains('pruneDisconnected'));
+      expect(startJs, contains('titleObserver'));
 
       final applyJs = WebTranslatorScripts.buildApplyTranslationsScript(
         sessionId: 7,

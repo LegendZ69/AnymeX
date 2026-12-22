@@ -3206,7 +3206,7 @@ class _CommentSectionState extends State<CommentSection>
       CommentSectionController controller) async {
     showDialog(
       context: context,
-      barrierDismissible: false,
+      barrierDismissible: true,
       builder: (dialogContext) => AlertDialog(
         title: AnymeXText(context.l10n.userInfo, maxLines: null),
         content: FutureBuilder(

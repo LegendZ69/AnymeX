@@ -231,7 +231,7 @@ class _SettingsExtensionsState extends State<SettingsExtensions> {
   void _openAddDialog(Extension targetManager) {
     showDialog(
       context: context,
-      barrierDismissible: false,
+      barrierDismissible: true,
       barrierColor: Colors.black.withOpacity(0.5),
       builder: (_) => _AddRepoDialog(
         type: _tab,

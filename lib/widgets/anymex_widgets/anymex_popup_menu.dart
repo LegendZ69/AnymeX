@@ -321,9 +321,9 @@ class _AnymeXPopupMenuOverlay<T> extends StatelessWidget {
     return Stack(
       fit: StackFit.expand,
       children: [
-        GestureDetector(
-          behavior: HitTestBehavior.translucent,
-          onTap: () => Navigator.of(context).pop(),
+        Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (_) => Navigator.of(context).pop(),
           child: const SizedBox.expand(),
         ),
         Positioned(
@@ -483,7 +483,10 @@ class _AnymeXPopupMenuOverlay<T> extends StatelessWidget {
             ),
           ),
         ),
-        child: menuBody,
+        child: ColoredBox(
+          color: const Color(0x01000000),
+          child: menuBody,
+        ),
       ),
     );
   }

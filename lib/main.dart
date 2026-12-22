@@ -70,6 +70,7 @@ import 'package:anymex/screens/notifications/notification_controller.dart';
 import 'package:anymex/services/auto_backup_service.dart';
 import 'package:anymex/utils/deeplink.dart';
 import 'package:anymex/utils/external_font_loader.dart';
+import 'package:anymex/utils/popup_dismiss_manager.dart';
 import 'package:anymex/utils/register_protocol/register_protocol.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
 import 'package:anymex/widgets/common/fps_meter.dart';
@@ -374,7 +375,9 @@ class _MainAppState extends State<MainApp> {
     if (shortcuts == null || !shortcuts.enabled.value) {
       if (event is KeyDownEvent &&
           event.logicalKey == LogicalKeyboardKey.escape) {
-        if (Get.isRegistered<DownloadsSidebarController>() &&
+        if (PopupDismissManager.instance.hasOpenPopup) {
+          PopupDismissManager.instance.dismissAll();
+        } else if (Get.isRegistered<DownloadsSidebarController>() &&
             Get.find<DownloadsSidebarController>().isOpen.value) {
           Get.find<DownloadsSidebarController>().close();
         } else if (_isFullScreen) {
@@ -408,6 +411,7 @@ class _MainAppState extends State<MainApp> {
     AnymeXTitleBar.isFullScreen
         .addListener(() => _isFullScreen = AnymeXTitleBar.isFullScreen.value);
 
+    PopupDismissManager.instance.init();
     focusNode = FocusNode();
     _unregisterShortcuts = registerGlobalShortcutHandlers();
 
@@ -462,6 +466,7 @@ class _MainAppState extends State<MainApp> {
         focusNode: focusNode,
         onKeyEvent: _handleKeyEvent,
         child: GetMaterialApp(
+          navigatorObservers: [PopupDismissManager.instance.navigatorObserver],
           scrollBehavior: MyCustomScrollBehavior(),
           debugShowCheckedModeBanner: false,
           title: "AnymeX",

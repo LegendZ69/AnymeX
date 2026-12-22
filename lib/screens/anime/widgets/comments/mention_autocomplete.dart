@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:anymex/services/commentum_service.dart';
 import 'package:anymex/utils/logger.dart';
+import 'package:anymex/utils/popup_dismiss_manager.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_container.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_decorated_avatar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
@@ -31,6 +32,7 @@ class MentionAutocomplete extends StatefulWidget {
 class _MentionAutocompleteState extends State<MentionAutocomplete> {
   CommentumService? _commentumService;
   OverlayEntry? _overlayEntry;
+  VoidCallback? _unregisterPopupDismiss;
   List<Map<String, dynamic>> _results = [];
   String _currentQuery = '';
   bool _isLoading = false;
@@ -203,13 +205,20 @@ class _MentionAutocompleteState extends State<MentionAutocomplete> {
                   maxWidth: (screenWidth - 32).clamp(240.0, 360.0),
                   maxHeight: 250,
                 ),
-                child: _buildDropdown(colorScheme),
+                child: TapRegion(
+                  onTapOutside: (_) => _hideOverlay(),
+                  child: _buildDropdown(colorScheme),
+                ),
               ),
             ),
           ),
         ),
       );
       Overlay.of(context).insert(_overlayEntry!);
+      _unregisterPopupDismiss?.call();
+      _unregisterPopupDismiss = PopupDismissManager.instance.registerOverlay(
+        _hideOverlay,
+      );
     } else {
       _overlayEntry!.markNeedsBuild();
     }
@@ -376,6 +385,8 @@ class _MentionAutocompleteState extends State<MentionAutocomplete> {
   }
 
   void _hideOverlay() {
+    _unregisterPopupDismiss?.call();
+    _unregisterPopupDismiss = null;
     _overlayEntry?.remove();
     _overlayEntry = null;
   }
