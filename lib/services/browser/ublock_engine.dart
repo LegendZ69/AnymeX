@@ -737,6 +737,13 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
   final domainCosmetic = <String, List<String>>{};
   final listRuleCounts = <String, int>{};
   final nativePayloads = <NativeRuleListPayload>[];
+  final pendingNativeLists = <({
+    String id,
+    List<Map<String, dynamic>> wkRules,
+    List<Map<String, dynamic>> wkAllowRules,
+  })>[];
+  final quickFixesAllowRules = <Map<String, dynamic>>[];
+  final customUserAllowRules = <Map<String, dynamic>>[];
 
   // Safety cap per WKContentRuleList JSON bundle (WebKit handles up to 150k,
   // keeping chunks <= 35k keeps compile time fast and memory lean).
@@ -884,6 +891,7 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
       String? loadType;
       final ifDomains = <String>[];
       final unlessDomains = <String>[];
+      var caseSensitive = false;
       var unsupportedOption = false;
 
       if (optionsPart.isNotEmpty) {
@@ -918,29 +926,50 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
               unsupportedOption = true;
               break;
             }
-          } else if (opt.startsWith('domain=')) {
-            final vals = opt.substring(7).split('|');
+          } else if (opt.startsWith('domain=') || opt.startsWith('from=')) {
+            final rawDomains = opt.startsWith('domain=')
+                ? opt.substring(7)
+                : opt.substring(5);
+            final vals = rawDomains.split('|');
+            var hasPositive = false;
+            var hasNegative = false;
+            var invalidNegative = false;
             for (final v in vals) {
               if (v.isEmpty) continue;
               if (v.startsWith('~')) {
+                hasNegative = true;
                 final clean = v.substring(1);
                 if (_validDomainRe.hasMatch(clean)) {
                   unlessDomains.add('*$clean');
+                } else {
+                  invalidNegative = true;
                 }
-              } else if (_validDomainRe.hasMatch(v)) {
-                ifDomains.add('*$v');
+              } else {
+                hasPositive = true;
+                if (_validDomainRe.hasMatch(v)) {
+                  ifDomains.add('*$v');
+                }
               }
             }
-          } else if (opt == 'important' ||
-              opt == 'all' ||
-              opt == 'match-case' ||
-              opt == 'badfilter') {
-            if (opt == 'badfilter') {
+            // Never widen a domain-scoped rule into a global block rule when
+            // wildcard/TLD domains (e.g. `domain=vinaurl.*`) or negated
+            // exclusions cannot be represented in WebKit.
+            if ((hasPositive && hasNegative) ||
+                (hasPositive && ifDomains.isEmpty) ||
+                (hasNegative && invalidNegative)) {
               unsupportedOption = true;
               break;
             }
-          } else if (opt.startsWith('~')) {
-            // Negated resource types aren't representable directly; skip safely.
+          } else if (opt == 'match-case') {
+            caseSensitive = true;
+          } else if (opt == 'important' || opt == 'all') {
+            // Accepted without altering WebKit trigger semantics.
+          } else {
+            // Skip any unsupported uBlock/ABP modifier (such as `replace=`,
+            // `removeparam=`, `redirect=`, `rewrite=`, `urlskip=`, `to=`,
+            // `denyallow=`, `method=`, `csp=`, `ghide`/`generichide`,
+            // `badfilter`, or negated resource types) so it is never silently
+            // converted into an over-broad block or allow rule.
             unsupportedOption = true;
             break;
           }
@@ -979,7 +1008,7 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
             if (ifDomains.isEmpty &&
                 unlessDomains.isEmpty &&
                 resourceTypes.isEmpty &&
-                (loadType == null || loadType == 'third-party')) {
+                loadType == null) {
               blockedDomains.add(dom);
             }
           }
@@ -1009,6 +1038,8 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
         if (!isException &&
             ifDomains.isEmpty &&
             unlessDomains.isEmpty &&
+            resourceTypes.isEmpty &&
+            loadType == null &&
             !cleaned.contains('*') &&
             blockedSubstrings.length < 250) {
           blockedSubstrings.add(cleaned.toLowerCase());
@@ -1023,6 +1054,9 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
       final trigger = <String, dynamic>{
         'url-filter': wkUrlFilter,
       };
+      if (caseSensitive) {
+        trigger['url-filter-is-case-sensitive'] = true;
+      }
       if (resourceTypes.isNotEmpty) {
         trigger['resource-type'] = resourceTypes.toList();
       }
@@ -1039,11 +1073,19 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
       totalNetworkRules++;
 
       if (isException) {
+        final allowRule = <String, dynamic>{
+          'trigger': trigger,
+          'action': {'type': 'ignore-previous-rules'},
+        };
         if (wkAllowRules.length < 3000) {
-          wkAllowRules.add({
-            'trigger': trigger,
-            'action': {'type': 'ignore-previous-rules'},
-          });
+          wkAllowRules.add(allowRule);
+        }
+        if (listId == 'ublock_quick_fixes' &&
+            quickFixesAllowRules.length < 300) {
+          quickFixesAllowRules.add(allowRule);
+        } else if (listId == 'custom_user' &&
+            customUserAllowRules.length < 300) {
+          customUserAllowRules.add(allowRule);
         }
       } else {
         if (wkRules.length < maxRulesPerWebKitList - 1000) {
@@ -1075,23 +1117,34 @@ UblockCompiledSnapshot _compileInIsolate(_CompileRequest req) {
     listRuleCounts[listId] = countForList;
 
     if (wkRules.isNotEmpty) {
-      // Order matters in WebKit: block/hide rules -> list allow rules -> safety allow rules.
-      final combined = <Map<String, dynamic>>[
-        ...wkRules,
-        ...wkAllowRules,
-        ...safetyAllowRules,
-      ];
-      final encoded = jsonEncode(combined);
-      final hash =
-          sha256.convert(utf8.encode(encoded)).toString().substring(0, 12);
-      nativePayloads.add(
-        NativeRuleListPayload(
-          id: listId,
-          hash: hash,
-          rulesJson: encoded,
-        ),
-      );
+      pendingNativeLists.add((
+        id: listId,
+        wkRules: wkRules,
+        wkAllowRules: wkAllowRules,
+      ));
     }
+  }
+
+  for (final pending in pendingNativeLists) {
+    // Order matters in WebKit: block/hide rules -> list allow rules ->
+    // cross-list unbreak/user allow rules -> safety allow rules.
+    final combined = <Map<String, dynamic>>[
+      ...pending.wkRules,
+      ...pending.wkAllowRules,
+      if (pending.id != 'ublock_quick_fixes') ...quickFixesAllowRules,
+      if (pending.id != 'custom_user') ...customUserAllowRules,
+      ...safetyAllowRules,
+    ];
+    final encoded = jsonEncode(combined);
+    final hash =
+        sha256.convert(utf8.encode(encoded)).toString().substring(0, 12);
+    nativePayloads.add(
+      NativeRuleListPayload(
+        id: pending.id,
+        hash: hash,
+        rulesJson: encoded,
+      ),
+    );
   }
 
   // Optional HTTPS-Only native WebKit upgrade rule list (keeps localhost/LAN HTTP untouched).

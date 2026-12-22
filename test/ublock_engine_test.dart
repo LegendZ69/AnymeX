@@ -177,6 +177,101 @@ manga.example.org##.unsupported:has-text(Sponsored)
         }
       }
     });
+
+    test('never widens wildcard domain= rules or miscompiles unsupported uBlock modifiers into global blocks', () {
+      const trickyRules = '''
+||i.imgur.com^\$image,domain=vinaurl.*
+||i.imgur.com^\$domain=megalink.*
+||r2.dev^\$image,domain=hubcloud.*
+||www.youtube.com/watch?\$xhr,1p,replace=/"adPlacements"/"no_ads"/
+||clips-manifests-aka.warnermediacdn.com^\$xhr,removeparam=caid,domain=nba.com
+||cdn.example.net/img.png\$image,redirect=1x1.gif
+||bad.example^\$all,to=~good.example
+||ads.example.org^\$third-party
+||scoped-tracker.example^\$image,from=news.example.com
+@@||cosmetic-only.example^\$ghide
+@@||cosmetic-only2.example^\$generichide
+''';
+
+      final snapshot = UblockEngine.compileSources(
+        rawSources: {
+          'ublock_filters': trickyRules,
+          'ublock_quick_fixes': '@@||scoped-tracker.example^\$image,domain=news.example.com',
+          'custom_user': '@@||custom-allowed.example^',
+        },
+        cosmeticFiltering: false,
+        httpsOnlyUpgrade: false,
+      );
+
+      // Wildcard domain= rules must never become global domain blocks.
+      expect(snapshot.blockedDomains, isNot(contains('i.imgur.com')));
+      expect(snapshot.blockedDomains, isNot(contains('r2.dev')));
+      expect(
+        snapshot.shouldBlockUrl(Uri.parse('https://i.imgur.com/page1.jpg')),
+        isFalse,
+      );
+      expect(
+        snapshot.shouldBlockUrl(Uri.parse('https://pub-abc.r2.dev/chapter/1.webp')),
+        isFalse,
+      );
+
+      // Third-party-only domain rules must not be placed in unconditional blockedDomains.
+      expect(snapshot.blockedDomains, isNot(contains('ads.example.org')));
+
+      // Cosmetic-only ghide/generichide exceptions must not whitelist entire domains.
+      expect(snapshot.exceptionDomains, isNot(contains('cosmetic-only.example')));
+      expect(snapshot.exceptionDomains, isNot(contains('cosmetic-only2.example')));
+
+      final filtersPayload = snapshot.nativePayloads
+          .firstWhere((p) => p.id == 'ublock_filters');
+      final decoded = jsonDecode(filtersPayload.rulesJson) as List<dynamic>;
+      final blockFilters = decoded
+          .where((r) => (r['action'] as Map)['type'] == 'block')
+          .map((r) => (r['trigger'] as Map)['url-filter'] as String)
+          .toList();
+
+      // None of the wildcard-domain or unsupported-modifier rules should produce block triggers.
+      expect(blockFilters.any((f) => f.contains('imgur')), isFalse);
+      expect(blockFilters.any((f) => f.contains('r2\\.dev')), isFalse);
+      expect(blockFilters.any((f) => f.contains('youtube')), isFalse);
+      expect(blockFilters.any((f) => f.contains('warnermediacdn')), isFalse);
+      expect(blockFilters.any((f) => f.contains('cdn\\.example\\.net')), isFalse);
+      expect(blockFilters.any((f) => f.contains('bad\\.example')), isFalse);
+
+      // Valid third-party and from=-scoped rules are preserved accurately.
+      expect(
+        decoded.any((r) {
+          final t = r['trigger'] as Map;
+          return (r['action'] as Map)['type'] == 'block' &&
+              (t['url-filter'] as String).contains('ads\\.example\\.org') &&
+              (t['load-type'] as List?)?.contains('third-party') == true;
+        }),
+        isTrue,
+      );
+      expect(
+        decoded.any((r) {
+          final t = r['trigger'] as Map;
+          return (r['action'] as Map)['type'] == 'block' &&
+              (t['url-filter'] as String).contains('scoped-tracker\\.example') &&
+              (t['if-domain'] as List?)?.contains('*news.example.com') == true;
+        }),
+        isTrue,
+      );
+
+      // Cross-list quick-fixes and custom_user @@ exceptions are appended to other lists.
+      final allowFilters = decoded
+          .where((r) => (r['action'] as Map)['type'] == 'ignore-previous-rules')
+          .map((r) => (r['trigger'] as Map)['url-filter'] as String)
+          .toList();
+      expect(
+        allowFilters.any((f) => f.contains('scoped-tracker\\.example')),
+        isTrue,
+      );
+      expect(
+        allowFilters.any((f) => f.contains('custom-allowed\\.example')),
+        isTrue,
+      );
+    });
   });
 
   group('BrowserPrivacySettings', () {
@@ -262,7 +357,9 @@ manga.example.org##.unsupported:has-text(Sponsored)
       expect(js, contains('globalPrivacyControl'));
       expect(js, contains('doubleclick.net'));
       expect(js, contains('AnymeXShield'));
-      expect(js, contains('no-referrer'));
+      expect(js, contains('strict-origin-when-cross-origin'));
+      expect(js, isNot(contains("'no-referrer'")));
+      expect(js, contains('CFG.strictReferrer && !isPaused && !isChallengeFrame'));
       expect(js, contains('__anymexOledEngine'));
       expect(js, contains('#000000'));
     });

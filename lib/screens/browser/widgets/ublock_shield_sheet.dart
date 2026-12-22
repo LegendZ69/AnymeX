@@ -452,8 +452,10 @@ class _UblockShieldSheetState extends State<UblockShieldSheet>
         SwitchListTile(
           dense: true,
           contentPadding: EdgeInsets.zero,
-          title: const Text('Strict No-Referrer Policy'),
-          subtitle: const Text('Hides browsing origin across outbound navigations'),
+          title: const Text('Strict Referrer Policy'),
+          subtitle: const Text(
+            'Trims cross-site referrers to origin only (hides paths without breaking hotlink-protected images)',
+          ),
           value: _settings.strictReferrer,
           onChanged: (v) =>
               _applySettings(_settings.copyWith(strictReferrer: v)),

@@ -11,7 +11,8 @@ import 'package:anymex/services/browser/browser_privacy_settings.dart';
 ///    - WebRTC IP leak neutralization
 ///    - Global Privacy Control (`navigator.globalPrivacyControl = true`) + DNT
 ///    - Privacy Sandbox / Topics / FLEDGE / Battery API blocking
-///    - Strict `<meta name="referrer" content="no-referrer">`
+///    - Privacy-preserving `<meta name="referrer" content="strict-origin-when-cross-origin">`
+///      (trims cross-site referrers to origin only without breaking hotlink-protected media)
 ///    - Automatically steps back on `challenges.cloudflare.com`, Turnstile,
 ///      hCaptcha, reCAPTCHA, and `/cdn-cgi/challenge-platform` frames so
 ///      Cloudflare bypass NEVER breaks!
@@ -168,15 +169,16 @@ class PrivacyShieldScripts {
     }
   } catch (_) {}
 
-  // 2) Strict no-referrer meta injection
-  if (CFG.strictReferrer && !isChallengeFrame) {
+  // 2) Privacy-preserving strict referrer policy (origin-only cross-site, no
+  //    HTTPS->HTTP downgrade leaks; keeps hotlink-protected image CDNs working)
+  if (CFG.strictReferrer && !isPaused && !isChallengeFrame) {
     try {
       var injectReferrer = function() {
         if (!document.head) return;
         if (!document.querySelector('meta[name="referrer"]')) {
           var m = document.createElement('meta');
           m.name = 'referrer';
-          m.content = 'no-referrer';
+          m.content = 'strict-origin-when-cross-origin';
           document.head.appendChild(m);
         }
       };
