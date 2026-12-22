@@ -1,14 +1,72 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:anymex/controllers/settings/settings.dart';
+import 'package:anymex/controllers/theme.dart';
+import 'package:anymex/models/ui/ui_adaptor.dart';
+import 'package:anymex/screens/extensions/ExtensionChecker/extension_checker_page.dart';
 import 'package:anymex/services/extensions/curated_lists_parser.dart';
 import 'package:anymex/services/extensions/extension_checker_models.dart';
+import 'package:anymex/services/extensions/extension_checker_service.dart';
 import 'package:anymex/services/extensions/extension_matcher_engine.dart';
 import 'package:anymex_extension_runtime_bridge/Services/Aniyomi/Models/Source.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:archive/archive_io.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get/get.dart';
 import 'package:path/path.dart' as p;
+
+class _FakeSettings extends Settings {
+  _FakeSettings() {
+    uiSettings = UISettings().obs;
+  }
+
+  @override
+  // ignore: must_call_super
+  void onInit() {}
+}
+
+class _FakeThemeController extends GetxController implements ThemeController {
+  @override
+  bool isLightMode = false;
+
+  @override
+  bool isSystemMode = false;
+
+  @override
+  bool isOled = false;
+
+  @override
+  String currentThemeMode = 'default';
+
+  @override
+  String appFontFamily = '';
+
+  @override
+  double fontScale = 1.0;
+
+  @override
+  ThemeData get lightTheme => ThemeData.light();
+
+  @override
+  ThemeData get darkTheme => ThemeData.dark();
+
+  @override
+  Color get seedColor => Colors.deepPurple;
+
+  @override
+  ThemeMode get themeMode => ThemeMode.dark;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeExtensionCheckerController extends ExtensionCheckerController {
+  @override
+  // ignore: must_call_super
+  void onInit() {}
+}
 
 void main() {
   group('CuratedListsParser', () {
@@ -455,5 +513,224 @@ void main() {
       expect(meta?.pkgName, 'eu.kanade.tachiyomi.extension.en.dragontea');
       expect(meta?.versionName, '1.6.60');
     });
+  });
+
+  group('ExtensionCheckerPage Missing / Latest count', () {
+    setUp(() {
+      Get.reset();
+      Get.put<Settings>(_FakeSettings());
+      Get.put<ThemeController>(_FakeThemeController());
+    });
+
+    tearDown(() {
+      Get.reset();
+    });
+
+    testWidgets(
+      'shows Missing / Latest tab and pill counts matching missingInstallable entries even when none are installable',
+      (tester) async {
+        final controller = Get.put<ExtensionCheckerController>(
+          _FakeExtensionCheckerController(),
+        );
+
+        const missingSites = [
+          CuratedSiteCheckResult(
+            entry: CuratedSiteEntry(
+              id: 'everythingmoe_manga_raws:mangaraw4u',
+              sourceId: CuratedSourceId.everythingMoeMangaRaws,
+              slug: 'mangaraw4u',
+              name: 'MangaRaw4u',
+              primaryUrl: 'https://mangaraw4u.com/',
+              rank: 64,
+            ),
+            matches: [],
+          ),
+          CuratedSiteCheckResult(
+            entry: CuratedSiteEntry(
+              id: 'fmhy_manga_stars:nyaa',
+              sourceId: CuratedSourceId.fmhyMangaStars,
+              slug: 'nyaa',
+              name: 'Nyaa Manga / LNs',
+              primaryUrl: 'https://nyaa.si/?f=0&c=3_0&q=',
+              rank: 8,
+              isStarred: true,
+              note: 'Torrents',
+            ),
+            matches: [],
+          ),
+        ];
+
+        controller.report.value = ExtensionCheckerReport(
+          checkedAt: DateTime(2026, 12, 22, 11, 11),
+          sourceErrors: const {},
+          curatedResults: missingSites,
+          updates: const [],
+          missingInstallable: missingSites,
+          removed: const [],
+          mirrorResults: const [],
+          unlisted: const [],
+          totalCuratedSites: 37,
+          totalMirrors: 50,
+          installedCuratedCount: 35,
+          newSinceLastSnapshotCount: 0,
+        );
+
+        tester.view.physicalSize = const Size(1280, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: const ExtensionCheckerPage(),
+          ),
+        );
+        await tester.pump();
+
+        // Tab label and summary stat pill should reflect the 2 Missing / Latest sites, not 0.
+        expect(find.text('Missing / Latest (2)'), findsOneWidget);
+        expect(find.text('Missing / Latest (0)'), findsNothing);
+        expect(find.textContaining('Install Missing'), findsNothing);
+
+        final missingPill = find.ancestor(
+          of: find.text('Missing / Latest'),
+          matching: find.byType(InkWell),
+        );
+        expect(
+          find.descendant(of: missingPill, matching: find.text('2')),
+          findsOneWidget,
+        );
+
+        await tester.tap(find.text('Missing / Latest (2)'));
+        await tester.pump();
+
+        expect(find.text('#64 MangaRaw4u'), findsOneWidget);
+        expect(find.text('#8 Nyaa Manga / LNs'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'keeps Install Missing button bound to installable extension count while Missing / Latest shows site count',
+      (tester) async {
+        final controller = Get.put<ExtensionCheckerController>(
+          _FakeExtensionCheckerController(),
+        );
+
+        final availPrimary = ASource(
+          id: 'pkg1',
+          pkgName: 'eu.kanade.tachiyomi.extension.ja.sitea',
+          name: 'Site A',
+          lang: 'ja',
+          version: '1.0.0',
+          baseUrl: 'https://sitea.example',
+          itemType: ItemType.manga,
+        );
+        final availMirror = ASource(
+          id: 'pkg2',
+          pkgName: 'eu.kanade.tachiyomi.extension.ja.siteamirror',
+          name: 'Site A Mirror',
+          lang: 'ja',
+          version: '1.0.0',
+          baseUrl: 'https://sitea-mirror.example',
+          itemType: ItemType.manga,
+        );
+
+        final missingSites = [
+          CuratedSiteCheckResult(
+            entry: const CuratedSiteEntry(
+              id: 'everythingmoe_manga_raws:sitea',
+              sourceId: CuratedSourceId.everythingMoeMangaRaws,
+              slug: 'sitea',
+              name: 'Site A',
+              primaryUrl: 'https://sitea.example/',
+            ),
+            matches: [
+              MatchedExtensionRecord(
+                stableKey: 'pkg:eu.kanade.tachiyomi.extension.ja.sitea',
+                pkgName: availPrimary.pkgName,
+                name: 'Site A',
+                lang: 'ja',
+                isInstalled: false,
+                hasUpdate: false,
+                isRemovedFromRepo: false,
+                matchedVia: 'primary',
+                availableSource: availPrimary,
+              ),
+              MatchedExtensionRecord(
+                stableKey: 'pkg:eu.kanade.tachiyomi.extension.ja.siteamirror',
+                pkgName: availMirror.pkgName,
+                name: 'Site A Mirror',
+                lang: 'ja',
+                isInstalled: false,
+                hasUpdate: false,
+                isRemovedFromRepo: false,
+                matchedVia: 'mirror:2',
+                availableSource: availMirror,
+              ),
+            ],
+          ),
+          const CuratedSiteCheckResult(
+            entry: CuratedSiteEntry(
+              id: 'everythingmoe_manga_raws:mangaraw4u',
+              sourceId: CuratedSourceId.everythingMoeMangaRaws,
+              slug: 'mangaraw4u',
+              name: 'MangaRaw4u',
+              primaryUrl: 'https://mangaraw4u.com/',
+            ),
+            matches: [],
+          ),
+          const CuratedSiteCheckResult(
+            entry: CuratedSiteEntry(
+              id: 'fmhy_manga_stars:nyaa',
+              sourceId: CuratedSourceId.fmhyMangaStars,
+              slug: 'nyaa',
+              name: 'Nyaa Manga / LNs',
+              primaryUrl: 'https://nyaa.si/?f=0&c=3_0&q=',
+              isStarred: true,
+            ),
+            matches: [],
+          ),
+        ];
+
+        controller.report.value = ExtensionCheckerReport(
+          checkedAt: DateTime(2026, 12, 22, 11, 11),
+          sourceErrors: const {},
+          curatedResults: missingSites,
+          updates: const [],
+          missingInstallable: missingSites,
+          removed: const [],
+          mirrorResults: const [],
+          unlisted: const [],
+          totalCuratedSites: 3,
+          totalMirrors: 1,
+          installedCuratedCount: 0,
+          newSinceLastSnapshotCount: 0,
+        );
+
+        tester.view.physicalSize = const Size(1280, 960);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: const ExtensionCheckerPage(),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.text('Missing / Latest (3)'), findsOneWidget);
+        expect(find.text('Install Missing (2)'), findsOneWidget);
+
+        final missingPill = find.ancestor(
+          of: find.text('Missing / Latest'),
+          matching: find.byType(InkWell),
+        );
+        expect(
+          find.descendant(of: missingPill, matching: find.text('3')),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

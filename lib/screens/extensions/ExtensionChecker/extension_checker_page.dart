@@ -242,7 +242,8 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
     ExtensionCheckerReport? report,
     bool checking,
   ) {
-    final missingCount = report?.missingExtensionCount ?? 0;
+    final installableMissingCount = report?.missingExtensionCount ?? 0;
+    final missingTabCount = report?.missingInstallable.length ?? 0;
     final updateCount = report?.updates.length ?? 0;
 
     return Container(
@@ -302,14 +303,14 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
                   ),
                 ),
               ],
-              if (report != null && missingCount > 0) ...[
+              if (report != null && installableMissingCount > 0) ...[
                 const SizedBox(width: 8),
                 OutlinedButton.icon(
                   onPressed: _controller.isBulkUpdating.value
                       ? null
                       : () => _confirmInstallAllMissing(report),
                   icon: const Icon(Icons.download_rounded, size: 16),
-                  label: Text('Install Missing ($missingCount)'),
+                  label: Text('Install Missing ($installableMissingCount)'),
                   style: OutlinedButton.styleFrom(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -342,8 +343,8 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
                 _statPill(
                   colors,
                   label: 'Missing / Latest',
-                  value: '$missingCount',
-                  accent: missingCount > 0
+                  value: '$missingTabCount',
+                  accent: missingTabCount > 0
                       ? Colors.amber.shade400
                       : colors.onSurfaceVariant,
                   onTap: () => _activeTab.value = _CheckerTab.missing,
@@ -484,7 +485,7 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
       ),
       (
         tab: _CheckerTab.missing,
-        label: 'Missing / Latest (${report?.missingExtensionCount ?? 0})',
+        label: 'Missing / Latest (${report?.missingInstallable.length ?? 0})',
         icon: Icons.new_releases_outlined,
       ),
       (
