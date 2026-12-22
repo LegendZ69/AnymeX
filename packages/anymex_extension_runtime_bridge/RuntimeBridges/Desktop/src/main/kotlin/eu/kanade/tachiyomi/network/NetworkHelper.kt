@@ -429,6 +429,29 @@ class NetworkHelper(
                 ),
             )
             .addInterceptor(UncaughtExceptionInterceptor())
+            .addInterceptor(object : Interceptor {
+                private val deadHostMigrations = mapOf(
+                    "kagane.to" to "kagane.org",
+                )
+
+                override fun intercept(chain: Interceptor.Chain): Response {
+                    val request = chain.request()
+                    val oldHost = request.url.host.lowercase(Locale.ROOT)
+                    val newHost = deadHostMigrations[oldHost] ?: return chain.proceed(request)
+                    val newUrl = request.url.newBuilder().host(newHost).build()
+                    val reqBuilder = request.newBuilder().url(newUrl)
+                    for (headerName in listOf("Origin", "Referer", "Host")) {
+                        val headerVal = request.header(headerName)
+                        if (headerVal != null && headerVal.contains(oldHost, ignoreCase = true)) {
+                            reqBuilder.header(
+                                headerName,
+                                headerVal.replace(oldHost, newHost, ignoreCase = true),
+                            )
+                        }
+                    }
+                    return chain.proceed(reqBuilder.build())
+                }
+            })
             .addInterceptor(CloudflareInterceptor(context))
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
             .addInterceptor(object : Interceptor {

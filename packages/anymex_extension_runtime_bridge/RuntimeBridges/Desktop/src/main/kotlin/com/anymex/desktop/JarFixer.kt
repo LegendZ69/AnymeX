@@ -26,7 +26,7 @@ import java.util.jar.JarOutputStream
 
 object JarFixer {
 
-    private const val FIX_MARKER = "META-INF/anymex-jarfixed-v6"
+    private const val FIX_MARKER = "META-INF/anymex-jarfixed-v7"
     private const val GRAPHICS_OK_MARKER = "META-INF/anymex-graphics-v1"
     private const val FILTERS_OK_MARKER = "META-INF/anymex-filters-v2"
 
@@ -229,6 +229,7 @@ object JarFixer {
             }
             fixUniqueErasedFilters(classes, needInit)
             fixBogusInterceptors(classes)
+            fixDeadExtensionDomains(classes)
             fixInterfaceMethodRefs(classes, appLoader)
 
             classes.values.forEach { cn ->
@@ -567,6 +568,54 @@ object JarFixer {
                         }
                     }
                     i++
+                }
+            }
+        }
+    }
+
+    /**
+     * Migrates known dead/retired domains hardcoded in older extension builds
+     * (such as Kagane v1.6.31's dead `kagane.to` domain -> live `kagane.org`)
+     * so installed extensions continue resolving until updated from a newer repo.
+     */
+    private val deadDomainReplacements: List<Pair<String, String>> = listOf(
+        "https://kagane.to" to "https://kagane.org",
+        "http://kagane.to" to "https://kagane.org",
+        "kagane.to" to "kagane.org",
+    )
+
+    private fun fixDeadExtensionDomains(classes: Map<String, ClassNode>) {
+        fun rewrite(value: String): String {
+            var current = value
+            for ((dead, live) in deadDomainReplacements) {
+                if (current.contains(dead)) {
+                    current = current.replace(dead, live)
+                }
+            }
+            return current
+        }
+
+        classes.values.forEach { cn ->
+            cn.fields.forEach { fn ->
+                val v = fn.value
+                if (v is String) {
+                    val rewritten = rewrite(v)
+                    if (rewritten != v) {
+                        fn.value = rewritten
+                    }
+                }
+            }
+            cn.methods.forEach { mn ->
+                val insns = mn.instructions
+                for (i in 0 until insns.size()) {
+                    val insn = insns[i]
+                    if (insn is LdcInsnNode && insn.cst is String) {
+                        val original = insn.cst as String
+                        val rewritten = rewrite(original)
+                        if (rewritten != original) {
+                            insn.cst = rewritten
+                        }
+                    }
                 }
             }
         }

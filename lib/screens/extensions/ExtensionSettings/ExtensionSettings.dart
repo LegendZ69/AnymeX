@@ -35,7 +35,11 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
   }
 
   Future<void> loadPreferences() async {
-    preference.value = await widget.source.methods.getPreference();
+    try {
+      preference.value = await widget.source.methods.getPreference();
+    } catch (_) {
+      preference.value = const [];
+    }
   }
 
   Future<void> _savePreference(SourcePreference pref, dynamic value) async {
@@ -267,12 +271,21 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
     SourcePreference pref,
     ColorScheme theme,
   ) {
-    switch (pref.type) {
-      case 'checkBox':
-        final p = pref.checkBoxPreference!;
+    final type = pref.type?.toLowerCase();
+    switch (type) {
+      case 'checkbox':
+        final p = pref.checkBoxPreference;
+        if (p == null) {
+          return AnymeXTile(
+            title: pref.title ?? pref.key ?? context.l10n.unknownPreference,
+            subtitle: pref.summary ?? context.l10n.toggleSetting,
+            showChevron: false,
+            onTap: () {},
+          );
+        }
         return AnymeXTile.toggle(
-          title: p.title ?? '',
-          subtitle: p.summary ?? context.l10n.toggleSetting,
+          title: p.title ?? pref.title ?? pref.key ?? '',
+          subtitle: p.summary ?? pref.summary ?? context.l10n.toggleSetting,
           value: p.value ?? false,
           onChanged: (v) {
             p.value = v;
@@ -280,10 +293,18 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
           },
         );
       case 'switch':
-        final p = pref.switchPreferenceCompat!;
+        final p = pref.switchPreferenceCompat;
+        if (p == null) {
+          return AnymeXTile(
+            title: pref.title ?? pref.key ?? context.l10n.unknownPreference,
+            subtitle: pref.summary ?? context.l10n.toggleSetting,
+            showChevron: false,
+            onTap: () {},
+          );
+        }
         return AnymeXTile.toggle(
-          title: p.title ?? '',
-          subtitle: p.summary ?? context.l10n.toggleSetting,
+          title: p.title ?? pref.title ?? pref.key ?? '',
+          subtitle: p.summary ?? pref.summary ?? context.l10n.toggleSetting,
           value: p.value ?? false,
           onChanged: (v) {
             p.value = v;
@@ -291,11 +312,21 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
           },
         );
       case 'list':
-        final p = pref.listPreference!;
+        final p = pref.listPreference;
+        if (p == null) {
+          return AnymeXTile(
+            title: pref.title ?? pref.key ?? context.l10n.unknownPreference,
+            subtitle: pref.summary ?? context.l10n.selectOptionLower,
+            showChevron: false,
+            onTap: () {},
+          );
+        }
+        final entries = p.entries ?? const <String>[];
         return AnymeXTile(
-          title: p.title ?? '',
+          title: p.title ?? pref.title ?? pref.key ?? '',
           subtitle: _listPreferenceSubtitle(p),
           onTap: () {
+            if (entries.isEmpty) return;
             int tempIndex = _initialListPreferenceIndex(p);
             showDialog(
               context: context,
@@ -313,10 +344,9 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
                       maxHeight: MediaQuery.sizeOf(context).height * 0.45,
                     ),
                     child: AnymeXTileBuilder<int>(
-                      items: List.generate(
-                          p.entries?.length ?? 0, (index) => index),
+                      items: List.generate(entries.length, (index) => index),
                       selectedItem: tempIndex,
-                      getTitle: (i) => p.entries![i],
+                      getTitle: (i) => entries[i],
                       getSubtitle: (i) => 'Option ${i + 1}',
                       lazy: true,
                       onItemPressed: (i) {
@@ -332,11 +362,21 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
           },
         );
       case 'multi_select':
-        final p = pref.multiSelectListPreference!;
+        final p = pref.multiSelectListPreference;
+        if (p == null) {
+          return AnymeXTile(
+            title: pref.title ?? pref.key ?? context.l10n.unknownPreference,
+            subtitle: pref.summary ?? context.l10n.selectMultiple,
+            showChevron: false,
+            onTap: () {},
+          );
+        }
+        final entries = p.entries ?? const <String>[];
         return AnymeXTile(
-          title: p.title ?? '',
+          title: p.title ?? pref.title ?? pref.key ?? '',
           subtitle: _multiSelectPreferenceSubtitle(p),
           onTap: () {
+            if (entries.isEmpty) return;
             final tempSelectedValues = (p.values ?? []).toSet();
             showDialog(
               context: context,
@@ -352,13 +392,12 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
                       maxHeight: MediaQuery.sizeOf(context).height * 0.45,
                     ),
                     child: AnymeXTileBuilder<int>(
-                      items: List.generate(
-                          p.entries?.length ?? 0, (index) => index),
+                      items: List.generate(entries.length, (index) => index),
                       isSelected: (i) {
                         final val = _multiSelectPreferenceValueAt(p, i);
                         return tempSelectedValues.contains(val);
                       },
-                      getTitle: (i) => p.entries![i],
+                      getTitle: (i) => entries[i],
                       getSubtitle: (i) => 'Option ${i + 1}',
                       lazy: true,
                       onItemPressed: (i) {
@@ -380,10 +419,25 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
           },
         );
       case 'text':
-        final p = pref.editTextPreference!;
+        final p = pref.editTextPreference;
+        if (p == null) {
+          return AnymeXTile(
+            title: pref.title ?? pref.key ?? context.l10n.unknownPreference,
+            subtitle: pref.summary ?? context.l10n.editTextLower,
+            showChevron: false,
+            onTap: () {},
+          );
+        }
+        final subtitleText = (p.summary != null && p.summary!.isNotEmpty)
+            ? p.summary!
+            : (p.value != null && p.value!.isNotEmpty)
+                ? p.value!
+                : (p.text != null && p.text!.isNotEmpty)
+                    ? p.text!
+                    : context.l10n.editTextLower;
         return AnymeXTile(
-          title: p.title ?? '',
-          subtitle: p.value ?? p.text ?? context.l10n.editTextLower,
+          title: p.title ?? pref.title ?? pref.key ?? '',
+          subtitle: subtitleText,
           onTap: () {
             String tempValue = p.value ?? p.text ?? '';
             showDialog(
@@ -398,7 +452,8 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
                 contentWidget: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (p.dialogMessage != null) ...[
+                    if (p.dialogMessage != null &&
+                        p.dialogMessage!.isNotEmpty) ...[
                       AnymeXText(
                         p.dialogMessage!,
                         size: 14,
@@ -406,8 +461,8 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
                       ),
                       const SizedBox(height: 12),
                     ],
-                    TextField(
-                      controller: TextEditingController(text: tempValue),
+                    TextFormField(
+                      initialValue: tempValue,
                       onChanged: (val) => tempValue = val,
                       maxLines: 3,
                       minLines: 1,
@@ -434,11 +489,19 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
           ),
           showChevron: false,
         );
-
+      case 'category':
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: AnymeXText.semiBold(
+            pref.title ?? pref.key ?? '',
+            size: 13,
+            color: theme.primary,
+          ),
+        );
       default:
         return AnymeXTile(
-          title: pref.key ?? context.l10n.unknownPreference,
-          subtitle: context.l10n.unsupportedType(pref.type.toString()),
+          title: pref.title ?? pref.key ?? context.l10n.unknownPreference,
+          subtitle: pref.summary ?? context.l10n.unsupportedType(pref.type.toString()),
           showChevron: false,
           onTap: () {},
         );

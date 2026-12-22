@@ -2,6 +2,8 @@ class SourcePreference {
   int? id;
   String? key;
   String? type;
+  String? title;
+  String? summary;
   CheckBoxPreference? checkBoxPreference;
   SwitchPreferenceCompat? switchPreferenceCompat;
   ListPreference? listPreference;
@@ -12,12 +14,31 @@ class SourcePreference {
     this.id,
     this.key,
     this.type,
+    this.title,
+    this.summary,
     this.checkBoxPreference,
     this.switchPreferenceCompat,
     this.listPreference,
     this.multiSelectListPreference,
     this.editTextPreference,
   });
+
+  static bool? _parseBool(dynamic raw) {
+    if (raw is bool) return raw;
+    if (raw is String) {
+      final lower = raw.trim().toLowerCase();
+      if (lower == 'true') return true;
+      if (lower == 'false') return false;
+    }
+    return null;
+  }
+
+  static List<String>? _parseStringList(dynamic raw) {
+    if (raw is List) {
+      return raw.map((e) => e.toString()).toList();
+    }
+    return null;
+  }
 
   dynamic get value {
     if (checkBoxPreference != null) return checkBoxPreference!.value;
@@ -32,6 +53,8 @@ class SourcePreference {
         'type': type,
         'key': key,
         'id': id,
+        if (title != null) 'title': title,
+        if (summary != null) 'summary': summary,
         if (checkBoxPreference != null)
           'checkBoxPreference': checkBoxPreference!.toJson(),
         if (switchPreferenceCompat != null)
@@ -45,72 +68,84 @@ class SourcePreference {
 
   factory SourcePreference.fromJson(Map<String, dynamic> json) {
     final type = json['type'] as String?;
+    final lowerType = type?.toLowerCase();
     final key = json['key'] as String?;
-    final id = json['id'] as int?;
+    final id = json['id'] is int ? json['id'] as int : int.tryParse(json['id']?.toString() ?? '');
+    final title = json['title']?.toString();
+    final summary = json['summary']?.toString();
 
     return SourcePreference(
       key: key,
       type: type,
       id: id,
-      checkBoxPreference: type == 'checkbox'
+      title: title,
+      summary: summary,
+      checkBoxPreference: lowerType == 'checkbox'
           ? CheckBoxPreference(
-              title: json['title'],
-              summary: json['summary'],
-              value: json['value'],
+              title: title,
+              summary: summary,
+              value: _parseBool(json['value']),
             )
-          : (json['checkBoxPreference'] != null
-              ? CheckBoxPreference.fromJson(json['checkBoxPreference'])
+          : (json['checkBoxPreference'] is Map
+              ? CheckBoxPreference.fromJson(
+                  Map<String, dynamic>.from(json['checkBoxPreference'] as Map))
               : null),
-      switchPreferenceCompat: type == 'switch'
+      switchPreferenceCompat: lowerType == 'switch'
           ? SwitchPreferenceCompat(
-              title: json['title'],
-              summary: json['summary'],
-              value: json['value'],
+              title: title,
+              summary: summary,
+              value: _parseBool(json['value']),
             )
-          : (json['switchPreferenceCompat'] != null
-              ? SwitchPreferenceCompat.fromJson(json['switchPreferenceCompat'])
+          : (json['switchPreferenceCompat'] is Map
+              ? SwitchPreferenceCompat.fromJson(
+                  Map<String, dynamic>.from(json['switchPreferenceCompat'] as Map))
               : null),
-      listPreference: type == 'list'
+      listPreference: lowerType == 'list'
           ? ListPreference(
-              title: json['title'],
-              summary: json['summary'],
-              entries: (json['entries'] as List?)?.cast<String>(),
-              entryValues: (json['entryValues'] as List?)?.cast<String>(),
+              title: title,
+              summary: summary,
+              entries: _parseStringList(json['entries']),
+              entryValues: _parseStringList(json['entryValues']),
               value: json['value']?.toString(),
             )
-          : (json['listPreference'] != null
-              ? ListPreference.fromJson(json['listPreference'])
+          : (json['listPreference'] is Map
+              ? ListPreference.fromJson(
+                  Map<String, dynamic>.from(json['listPreference'] as Map))
               : null),
-      multiSelectListPreference: type == 'multi_select'
+      multiSelectListPreference: lowerType == 'multi_select'
           ? MultiSelectListPreference(
-              title: json['title'],
-              summary: json['summary'],
-              entries: (json['entries'] as List?)?.cast<String>(),
-              entryValues: (json['entryValues'] as List?)?.cast<String>(),
-              values: (json['value'] is List) 
-                  ? (json['value'] as List).map((e) => e.toString()).toList() 
-                  : (json['values'] is List) ? (json['values'] as List).map((e) => e.toString()).toList() : null,
+              title: title,
+              summary: summary,
+              entries: _parseStringList(json['entries']),
+              entryValues: _parseStringList(json['entryValues']),
+              values: _parseStringList(json['value']) ??
+                  _parseStringList(json['values']),
             )
-          : (json['multiSelectListPreference'] != null
+          : (json['multiSelectListPreference'] is Map
               ? MultiSelectListPreference.fromJson(
-                  json['multiSelectListPreference'])
+                  Map<String, dynamic>.from(
+                      json['multiSelectListPreference'] as Map))
               : null),
-      editTextPreference: type == 'text'
+      editTextPreference: lowerType == 'text'
           ? EditTextPreference(
-              title: json['title'],
-              summary: json['summary'],
+              title: title,
+              summary: summary,
               value: json['value']?.toString(),
+              text: json['text']?.toString() ?? json['value']?.toString(),
+              dialogTitle: json['dialogTitle']?.toString(),
+              dialogMessage: json['dialogMessage']?.toString(),
             )
-          : (json['editTextPreference'] != null
-              ? EditTextPreference.fromJson(json['editTextPreference'])
+          : (json['editTextPreference'] is Map
+              ? EditTextPreference.fromJson(
+                  Map<String, dynamic>.from(json['editTextPreference'] as Map))
               : null),
     );
   }
 
   factory SourcePreference.fromAniyomiDesktopJson(Map<String, dynamic> json) {
     var pref = SourcePreference.fromJson(json);
-    if (pref.type == 'list' && json['value'] != null) {
-      final entryValues = (json['entryValues'] as List?)?.cast<String>();
+    if (pref.type?.toLowerCase() == 'list' && json['value'] != null) {
+      final entryValues = _parseStringList(json['entryValues']);
       final value = json['value']?.toString();
 
       if (value != null && entryValues != null) {

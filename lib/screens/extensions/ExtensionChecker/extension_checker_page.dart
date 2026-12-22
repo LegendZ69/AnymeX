@@ -542,7 +542,7 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
         scrollPadding: const EdgeInsets.symmetric(horizontal: 16),
         items: [
           PillItem(
-            label: 'All 3 Indexes',
+            label: 'All ${CuratedSourceId.values.length} Indexes',
             isSelected: _sourceFilter.value == null,
             onTap: () => _sourceFilter.value = null,
           ),
@@ -590,7 +590,7 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
         icon: Icons.fact_check_outlined,
         title: _controller.lastError.value ?? 'Ready to check extensions',
         subtitle:
-            'Tap Refresh to inspect EverythingMoe Raws, FMHY ★ Manga, mirrors, and your installed extensions.',
+            "Tap Refresh to inspect EverythingMoe Raws, FMHY, Clara's Guide, Wotaku, JustIndex, mirrors, and your installed extensions.",
         actionLabel: 'Check Now',
         onAction: () => unawaited(_controller.runCheck(refreshRepos: true)),
       );

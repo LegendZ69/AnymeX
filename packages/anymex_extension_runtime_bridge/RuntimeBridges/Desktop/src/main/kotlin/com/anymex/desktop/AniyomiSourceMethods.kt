@@ -1151,6 +1151,7 @@ object AniyomiSourceMethods {
                         is SwitchPreferenceCompat -> "switch"
                         is EditTextPreference -> "text"
                         is CheckBoxPreference -> "checkBox"
+                        is PreferenceCategory -> "category"
                         else -> "other"
                     },
                     "value" to when (p) {

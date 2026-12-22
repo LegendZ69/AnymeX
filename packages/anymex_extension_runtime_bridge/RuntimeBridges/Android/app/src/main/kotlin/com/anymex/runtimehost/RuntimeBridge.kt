@@ -955,6 +955,7 @@ object RuntimeBridge {
                         is androidx.preference.SwitchPreferenceCompat -> "switch"
                         is androidx.preference.EditTextPreference -> "text"
                         is androidx.preference.CheckBoxPreference -> "checkbox"
+                        is androidx.preference.PreferenceCategory -> "category"
                         else -> "other"
                     },
                     "value" to when (p) {

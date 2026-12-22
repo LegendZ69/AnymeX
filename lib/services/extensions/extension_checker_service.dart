@@ -526,9 +526,21 @@ class ExtensionCheckerController extends GetxController {
           path: 'docs/reading.md',
           isFmhy: true,
         ),
+        (
+          slug: 'fmhy/edit',
+          label: 'FMHY Non-English (Manga & 読書)',
+          path: 'docs/non-english.md',
+          isFmhy: true,
+        ),
+        (
+          slug: 'wotakumoe/Wotaku',
+          label: 'Wotaku Wiki (Websites)',
+          path: 'src/content/websites.md',
+          isFmhy: false,
+        ),
       ];
 
-      final seenSlugs = <String>{'fmhy/edit'};
+      final seenSlugs = <String>{'fmhy/edit', 'wotakumoe/wotaku'};
       for (final slug in _extractConfiguredGitHubRepoSlugs()) {
         if (seenSlugs.add(slug.toLowerCase())) {
           targets.add((slug: slug, label: slug, path: null, isFmhy: false));
@@ -536,7 +548,7 @@ class ExtensionCheckerController extends GetxController {
       }
 
       final fetched = await Future.wait(
-        targets.take(6).map((t) => _fetchRepoCommits(t)),
+        targets.take(8).map((t) => _fetchRepoCommits(t)),
       );
       final combined = fetched.expand((list) => list).toList()
         ..sort((a, b) => b.date.compareTo(a.date));
@@ -568,14 +580,15 @@ class ExtensionCheckerController extends GetxController {
       final files = decoded['files'];
       if (files is! List) return null;
       for (final file in files.whereType<Map>()) {
-        if (file['filename']?.toString() == 'docs/reading.md') {
+        final filename = file['filename']?.toString() ?? '';
+        if (filename == 'docs/reading.md' || filename == 'docs/non-english.md') {
           final patch = file['patch']?.toString() ?? '';
           final extracted = _extractMangaLinesFromPatch(patch);
           fmhyDiffCache[sha] = extracted;
           return extracted;
         }
       }
-      const fallback = 'No diff lines found for docs/reading.md in this commit.';
+      const fallback = 'No diff lines found for FMHY reading/non-english docs in this commit.';
       fmhyDiffCache[sha] = fallback;
       return fallback;
     } catch (e) {
@@ -736,11 +749,16 @@ class ExtensionCheckerController extends GetxController {
       return utf8.decode(res.bodyBytes, allowMalformed: true);
     }
 
-    // Fetch EverythingMoe main.json + manga HTML + manhwa HTML + FMHY in parallel.
+    // Fetch all curated indexes in parallel.
     Map<String, dynamic> mainJson = const {};
     String? emMangaHtml;
     String? emManhwaHtml;
     List<CuratedSiteEntry> fmhyEntries = const [];
+    List<CuratedSiteEntry> fmhyNonEnglishMangaEntries = const [];
+    List<CuratedSiteEntry> fmhyNonEnglishJpEntries = const [];
+    List<CuratedSiteEntry> clarasGuideEntries = const [];
+    List<CuratedSiteEntry> wotakuEntries = const [];
+    List<CuratedSiteEntry> justIndexEntries = const [];
 
     await Future.wait([
       () async {
@@ -794,6 +812,117 @@ class ExtensionCheckerController extends GetxController {
           }
         }
       }(),
+      () async {
+        try {
+          final md = await getText(
+            'https://raw.githubusercontent.com/fmhy/edit/main/docs/non-english.md',
+          );
+          fmhyNonEnglishMangaEntries = parseFmhySectionMarkdown(
+            markdown: md,
+            targetHeading: 'Manga',
+            sourceId: CuratedSourceId.fmhyNonEnglishManga,
+          );
+          fmhyNonEnglishJpEntries = parseFmhySectionMarkdown(
+            markdown: md,
+            targetHeading: 'Reading / 読書',
+            sourceId: CuratedSourceId.fmhyNonEnglishJapaneseReading,
+          );
+          if (fmhyNonEnglishMangaEntries.isEmpty ||
+              fmhyNonEnglishJpEntries.isEmpty) {
+            final html = await getText('https://fmhy.pages.dev/non-english');
+            if (fmhyNonEnglishMangaEntries.isEmpty) {
+              fmhyNonEnglishMangaEntries = parseFmhySectionHtml(
+                html: html,
+                headingIds: const ['manga'],
+                sourceId: CuratedSourceId.fmhyNonEnglishManga,
+              );
+            }
+            if (fmhyNonEnglishJpEntries.isEmpty) {
+              fmhyNonEnglishJpEntries = parseFmhySectionHtml(
+                html: html,
+                headingIds: const ['reading-読書', 'reading-%E8%AA%AD%E6%9B%B8'],
+                sourceId: CuratedSourceId.fmhyNonEnglishJapaneseReading,
+              );
+            }
+          }
+        } catch (mdError) {
+          try {
+            final html = await getText('https://fmhy.pages.dev/non-english');
+            fmhyNonEnglishMangaEntries = parseFmhySectionHtml(
+              html: html,
+              headingIds: const ['manga'],
+              sourceId: CuratedSourceId.fmhyNonEnglishManga,
+            );
+            fmhyNonEnglishJpEntries = parseFmhySectionHtml(
+              html: html,
+              headingIds: const ['reading-読書', 'reading-%E8%AA%AD%E6%9B%B8'],
+              sourceId: CuratedSourceId.fmhyNonEnglishJapaneseReading,
+            );
+          } catch (htmlError) {
+            final msg = 'Markdown: $mdError | HTML: $htmlError';
+            errors[CuratedSourceId.fmhyNonEnglishManga] = msg;
+            errors[CuratedSourceId.fmhyNonEnglishJapaneseReading] = msg;
+          }
+        }
+        if (fmhyNonEnglishMangaEntries.isEmpty &&
+            !errors.containsKey(CuratedSourceId.fmhyNonEnglishManga)) {
+          errors[CuratedSourceId.fmhyNonEnglishManga] =
+              'No entries parsed from FMHY non-english #manga';
+        }
+        if (fmhyNonEnglishJpEntries.isEmpty &&
+            !errors.containsKey(CuratedSourceId.fmhyNonEnglishJapaneseReading)) {
+          errors[CuratedSourceId.fmhyNonEnglishJapaneseReading] =
+              'No entries parsed from FMHY non-english #reading-読書';
+        }
+      }(),
+      () async {
+        try {
+          final html = await getText(
+            'https://clarasguide.valeena.workers.dev/Guides/rawmangaz/',
+          );
+          clarasGuideEntries = parseClarasGuideRawMangazHtml(html);
+          if (clarasGuideEntries.isEmpty) {
+            errors[CuratedSourceId.clarasGuideRawMangaz] =
+                "No entries parsed from Clara's Guide rawmangaz";
+          }
+        } catch (e) {
+          errors[CuratedSourceId.clarasGuideRawMangaz] = e.toString();
+        }
+      }(),
+      () async {
+        try {
+          final md = await getText(
+            'https://raw.githubusercontent.com/wotakumoe/Wotaku/main/src/content/websites.md',
+          );
+          wotakuEntries = parseWotakuMangaMarkdown(md);
+          if (wotakuEntries.isEmpty) {
+            throw const FormatException('No entries parsed from Wotaku markdown');
+          }
+        } catch (mdError) {
+          try {
+            final html = await getText('https://wotaku.wiki/websites');
+            wotakuEntries = parseWotakuMangaHtml(html);
+            if (wotakuEntries.isEmpty) {
+              errors[CuratedSourceId.wotakuManga] = mdError.toString();
+            }
+          } catch (htmlError) {
+            errors[CuratedSourceId.wotakuManga] =
+                'Markdown: $mdError | HTML: $htmlError';
+          }
+        }
+      }(),
+      () async {
+        try {
+          final html = await getText('https://justindex.cc/section/manga');
+          justIndexEntries = parseJustIndexMangaHtml(html);
+          if (justIndexEntries.isEmpty) {
+            errors[CuratedSourceId.justIndexManga] =
+                'No entries parsed from JustIndex /section/manga';
+          }
+        } catch (e) {
+          errors[CuratedSourceId.justIndexManga] = e.toString();
+        }
+      }(),
     ]);
 
     final entries = <CuratedSiteEntry>[];
@@ -818,6 +947,11 @@ class ExtensionCheckerController extends GetxController {
       );
     }
     entries.addAll(fmhyEntries);
+    entries.addAll(fmhyNonEnglishMangaEntries);
+    entries.addAll(fmhyNonEnglishJpEntries);
+    entries.addAll(clarasGuideEntries);
+    entries.addAll(wotakuEntries);
+    entries.addAll(justIndexEntries);
 
     return (entries: entries, errors: errors);
   }

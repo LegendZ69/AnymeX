@@ -19,12 +19,13 @@ class DefaultMihonExtensionMeta {
 }
 
 class DefaultMihonReposSeeder {
-  static const String _seedKey = 'better_anymex_seeded_mihon_repos_v1';
+  static const String _seedKey = 'better_anymex_seeded_mihon_repos_v2';
 
   static const List<String> defaultMangaRepos = [
     'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb',
     'https://raw.githubusercontent.com/mojuru/cursed-manga-repo/repo/index.pb',
     'https://raw.githubusercontent.com/FelipeGFA/extensoes/refs/heads/repo/index.pb',
+    'https://raw.githubusercontent.com/itsme-arty/its-me-extensions-repo/main/repo/index.min.json',
     'https://raw.githubusercontent.com/LittleSurvival/copymanga-copy20/repo/index.min.json',
     'https://raw.githubusercontent.com/Kareadita/tach-extension/repo/index.min.json',
     'https://raw.githubusercontent.com/Suwayomi/tachiyomi-extension/repo/index.pb',

@@ -1,5 +1,6 @@
 package android.webkit;
 
+import android.content.Context;
 import com.anymex.desktop.DesktopWebViewBridge;
 import eu.kanade.tachiyomi.network.NetworkHelper;
 
@@ -10,6 +11,10 @@ public class WebSettings {
     private boolean blockNetworkLoads = false;
     private int textZoom = 100;
     private boolean safeBrowsingEnabled = false;
+
+    public static String getDefaultUserAgent(Context context) {
+        return NetworkHelper.Companion.defaultUserAgentProvider();
+    }
 
     public WebSettings() {
         this(null);

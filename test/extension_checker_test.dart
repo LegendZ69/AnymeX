@@ -733,4 +733,143 @@ void main() {
       },
     );
   });
+
+  group('Additional curated list parsers', () {
+    test('parseFmhySectionMarkdown parses non-english #manga and #reading-読書', () {
+      const sampleMd = '''
+# ► Chinese / 中文
+
+## ▷ Manga
+
+* [AC.QQ](https://ac.qq.com/) - Manga
+* [DM5](https://www.dm5.com/), [2](https://tel.1kkk.com/) - Manga / Manhua
+
+## ▷ Other
+
+* [Ignored](https://ignored.example/)
+
+# ► Japanese / 日本語
+
+## ▷ Reading / 読書
+
+* 🌐 **[Rawmangaz](https://clarasguide.valeena.workers.dev/Guides/rawmangaz/)** or **[EverythingMoe Raws](https://everythingmoe.com/section/manga?filter=Raws)** - List of Raw Manga Sites
+* [DLRaw](https://dlraw.app/), [2](https://manga-zip.my/), [3](https://manga-zip.is/) - Manga
+* [Rawkuma](https://rawkuma.com/) - Manga
+
+## ▷ Next
+''';
+
+      final zh = parseFmhySectionMarkdown(
+        markdown: sampleMd,
+        targetHeading: 'Manga',
+        sourceId: CuratedSourceId.fmhyNonEnglishManga,
+      );
+      expect(zh.length, 2);
+      expect(zh[0].name, 'AC.QQ');
+      expect(zh[0].primaryUrl, 'https://ac.qq.com/');
+      expect(zh[1].name, 'DM5');
+      expect(zh[1].activeMirrors.map((m) => m.url), ['https://tel.1kkk.com/']);
+
+      final jp = parseFmhySectionMarkdown(
+        markdown: sampleMd,
+        targetHeading: 'Reading / 読書',
+        sourceId: CuratedSourceId.fmhyNonEnglishJapaneseReading,
+      );
+      expect(jp.length, 2);
+      expect(jp[0].name, 'DLRaw');
+      expect(jp[0].activeMirrors.length, 2);
+      expect(jp[1].name, 'Rawkuma');
+    });
+
+    test('parseClarasGuideRawMangazHtml groups Manga-Zip family and stops at credits', () {
+      const sampleHtml = '''
+<html><body><main>
+  <h3 id="manga-zip-family">Manga-Zip Family</h3>
+  <ul>
+    <li><strong><a href="https://manga-zip.is">Manga-Zip.is</a></strong></li>
+    <li><a href="https://manga-zip.info">Manga-Zip.info</a></li>
+    <li><a href="https://manga-zip.to">Manga-Zip.to</a></li>
+  </ul>
+  <h3 id="individual-sites">Individual Sites</h3>
+  <ul>
+    <li><strong><a href="https://rawkuma.com">Rawkuma.com</a></strong></li>
+    <li><strong><a href="https://rawsakura.org">Rawsakura.org</a></strong></li>
+  </ul>
+  <h2 id="credits">Credits</h2>
+  <ul><li><a href="https://notbyai.fyi">Not By AI</a></li></ul>
+</main></body></html>
+''';
+      final parsed = parseClarasGuideRawMangazHtml(sampleHtml);
+      expect(parsed.length, 3);
+      expect(parsed[0].name, 'Manga-Zip');
+      expect(parsed[0].primaryUrl, 'https://manga-zip.is');
+      expect(parsed[0].activeMirrors.map((m) => m.url), [
+        'https://manga-zip.info',
+        'https://manga-zip.to',
+      ]);
+      expect(parsed[1].name, 'Rawkuma.com');
+      expect(parsed[2].name, 'Rawsakura.org');
+    });
+
+    test('parseWotakuMangaMarkdown parses Online and Legal tabs with mirrors', () {
+      const sampleMd = '''
+## Manga
+
+::: tabs
+
+== Online
+
+| Websites | Library |
+|----------|---------|
+| [MangaDot](https://mangadot.net/) [:alt:](https://mangadot.to/) ==MangaDot== | ==l:mangadotnet== |
+| [Comix](https://comix.li/) ==m:https://comix.name/== ==Comix== | ==l:comix== |
+
+== Download
+
+- [Nyaa](https://nyaa.si/)
+
+== Legal
+
+| Category | Websites | Payment |
+| :--- | :--- | :--- |
+| **Chapter** | [Manga Plus](https://mangaplus.shueisha.co.jp/) | :free: |
+
+<collapsible title="Manhwa/hua">
+| Websites | Payment |
+| :--- | :--- |
+| [Webtoon](https://www.webtoons.com/en/) | :free: |
+</collapsible>
+
+## Anime
+''';
+      final parsed = parseWotakuMangaMarkdown(sampleMd);
+      expect(parsed.length, 4);
+      expect(parsed[0].name, 'MangaDot');
+      expect(parsed[0].activeMirrors.map((m) => m.url), ['https://mangadot.to/']);
+      expect(parsed[1].name, 'Comix');
+      expect(parsed[1].activeMirrors.map((m) => m.url), ['https://comix.name/']);
+      expect(parsed[2].name, 'Manga Plus');
+      expect(parsed[2].note, 'Legal');
+      expect(parsed[3].name, 'Webtoon');
+      expect(parsed[3].note, 'Legal · Manhwa/hua');
+    });
+
+    test('parseJustIndexMangaHtml parses active entries and skips graveyard', () {
+      const sampleHtml = r'''
+<html><body><script>
+self.__next_f.push([1,"{\"entries\":[{\"id\":815,\"slug\":\"mangaball\",\"name\":\"MangaBall\",\"host\":\"mangaball.com\",\"stamp\":\"1796099848\",\"category_slug\":\"manga\",\"official\":false,\"graveyard\":null},{\"id\":820,\"slug\":\"kagane\",\"name\":\"Kagane\",\"host\":\"kagane.moe\",\"stamp\":\"1797606160\",\"category_slug\":\"manga\",\"official\":false,\"graveyard\":null}],\"graveyard\":[{\"id\":877,\"slug\":\"bato-to\",\"name\":\"Bato.to\",\"host\":\"bato.to\",\"category_slug\":\"manga\",\"graveyard\":{\"date\":\"2026-01-18\"}}]}"])
+</script></body></html>
+''';
+      final parsed = parseJustIndexMangaHtml(sampleHtml);
+      expect(parsed.length, 2);
+      expect(parsed[0].name, 'MangaBall');
+      expect(parsed[0].primaryUrl, 'https://mangaball.com');
+      expect(
+        parsed[0].iconUrl,
+        'https://justindex.cc/api/icon/mangaball?v=1796099848',
+      );
+      expect(parsed[1].name, 'Kagane');
+      expect(parsed[1].primaryUrl, 'https://kagane.moe');
+    });
+  });
 }

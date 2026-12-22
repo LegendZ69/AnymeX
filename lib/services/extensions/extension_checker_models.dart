@@ -3,24 +3,46 @@ import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.
 enum CuratedSourceId {
   everythingMoeMangaRaws,
   everythingMoeManhwaRaws,
-  fmhyMangaStars;
+  fmhyMangaStars,
+  fmhyNonEnglishManga,
+  fmhyNonEnglishJapaneseReading,
+  clarasGuideRawMangaz,
+  wotakuManga,
+  justIndexManga;
 
   String get id => switch (this) {
         CuratedSourceId.everythingMoeMangaRaws => 'everythingmoe_manga_raws',
         CuratedSourceId.everythingMoeManhwaRaws => 'everythingmoe_manhwa_raws',
         CuratedSourceId.fmhyMangaStars => 'fmhy_manga_stars',
+        CuratedSourceId.fmhyNonEnglishManga => 'fmhy_non_english_manga',
+        CuratedSourceId.fmhyNonEnglishJapaneseReading =>
+          'fmhy_non_english_japanese_reading',
+        CuratedSourceId.clarasGuideRawMangaz => 'claras_guide_rawmangaz',
+        CuratedSourceId.wotakuManga => 'wotaku_manga',
+        CuratedSourceId.justIndexManga => 'justindex_manga',
       };
 
   String get label => switch (this) {
         CuratedSourceId.everythingMoeMangaRaws => 'EverythingMoe Manga (Raws)',
         CuratedSourceId.everythingMoeManhwaRaws => 'EverythingMoe Manhwa (Raws)',
         CuratedSourceId.fmhyMangaStars => 'FMHY Manga (★ Stars)',
+        CuratedSourceId.fmhyNonEnglishManga => 'FMHY Non-English (Chinese Manga)',
+        CuratedSourceId.fmhyNonEnglishJapaneseReading =>
+          'FMHY Non-English (JP Reading / 読書)',
+        CuratedSourceId.clarasGuideRawMangaz => "Clara's Guide (Raw Manga)",
+        CuratedSourceId.wotakuManga => 'Wotaku Wiki (Manga)',
+        CuratedSourceId.justIndexManga => 'JustIndex (Manga)',
       };
 
   String get shortLabel => switch (this) {
         CuratedSourceId.everythingMoeMangaRaws => 'EM Manga Raws',
         CuratedSourceId.everythingMoeManhwaRaws => 'EM Manhwa Raws',
         CuratedSourceId.fmhyMangaStars => 'FMHY ★ Manga',
+        CuratedSourceId.fmhyNonEnglishManga => 'FMHY ZH Manga',
+        CuratedSourceId.fmhyNonEnglishJapaneseReading => 'FMHY JP 読書',
+        CuratedSourceId.clarasGuideRawMangaz => "Clara's Raws",
+        CuratedSourceId.wotakuManga => 'Wotaku Manga',
+        CuratedSourceId.justIndexManga => 'JustIndex',
       };
 
   String get sourceUrl => switch (this) {
@@ -30,6 +52,16 @@ enum CuratedSourceId {
           'https://everythingmoe.com/section/manhwa?filter=Raws',
         CuratedSourceId.fmhyMangaStars =>
           'https://fmhy.pages.dev/reading#manga',
+        CuratedSourceId.fmhyNonEnglishManga =>
+          'https://fmhy.pages.dev/non-english#manga',
+        CuratedSourceId.fmhyNonEnglishJapaneseReading =>
+          'https://fmhy.pages.dev/non-english#reading-%E8%AA%AD%E6%9B%B8',
+        CuratedSourceId.clarasGuideRawMangaz =>
+          'https://clarasguide.valeena.workers.dev/Guides/rawmangaz/',
+        CuratedSourceId.wotakuManga =>
+          'https://wotaku.wiki/websites#manga',
+        CuratedSourceId.justIndexManga =>
+          'https://justindex.cc/section/manga',
       };
 
   static CuratedSourceId? fromId(String? raw) {
