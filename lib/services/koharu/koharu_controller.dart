@@ -98,6 +98,7 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && settings.value.enabled) {
       probeLocksNow();
+      unawaited(refreshConfig());
     }
   }
 
@@ -201,6 +202,21 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
     return native.scanProjects(dir);
   }
 
+  Future<void> refreshConfig() async {
+    final cfg = settings.value;
+    if (!cfg.enabled) return;
+    try {
+      final configInfo =
+          await metadataReader.readConfigToml(cfg.resolvedConfigTomlPath);
+      appConfig.value = configInfo;
+      if (configInfo.fontFamilies.isNotEmpty) {
+        unawaited(KoharuFontLoader.ensureFontsLoaded(configInfo.fontFamilies));
+      }
+    } catch (e) {
+      Logger.w('KoharuController.refreshConfig failed: $e', 'KOHARU');
+    }
+  }
+
   void _stopWatching() {
     for (final sub in _watchers) {
       sub.cancel();
@@ -217,20 +233,33 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
     final cfg = settings.value;
     if (!cfg.enabled || !cfg.autoWatchDisk) return;
 
-    for (final dirPath in [
+    final configPath = cfg.resolvedConfigTomlPath;
+    final configDir = configPath.isNotEmpty ? p.dirname(configPath) : '';
+    final watchedDirs = <String>{
       cfg.resolvedProjectsDirectory,
       cfg.resolvedAppSupportDirectory,
-    ]) {
+      if (configDir.isNotEmpty) configDir,
+    };
+
+    for (final dirPath in watchedDirs) {
       final dir = Directory(dirPath);
       if (!dir.existsSync()) continue;
+      final isConfigDirOnly = dirPath == configDir &&
+          dirPath != cfg.resolvedProjectsDirectory &&
+          dirPath != cfg.resolvedAppSupportDirectory;
       try {
-        final sub = dir.watch(recursive: true).listen((event) {
+        final sub = dir.watch(recursive: !isConfigDirOnly).listen((event) {
           final lower = event.path.toLowerCase();
-          if (lower.endsWith('.khr') ||
-              lower.endsWith('.khr-wal') ||
-              lower.endsWith('.khrproj') ||
-              lower.endsWith('.json') ||
-              lower.endsWith('project.lock')) {
+          if (lower.endsWith('config.toml')) {
+            unawaited(refreshConfig());
+            return;
+          }
+          if (!isConfigDirOnly &&
+              (lower.endsWith('.khr') ||
+                  lower.endsWith('.khr-wal') ||
+                  lower.endsWith('.khrproj') ||
+                  lower.endsWith('.json') ||
+                  lower.endsWith('project.lock'))) {
             _scheduleRefresh();
           }
         }, onError: (_) {});

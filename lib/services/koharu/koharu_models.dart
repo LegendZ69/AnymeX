@@ -286,7 +286,7 @@ class KoharuSettings {
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
 }
 
-/// Summary of `~/.koharu/config.toml` relevant to Mangayomi.
+/// Summary of `~/.koharu/config.toml` relevant to AnymeX.
 class KoharuAppConfigInfo {
   const KoharuAppConfigInfo({
     this.translationProvider,
@@ -311,6 +311,40 @@ class KoharuAppConfigInfo {
   final String? batching;
   final int? pagesPerRequest;
   final int? parallelRequests;
+
+  static const Map<String, String> _detectorNames = {
+    'koharu-layout-highres': 'Koharu Layout HighRes',
+  };
+
+  static const Map<String, String> _recognizerNames = {
+    'hayai-ocr': 'Hayai OCR',
+    'manga-ocr-ar': 'Manga OCR AR',
+    'baberu-ocr': 'Baberu OCR',
+  };
+
+  static const Map<String, String> _inpainterNames = {
+    'lama': 'LaMa',
+    'flux3-klein': 'FLUX.3 Klein',
+    'qwen-image': 'Qwen-Image 2.1 Turbo',
+    'qwen-image-uncensored': 'Qwen-Image 2.1 Uncensored',
+    'ideogram-4.6': 'Ideogram 4.6 dev',
+  };
+
+  String? get detectionDisplayLabel =>
+      _formatModelLabel(detectionModel, _detectorNames);
+
+  String? get ocrDisplayLabel =>
+      _formatModelLabel(ocrModel, _recognizerNames);
+
+  String? get inpaintingDisplayLabel =>
+      _formatModelLabel(inpaintingModel, _inpainterNames);
+
+  static String? _formatModelLabel(String? id, Map<String, String> names) {
+    final trimmed = id?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    final friendly = names[trimmed];
+    return friendly != null ? '$friendly ($trimmed)' : trimmed;
+  }
 }
 
 class KoharuExportRecord {

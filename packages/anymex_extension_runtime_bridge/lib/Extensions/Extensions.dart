@@ -324,8 +324,14 @@ abstract class Extension {
   }
 
   int compareVersions(String v1, String v2) {
-    final a = v1.split('.').map(int.tryParse).toList();
-    final b = v2.split('.').map(int.tryParse).toList();
+    final clean1 = v1.toLowerCase().replaceAll(RegExp(r'[^0-9.]'), '');
+    final clean2 = v2.toLowerCase().replaceAll(RegExp(r'[^0-9.]'), '');
+    if (clean1.isEmpty && clean2.isEmpty) return 0;
+    if (clean1.isEmpty) return -1;
+    if (clean2.isEmpty) return 1;
+
+    final a = clean1.split('.').map(int.tryParse).toList();
+    final b = clean2.split('.').map(int.tryParse).toList();
 
     for (int i = 0; i < a.length || i < b.length; i++) {
       final n1 = i < a.length ? a[i] ?? 0 : 0;

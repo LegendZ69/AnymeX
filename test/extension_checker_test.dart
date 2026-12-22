@@ -1,9 +1,14 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:anymex/services/extensions/curated_lists_parser.dart';
 import 'package:anymex/services/extensions/extension_checker_models.dart';
 import 'package:anymex/services/extensions/extension_matcher_engine.dart';
 import 'package:anymex_extension_runtime_bridge/Services/Aniyomi/Models/Source.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
+import 'package:archive/archive_io.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   group('CuratedListsParser', () {
@@ -356,5 +361,99 @@ void main() {
         );
       },
     );
+  });
+
+  group('DesktopAniyomiExtensions version & multi-repo resolution', () {
+    test('embedded JAR version overrides stale higher KV cached version', () {
+      expect(
+        DesktopAniyomiExtensions.resolveInstalledVersion(
+          rawVersion: '1.6.60',
+          embeddedJarVersion: '1.6.60',
+          savedVersion: '1.6.70',
+        ),
+        '1.6.60',
+      );
+      // Legacy JAR with default 1.0.0 and no embedded JSON still falls back to KV.
+      expect(
+        DesktopAniyomiExtensions.resolveInstalledVersion(
+          rawVersion: '1.0.0',
+          embeddedJarVersion: null,
+          savedVersion: '1.6.70',
+        ),
+        '1.6.70',
+      );
+      // Real BuildConfig version overrides stale KV when embedded JSON is absent.
+      expect(
+        DesktopAniyomiExtensions.resolveInstalledVersion(
+          rawVersion: '1.6.60',
+          embeddedJarVersion: null,
+          savedVersion: '1.6.70',
+        ),
+        '1.6.60',
+      );
+    });
+
+    test('pickHighestVersionRepoMatch selects highest version across repos regardless of order', () {
+      final olderRepoEntry = ASource(
+        id: '6573506892686767219',
+        pkgName: 'eu.kanade.tachiyomi.extension.en.dragontea',
+        name: 'DragonTea',
+        lang: 'en',
+        version: '1.6.60',
+        apkName: 'tachiyomi-en.dragontea-v1.6.60.apk',
+        repo: 'https://raw.githubusercontent.com/FelipeGFA/extensoes/refs/heads/repo/index.pb',
+        itemType: ItemType.manga,
+      );
+      final newerRepoEntry = ASource(
+        id: '6573506892686767219',
+        pkgName: 'eu.kanade.tachiyomi.extension.en.dragontea',
+        name: 'DragonTea',
+        lang: 'en',
+        version: '1.6.70',
+        apkName: 'tachiyomi-en.dragontea-v1.6.70.apk',
+        repo: 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb',
+        itemType: ItemType.manga,
+      );
+
+      final pickedOlderFirst = DesktopAniyomiExtensions.pickHighestVersionRepoMatch(
+        [olderRepoEntry, newerRepoEntry],
+        pkgName: 'eu.kanade.tachiyomi.extension.en.dragontea',
+        requireApkUrl: true,
+      );
+      expect(pickedOlderFirst?.version, '1.6.70');
+      expect(pickedOlderFirst?.repo, contains('keiyoushi'));
+
+      final pickedNewerFirst = DesktopAniyomiExtensions.pickHighestVersionRepoMatch(
+        [newerRepoEntry, olderRepoEntry],
+        pkgName: 'eu.kanade.tachiyomi.extension.en.dragontea',
+        requireApkUrl: true,
+      );
+      expect(pickedNewerFirst?.version, '1.6.70');
+      expect(pickedNewerFirst?.repo, contains('keiyoushi'));
+    });
+
+    test('readEmbeddedJarMeta reads pkgName and versionName from JAR archive', () async {
+      final tmp = await Directory.systemTemp.createTemp('anymex_jar_meta_');
+      addTearDown(() async {
+        if (await tmp.exists()) await tmp.delete(recursive: true);
+      });
+
+      final jarFile = File(p.join(tmp.path, 'dragontea.jar'));
+      final archive = Archive();
+      final metaBytes = utf8.encode(
+        jsonEncode({
+          'pkgName': 'eu.kanade.tachiyomi.extension.en.dragontea',
+          'versionName': '1.6.60',
+        }),
+      );
+      archive.addFile(
+        ArchiveFile('META-INF/anymex-extension.json', metaBytes.length, metaBytes),
+      );
+      await jarFile.writeAsBytes(ZipEncoder().encode(archive));
+
+      final meta = DesktopAniyomiExtensions.readEmbeddedJarMeta(jarFile);
+      expect(meta?.pkgName, 'eu.kanade.tachiyomi.extension.en.dragontea');
+      expect(meta?.versionName, '1.6.60');
+    });
   });
 }

@@ -7,8 +7,19 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
-class KoharuSettingsPage extends StatelessWidget {
+class KoharuSettingsPage extends StatefulWidget {
   const KoharuSettingsPage({super.key});
+
+  @override
+  State<KoharuSettingsPage> createState() => _KoharuSettingsPageState();
+}
+
+class _KoharuSettingsPageState extends State<KoharuSettingsPage> {
+  @override
+  void initState() {
+    super.initState();
+    KoharuController.to.refreshConfig();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -298,9 +309,9 @@ class KoharuSettingsPage extends StatelessWidget {
                       _kv('Provider', cfg.translationProvider),
                       _kv('Model', cfg.translationModel),
                       _kv('Target Language', cfg.targetLanguage),
-                      _kv('Detector', cfg.detectionModel),
-                      _kv('OCR', cfg.ocrModel),
-                      _kv('Inpainting', cfg.inpaintingModel),
+                      _kv('Detector', cfg.detectionDisplayLabel),
+                      _kv('Recognizer (OCR)', cfg.ocrDisplayLabel),
+                      _kv('Inpainting', cfg.inpaintingDisplayLabel),
                       _kv('Fonts', cfg.fontFamilies.join(', ')),
                     ],
                   ),

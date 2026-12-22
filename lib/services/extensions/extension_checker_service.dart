@@ -133,9 +133,12 @@ class ExtensionCheckerController extends GetxController {
           : 'Fetching curated lists…';
 
       final repoFuture = refreshRepos
-          ? sourceController.fetchRepos().catchError((Object e) {
-              Logger.w('ExtensionChecker: repo refresh warning: $e');
-            })
+          ? () async {
+              await _refreshInstalledMangaFromDisk();
+              await sourceController.fetchRepos().catchError((Object e) {
+                Logger.w('ExtensionChecker: repo refresh warning: $e');
+              });
+            }()
           : Future<void>.value();
 
       final curatedFuture = _fetchAllCuratedLists();
@@ -193,6 +196,26 @@ class ExtensionCheckerController extends GetxController {
       return report.value;
     } finally {
       isChecking.value = false;
+    }
+  }
+
+  Future<void> _refreshInstalledMangaFromDisk() async {
+    if (!Get.isRegistered<ExtensionManager>()) return;
+    final em = Get.find<ExtensionManager>();
+    final futures = <Future<void>>[];
+    for (final manager in em.managers) {
+      if (!em.isManagerEnabled(manager.id) || !manager.supportsManga) continue;
+      futures.add(
+        manager.fetchInstalledMangaExtensions().catchError((Object e) {
+          Logger.w(
+            'ExtensionChecker: installed refresh warning (${manager.id}): $e',
+          );
+        }),
+      );
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait(futures);
+      await em.refreshExtensions(refreshAvailableSource: false);
     }
   }
 
@@ -303,17 +326,17 @@ class ExtensionCheckerController extends GetxController {
   }
 
   Future<bool> updateExtension(MatchedExtensionRecord record) async {
-    final target = record.installedSource ?? record.availableSource;
+    final target = record.availableSource ?? record.installedSource;
     if (target == null) return false;
     if (busyExtensionKeys.contains(record.stableKey)) return false;
     busyExtensionKeys.add(record.stableKey);
     final oldVer = record.installedVersion ?? '?';
     final newVer = record.latestVersion ?? 'latest';
     try {
-      final manager = getSourceManager(target);
+      final manager = getSourceManager(record.installedSource ?? target);
       await manager.updateSource(target);
       await sourceController.refreshSourceState(
-        target,
+        record.installedSource ?? target,
         fallbackType: ItemType.manga,
       );
       await sourceController.checkForUpdates();
@@ -392,11 +415,11 @@ class ExtensionCheckerController extends GetxController {
         final item = queue[i];
         bulkProgress.value =
             'Updating ${i + 1}/${queue.length}: ${item.name}…';
-        final target = item.installedSource ?? item.availableSource;
+        final target = item.availableSource ?? item.installedSource;
         if (target == null) continue;
         busyExtensionKeys.add(item.stableKey);
         try {
-          final manager = getSourceManager(target);
+          final manager = getSourceManager(item.installedSource ?? target);
           await manager.updateSource(target);
           succeeded++;
           changes.add(
@@ -679,6 +702,13 @@ class ExtensionCheckerController extends GetxController {
         }
         return;
       case 'update':
+        if (match.isInstalled && !match.hasUpdate) {
+          snackBar(
+            '${match.name} is already up to date'
+            '${match.installedVersion != null ? ' (v${match.installedVersion})' : ''}',
+          );
+          return;
+        }
         await updateExtension(match);
         return;
       case 'uninstall':

@@ -204,9 +204,31 @@ class KoharuMetadataReader {
     }
   }
 
+  /// Koharu v0.117+ pipeline stage defaults (omitted from `~/.koharu/config.toml`
+  /// by `koharu-config` whenever a stage uses its default model).
+  static const defaultDetectionModel = 'koharu-layout-highres';
+  static const defaultRecognizerModel = 'hayai-ocr';
+  static const defaultInpainterModel = 'lama';
+  static const defaultTranslationProvider = 'koharu';
+  static const defaultTranslationModel = 'index-translate-9b';
+  static const defaultTargetLanguage = 'en';
+  static const defaultFontFamilies = [
+    'CCWildWords',
+    'Adobe 黑体 Std',
+    '微軟正黑體',
+    '小塚ゴシック Pr6N',
+  ];
+
   /// Lightweight TOML parser for `~/.koharu/config.toml` (supports both
-  /// upstream v0.117+ `[pipeline.translator]` / `[renderer.styles]` and legacy
-  /// `[pipeline.translation]` / `[typesetting]` layouts).
+  /// upstream v0.117+ `[pipeline.detector]` / `[pipeline.recognizer]` /
+  /// `[pipeline.inpainter]` / `[pipeline.translator]` / `[renderer.styles]`
+  /// and legacy pre-v0.117 `[pipeline.detection]` / `[pipeline.ocr]` /
+  /// `[pipeline.inpainting]` / `[pipeline.translation]` / `[typesetting]`).
+  ///
+  /// Because `koharu-config` omits keys that match their defaults and leaves
+  /// unknown/legacy tables untouched in `config.toml`, modern configs never
+  /// fall back to dead legacy pipeline tables (such as `[pipeline.ocr]`) and
+  /// instead resolve omitted modern stages to Koharu's active defaults.
   Future<KoharuAppConfigInfo> readConfigToml(String path) async {
     try {
       final file = File(path);
@@ -219,16 +241,31 @@ class KoharuMetadataReader {
 
   KoharuAppConfigInfo parseConfigToml(String content) {
     String section = '';
-    String? translationProvider;
-    String? translationModel;
-    String? targetLanguage;
-    String? detectionModel;
-    String? ocrModel;
-    String? inpaintingModel;
-    String? batching;
-    int? pagesPerRequest;
-    int? parallelRequests;
-    final fonts = <String>[];
+
+    var hasModernSection = false;
+    var hasLegacyPipelineSection = false;
+
+    String? modernTranslationProvider;
+    String? modernTranslationModel;
+    String? modernTargetLanguage;
+    String? modernDetectionModel;
+    String? modernOcrModel;
+    String? modernInpaintingModel;
+    String? modernBatching;
+    int? modernPagesPerRequest;
+    int? modernParallelRequests;
+    final modernFonts = <String>[];
+
+    String? legacyTranslationProvider;
+    String? legacyTranslationModel;
+    String? legacyTargetLanguage;
+    String? legacyDetectionModel;
+    String? legacyOcrModel;
+    String? legacyInpaintingModel;
+    String? legacyBatching;
+    int? legacyPagesPerRequest;
+    int? legacyParallelRequests;
+    final legacyFonts = <String>[];
 
     final lines = const LineSplitter().convert(content);
     var inFontArray = false;
@@ -243,7 +280,7 @@ class KoharuMetadataReader {
         fontBuf.write(line);
         if (line.contains(']')) {
           inFontArray = false;
-          fonts
+          legacyFonts
             ..clear()
             ..addAll(_extractQuotedStrings(fontBuf.toString()));
           fontBuf.clear();
@@ -253,6 +290,25 @@ class KoharuMetadataReader {
 
       if (line.startsWith('[') && line.endsWith(']')) {
         section = line.substring(1, line.length - 1).trim();
+        if (section == 'pipeline.detector' ||
+            section == 'pipeline.recognizer' ||
+            section == 'pipeline.inpainter' ||
+            section == 'pipeline.translator' ||
+            section.startsWith('pipeline.translator.') ||
+            section == 'renderer' ||
+            section.startsWith('renderer.') ||
+            section == 'providers' ||
+            section.startsWith('providers.') ||
+            section == 'agent' ||
+            section.startsWith('agent.')) {
+          hasModernSection = true;
+        } else if (section == 'pipeline.detection' ||
+            section == 'pipeline.ocr' ||
+            section == 'pipeline.inpainting' ||
+            section == 'pipeline.translation' ||
+            section.startsWith('pipeline.translation.')) {
+          hasLegacyPipelineSection = true;
+        }
         continue;
       }
 
@@ -263,7 +319,7 @@ class KoharuMetadataReader {
 
       if (section == 'typesetting' && key == 'font_families') {
         if (val.contains(']')) {
-          fonts
+          legacyFonts
             ..clear()
             ..addAll(_extractQuotedStrings(val));
         } else {
@@ -280,63 +336,84 @@ class KoharuMetadataReader {
 
       switch (section) {
         case 'pipeline.detector':
+          if (key == 'model') modernDetectionModel = strVal;
         case 'pipeline.detection':
-          if (key == 'model') detectionModel = strVal;
+          if (key == 'model') legacyDetectionModel = strVal;
         case 'pipeline.recognizer':
+          if (key == 'model') modernOcrModel = strVal;
         case 'pipeline.ocr':
-          if (key == 'model') ocrModel = strVal;
+          if (key == 'model') legacyOcrModel = strVal;
         case 'pipeline.inpainter':
+          if (key == 'model') modernInpaintingModel = strVal;
         case 'pipeline.inpainting':
-          if (key == 'model') inpaintingModel = strVal;
+          if (key == 'model') legacyInpaintingModel = strVal;
         case 'pipeline.translator':
-          if (key == 'target') targetLanguage = strVal;
+          if (key == 'target') modernTargetLanguage = strVal;
           if (key == 'model' && strVal != null) {
             final slash = strVal.indexOf('/');
             if (slash > 0) {
-              translationProvider = strVal.substring(0, slash);
-              translationModel = strVal.substring(slash + 1);
+              modernTranslationProvider = strVal.substring(0, slash);
+              modernTranslationModel = strVal.substring(slash + 1);
             } else {
-              translationModel = strVal;
+              modernTranslationModel = strVal;
             }
           }
         case 'pipeline.translator.batching':
-          if (key == 'mode') batching = strVal;
+          if (key == 'mode') modernBatching = strVal;
           if (key == 'pages' || key == 'pages_per_request') {
-            pagesPerRequest = intVal;
+            modernPagesPerRequest = intVal;
           }
           if (key == 'parallel' || key == 'parallel_requests') {
-            parallelRequests = intVal;
+            modernParallelRequests = intVal;
           }
         case 'pipeline.translation':
-          if (key == 'target_language') targetLanguage ??= strVal;
-          if (key == 'batching') batching ??= strVal;
-          if (key == 'pages_per_request') pagesPerRequest ??= intVal;
-          if (key == 'parallel_requests') parallelRequests ??= intVal;
+          if (key == 'target_language') legacyTargetLanguage = strVal;
+          if (key == 'batching') legacyBatching = strVal;
+          if (key == 'pages_per_request') legacyPagesPerRequest = intVal;
+          if (key == 'parallel_requests') legacyParallelRequests = intVal;
         case 'pipeline.translation.model':
-          if (key == 'provider') translationProvider ??= strVal;
-          if (key == 'model') translationModel ??= strVal;
+          if (key == 'provider') legacyTranslationProvider = strVal;
+          if (key == 'model') legacyTranslationModel = strVal;
         default:
           if (section.startsWith('renderer.styles.antique') &&
               key == 'family' &&
               strVal != null &&
               strVal.isNotEmpty &&
-              !fonts.contains(strVal)) {
-            fonts.add(strVal);
+              !modernFonts.contains(strVal)) {
+            modernFonts.add(strVal);
           }
       }
     }
 
+    final useModernSchema = hasModernSection || !hasLegacyPipelineSection;
+
+    if (useModernSchema) {
+      return KoharuAppConfigInfo(
+        translationProvider:
+            modernTranslationProvider ?? defaultTranslationProvider,
+        translationModel: modernTranslationModel ?? defaultTranslationModel,
+        targetLanguage: modernTargetLanguage ?? defaultTargetLanguage,
+        detectionModel: modernDetectionModel ?? defaultDetectionModel,
+        ocrModel: modernOcrModel ?? defaultRecognizerModel,
+        inpaintingModel: modernInpaintingModel ?? defaultInpainterModel,
+        fontFamilies: modernFonts.isNotEmpty ? modernFonts : defaultFontFamilies,
+        batching: modernBatching,
+        pagesPerRequest: modernPagesPerRequest,
+        parallelRequests: modernParallelRequests,
+      );
+    }
+
     return KoharuAppConfigInfo(
-      translationProvider: translationProvider,
-      translationModel: translationModel,
-      targetLanguage: targetLanguage,
-      detectionModel: detectionModel,
-      ocrModel: ocrModel,
-      inpaintingModel: inpaintingModel,
-      fontFamilies: fonts.isEmpty ? const ['CCWildWords'] : fonts,
-      batching: batching,
-      pagesPerRequest: pagesPerRequest,
-      parallelRequests: parallelRequests,
+      translationProvider: legacyTranslationProvider,
+      translationModel: legacyTranslationModel,
+      targetLanguage: legacyTargetLanguage,
+      detectionModel: legacyDetectionModel,
+      ocrModel: legacyOcrModel,
+      inpaintingModel: legacyInpaintingModel,
+      fontFamilies: legacyFonts.isNotEmpty ? legacyFonts : const ['CCWildWords'],
+      batching: legacyBatching,
+      pagesPerRequest: legacyPagesPerRequest,
+      parallelRequests: legacyParallelRequests,
     );
   }
 

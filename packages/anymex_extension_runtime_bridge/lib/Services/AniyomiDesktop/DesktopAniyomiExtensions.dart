@@ -63,7 +63,9 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
   bool shouldRefreshCachedAvailable(ItemType type, List<Source> cached) =>
       Extension.cachedNeedsBaseUrlRefresh(cached);
 
-  static String? readEmbeddedJarPkgName(File jarFile) {
+  static ({String? pkgName, String? versionName})? readEmbeddedJarMeta(
+    File jarFile,
+  ) {
     InputFileStream? input;
     try {
       input = InputFileStream(jarFile.path);
@@ -79,7 +81,13 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             final decoded = jsonDecode(utf8.decode(bytes));
             if (decoded is Map) {
               final pkg = decoded['pkgName']?.toString().trim();
-              if (pkg != null && pkg.isNotEmpty) return pkg;
+              final ver = (decoded['versionName'] ?? decoded['version'])
+                  ?.toString()
+                  .trim();
+              return (
+                pkgName: (pkg != null && pkg.isNotEmpty) ? pkg : null,
+                versionName: (ver != null && ver.isNotEmpty) ? ver : null,
+              );
             }
           }
         }
@@ -91,6 +99,121 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         input?.closeSync();
       } catch (_) {}
     }
+    return null;
+  }
+
+  static String? readEmbeddedJarPkgName(File jarFile) =>
+      readEmbeddedJarMeta(jarFile)?.pkgName;
+
+  static String? readEmbeddedJarVersion(File jarFile) =>
+      readEmbeddedJarMeta(jarFile)?.versionName;
+
+  static int compareVersionStrings(String? v1, String? v2) {
+    final clean1 = (v1 ?? '').toLowerCase().replaceAll(RegExp(r'[^0-9.]'), '');
+    final clean2 = (v2 ?? '').toLowerCase().replaceAll(RegExp(r'[^0-9.]'), '');
+    if (clean1.isEmpty && clean2.isEmpty) return 0;
+    if (clean1.isEmpty) return -1;
+    if (clean2.isEmpty) return 1;
+
+    final a = clean1.split('.').map(int.tryParse).toList();
+    final b = clean2.split('.').map(int.tryParse).toList();
+    final maxLen = a.length > b.length ? a.length : b.length;
+    for (var i = 0; i < maxLen; i++) {
+      final n1 = i < a.length ? a[i] ?? 0 : 0;
+      final n2 = i < b.length ? b[i] ?? 0 : 0;
+      if (n1 != n2) return n1.compareTo(n2);
+    }
+    return 0;
+  }
+
+  /// Resolves the true installed version for a desktop extension JAR.
+  ///
+  /// Authoritative metadata embedded in `META-INF/anymex-extension.json` on disk
+  /// always takes precedence over cached `desktop_ext_version_*` KV entries so
+  /// stale KV state can never mask an older JAR on disk. Cached KV versions are
+  /// only used as a fallback for legacy JARs lacking embedded metadata and a
+  /// non-default `BuildConfig.VERSION_NAME`.
+  static String resolveInstalledVersion({
+    required String? rawVersion,
+    required String? embeddedJarVersion,
+    required String? savedVersion,
+  }) {
+    final embedded = embeddedJarVersion?.trim() ?? '';
+    if (embedded.isNotEmpty) return embedded;
+
+    final raw = rawVersion?.trim() ?? '';
+    if (raw.isNotEmpty && raw != '1.0.0') return raw;
+
+    final saved = savedVersion?.trim() ?? '';
+    if (saved.isNotEmpty) return saved;
+
+    return raw.isNotEmpty ? raw : '1.0.0';
+  }
+
+  /// Finds the matching repo entry with the highest version across all
+  /// configured repositories (preferring entries with a downloadable APK URL on
+  /// ties). Prevents older mirrors/forks from shadowing newer releases.
+  static ASource? pickHighestVersionRepoMatch(
+    Iterable<ASource> available, {
+    String? pkgName,
+    String? id,
+    String? name,
+    bool requireApkUrl = false,
+  }) {
+    final cleanPkg = pkgName?.trim().toLowerCase() ?? '';
+    final cleanId = id?.trim() ?? '';
+    final cleanName = name?.trim().toLowerCase() ?? '';
+
+    bool eligible(ASource candidate) {
+      if (requireApkUrl && (candidate.apkUrl?.trim().isEmpty ?? true)) {
+        return false;
+      }
+      return true;
+    }
+
+    ASource? pickBest(Iterable<ASource> matches) {
+      ASource? best;
+      for (final candidate in matches) {
+        if (!eligible(candidate)) continue;
+        if (best == null) {
+          best = candidate;
+          continue;
+        }
+        final cmp = compareVersionStrings(candidate.version, best.version);
+        if (cmp > 0) {
+          best = candidate;
+        } else if (cmp == 0) {
+          final candHasApk = candidate.apkUrl?.trim().isNotEmpty ?? false;
+          final bestHasApk = best.apkUrl?.trim().isNotEmpty ?? false;
+          if (candHasApk && !bestHasApk) {
+            best = candidate;
+          }
+        }
+      }
+      return best;
+    }
+
+    if (cleanPkg.isNotEmpty) {
+      final pkgMatches = available.where(
+        (s) => (s.pkgName?.trim().toLowerCase() ?? '') == cleanPkg,
+      );
+      final bestByPkg = pickBest(pkgMatches);
+      if (bestByPkg != null) return bestByPkg;
+    }
+
+    if (cleanId.isNotEmpty) {
+      final idMatches = available.where((s) => (s.id?.trim() ?? '') == cleanId);
+      final bestById = pickBest(idMatches);
+      if (bestById != null) return bestById;
+    }
+
+    if (cleanName.isNotEmpty) {
+      final nameMatches = available.where(
+        (s) => (s.name?.trim().toLowerCase() ?? '') == cleanName,
+      );
+      return pickBest(nameMatches);
+    }
+
     return null;
   }
 
@@ -282,6 +405,7 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
       final parsedById =
           <String, ({ASource source, String rawVersion, bool needsRepair, String? jarStem})>{};
       final typePkgsSeen = <String>{};
+      final embeddedVersionCache = <String, String?>{};
 
       for (final e in list) {
         final map = e as Map<String, dynamic>;
@@ -309,13 +433,31 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         final rawVersion = (map['version'] as String?)?.trim();
         final effectiveRawVersion =
             (rawVersion != null && rawVersion.isNotEmpty) ? rawVersion : '1.0.0';
+        String? embeddedJarVersion;
+        if (effectiveJarPath != null && effectiveJarPath.isNotEmpty) {
+          if (embeddedVersionCache.containsKey(effectiveJarPath)) {
+            embeddedJarVersion = embeddedVersionCache[effectiveJarPath];
+          } else {
+            final jarFile = File(effectiveJarPath);
+            embeddedJarVersion = jarFile.existsSync()
+                ? readEmbeddedJarVersion(jarFile)
+                : null;
+            embeddedVersionCache[effectiveJarPath] = embeddedJarVersion;
+          }
+        }
         final savedVersion = getVal<String>('desktop_ext_version_$pkgName') ??
             (jarStem != null ? getVal<String>('desktop_ext_version_$jarStem') : null);
-        final version = (savedVersion != null &&
-                savedVersion.isNotEmpty &&
-                compareVersions(savedVersion, effectiveRawVersion) >= 0)
-            ? savedVersion
-            : effectiveRawVersion;
+        final version = resolveInstalledVersion(
+          rawVersion: effectiveRawVersion,
+          embeddedJarVersion: embeddedJarVersion,
+          savedVersion: savedVersion,
+        );
+        // Self-heal stale KV cache when the JAR on disk has authoritative metadata.
+        if (embeddedJarVersion != null &&
+            embeddedJarVersion.isNotEmpty &&
+            savedVersion != embeddedJarVersion) {
+          setVal('desktop_ext_version_$pkgName', embeddedJarVersion);
+        }
         final needsRepair = map['needsRepair'] == true;
         final sourceId = map['id']?.toString() ?? className;
 
@@ -651,8 +793,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
     if (_pkgsNeedingRepair.isEmpty) return false;
     if (available == null) return true;
     return _pkgsNeedingRepair.any((pkg) {
-      final repoMatch = available.firstWhereOrNull(
-        (s) => s.pkgName == pkg && (s.apkUrl?.isNotEmpty ?? false),
+      final repoMatch = pickHighestVersionRepoMatch(
+        available,
+        pkgName: pkg,
+        requireApkUrl: true,
       );
       if (repoMatch == null) return false;
       return !_repairAttemptedKeys.contains('$pkg|${repoMatch.apkUrl!}');
@@ -665,8 +809,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
   ) async {
     if (_isRepairingDamaged) return;
     final candidates = _pkgsNeedingRepair.where((pkg) {
-      final repoMatch = available.firstWhereOrNull(
-        (s) => s.pkgName == pkg && (s.apkUrl?.isNotEmpty ?? false),
+      final repoMatch = pickHighestVersionRepoMatch(
+        available,
+        pkgName: pkg,
+        requireApkUrl: true,
       );
       if (repoMatch == null) return false;
       return !_repairAttemptedKeys.contains('$pkg|${repoMatch.apkUrl!}');
@@ -694,8 +840,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           getInstalledRx(type).value.whereType<ASource>().toList();
 
       for (final pkgName in candidates) {
-        final repoMatch = available.firstWhereOrNull(
-          (s) => s.pkgName == pkgName && (s.apkUrl?.isNotEmpty ?? false),
+        final repoMatch = pickHighestVersionRepoMatch(
+          available,
+          pkgName: pkgName,
+          requireApkUrl: true,
         );
         if (repoMatch == null) continue;
 
@@ -781,8 +929,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             } catch (_) {}
           }
 
-          if (repoMatch.version != null && repoMatch.version!.isNotEmpty) {
-            setVal('desktop_ext_version_$pkgName', repoMatch.version);
+          final actualRepairedVersion =
+              readEmbeddedJarVersion(targetFile) ?? repoMatch.version;
+          if (actualRepairedVersion != null && actualRepairedVersion.isNotEmpty) {
+            setVal('desktop_ext_version_$pkgName', actualRepairedVersion);
           }
           _pkgsNeedingRepair.remove(pkgName);
           repairedCount++;
@@ -834,26 +984,31 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
     for (var i = 0; i < installed.length; i++) {
       final inst = installed[i];
-      final repo = available.firstWhereOrNull((s) {
-        if (inst.pkgName != null && inst.pkgName!.isNotEmpty) {
-          return s.pkgName == inst.pkgName;
-        }
-        return s.id == inst.id || s.name == inst.name;
-      });
-
-      if (repo == null) continue;
+      final repo = pickHighestVersionRepoMatch(
+        available,
+        pkgName: inst.pkgName,
+        id: inst.id,
+        name: inst.name,
+      );
 
       final needsRepair =
           inst.pkgName != null && _pkgsNeedingRepair.contains(inst.pkgName);
-      if (compareVersions(repo.version ?? "0", inst.version ?? "0") > 0 ||
-          needsRepair) {
+      final hasNewerVersion = repo != null &&
+          compareVersionStrings(repo.version ?? '0', inst.version ?? '0') > 0;
+      if (repo != null && (hasNewerVersion || needsRepair)) {
+        final didChange = inst.hasUpdate != true ||
+            inst.apkName != repo.apkName ||
+            inst.repo != repo.repo ||
+            inst.versionLast != repo.version;
         installed[i] = inst
           ..hasUpdate = true
           ..apkName = repo.apkName
           ..repo = repo.repo
           ..iconUrl = repo.iconUrl
           ..versionLast = repo.version;
-
+        if (didChange) changed = true;
+      } else if (inst.hasUpdate == true) {
+        installed[i] = inst..hasUpdate = false;
         changed = true;
       }
     }
@@ -862,7 +1017,7 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
       getInstalledRx(type).value = List.unmodifiable(installed);
     }
 
-    if (_hasPendingRepairs()) {
+    if (_hasPendingRepairs(available)) {
       unawaited(_repairDamagedPackages(available, type));
     }
   }
@@ -1028,7 +1183,28 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           } catch (_) {}
         }
       }
-      return repos.toSet().toList(growable: false);
+      final deduped = <Repo>[];
+      final seenUrls = <String>{};
+      for (final repo in repos) {
+        final normalized = normalizeRepoUrl(repo.url);
+        final key = normalized.toLowerCase().replaceAll(RegExp(r'/+$'), '');
+        if (key.isEmpty || !seenUrls.add(key)) continue;
+        deduped.add(
+          normalized == repo.url
+              ? repo
+              : Repo(
+                  url: normalized,
+                  name: repo.name,
+                  iconUrl: repo.iconUrl ?? Extension.resolveRepoIconUrl(normalized),
+                  extensions: repo.extensions,
+                  managerId: repo.managerId ?? id,
+                ),
+        );
+      }
+      if (type == ItemType.manga) {
+        unawaited(_writeConfiguredMangaReposSnapshot(deduped));
+      }
+      return deduped;
     } catch (_) {
       return const [];
     }
@@ -1036,25 +1212,75 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
   void _saveRepos(List<Repo> repos, ItemType type) {
     final key = 'aniyomi${type.name}Repos';
+    final normalized = <Repo>[];
+    final seen = <String>{};
+    for (final r in repos) {
+      final normUrl = normalizeRepoUrl(r.url);
+      final k = normUrl.toLowerCase().replaceAll(RegExp(r'/+$'), '');
+      if (k.isEmpty || !seen.add(k)) continue;
+      normalized.add(
+        normUrl == r.url
+            ? r
+            : Repo(
+                url: normUrl,
+                name: r.name,
+                iconUrl: r.iconUrl ?? Extension.resolveRepoIconUrl(normUrl),
+                extensions: r.extensions,
+                managerId: r.managerId ?? id,
+              ),
+      );
+    }
     setVal(
       key,
-      repos.toSet().map((e) => jsonEncode(e.toJson())).toList(growable: false),
+      normalized.map((e) => jsonEncode(e.toJson())).toList(growable: false),
     );
+    if (type == ItemType.manga) {
+      unawaited(_writeConfiguredMangaReposSnapshot(normalized));
+    }
+  }
+
+  /// Writes configured manga repo URLs to `~/Documents/AnymeX/configured_manga_repos.json`
+  /// so Better Koharu's Extension Checker queries the exact same repositories.
+  Future<void> _writeConfiguredMangaReposSnapshot(List<Repo> repos) async {
+    try {
+      final extPath = await _getExtensionsPath();
+      // extPath is typically `<AnymeXRoot>/Extensions/Aniyomi`
+      final rootDir = Directory(p.dirname(p.dirname(extPath)));
+      if (!await rootDir.exists()) return;
+      final file = File(p.join(rootDir.path, 'configured_manga_repos.json'));
+      final urls = repos
+          .map((r) => normalizeRepoUrl(r.url))
+          .where((u) => u.isNotEmpty)
+          .toList(growable: false);
+      final payload = jsonEncode({
+        'version': 1,
+        'updatedAt': DateTime.now().toUtc().toIso8601String(),
+        'repos': urls,
+      });
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsString(payload, flush: true);
+      await tmp.rename(file.path);
+    } catch (_) {
+      // Best-effort cross-app sync.
+    }
   }
 
   @override
   Future<void> installSource(Source source, {String? customPath}) async {
     var aSource = source as ASource;
     if (aSource.apkUrl == null || aSource.apkUrl!.isEmpty) {
-      final type = aSource.itemType ?? ItemType.anime;
+      final type = aSource.itemType ?? ItemType.manga;
       final available = [
         ...getRawAvailableRx(type).value.whereType<ASource>(),
         ...getAvailableRx(type).value.whereType<ASource>(),
       ];
-      final repoMatch = available.firstWhereOrNull((s) =>
-          (s.pkgName != null && s.pkgName == aSource.pkgName) ||
-          s.id == aSource.id ||
-          s.name == aSource.name);
+      final repoMatch = pickHighestVersionRepoMatch(
+        available,
+        pkgName: aSource.pkgName,
+        id: aSource.id,
+        name: aSource.name,
+        requireApkUrl: true,
+      );
       if (repoMatch != null) {
         aSource.apkName = repoMatch.apkName;
         aSource.iconUrl = repoMatch.iconUrl;
@@ -1131,8 +1357,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
       if (aSource.iconUrl != null) {
         setVal('desktop_ext_icon_$pkgName', aSource.iconUrl);
       }
-      final versionToSave = aSource.hasUpdate == true ? aSource.versionLast : aSource.version;
-      if (versionToSave != null) {
+      final embeddedInstalledVersion = readEmbeddedJarVersion(File(outJarPath));
+      final versionToSave = embeddedInstalledVersion ??
+          (aSource.hasUpdate == true ? aSource.versionLast : aSource.version);
+      if (versionToSave != null && versionToSave.isNotEmpty) {
         setVal('desktop_ext_version_$pkgName', versionToSave);
       }
 
@@ -1268,7 +1496,37 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
   @override
   Future<void> updateSource(Source source) async {
-    await installSource(source);
+    final original =
+        source is ASource ? source : ASource.fromJson(source.toJson());
+    final aSource = ASource.fromJson(original.toJson())
+      ..managerId = original.managerId;
+    final type = aSource.itemType ?? ItemType.manga;
+    final available = [
+      ...getRawAvailableRx(type).value.whereType<ASource>(),
+      ...getAvailableRx(type).value.whereType<ASource>(),
+    ];
+    final bestMatch = pickHighestVersionRepoMatch(
+      available,
+      pkgName: aSource.pkgName,
+      id: aSource.id,
+      name: aSource.name,
+      requireApkUrl: true,
+    );
+    if (bestMatch != null) {
+      final currentTargetVersion =
+          aSource.hasUpdate == true ? aSource.versionLast : aSource.version;
+      if ((aSource.apkUrl?.isEmpty ?? true) ||
+          compareVersionStrings(bestMatch.version, currentTargetVersion) >= 0) {
+        aSource.apkName = bestMatch.apkName;
+        aSource.repo = bestMatch.repo;
+        aSource.iconUrl = bestMatch.iconUrl ?? aSource.iconUrl;
+        if (bestMatch.version != null && bestMatch.version!.isNotEmpty) {
+          aSource.versionLast = bestMatch.version;
+          aSource.hasUpdate = true;
+        }
+      }
+    }
+    await installSource(aSource);
   }
 
   @override
