@@ -860,15 +860,35 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           Logger.log(
             '[AutoRepair] Re-converting $pkgName from $apkUrl to repair extension bytecode...',
           );
-          final apkRes = await _client.get(Uri.parse(apkUrl));
-          if (apkRes.statusCode != 200 || apkRes.bodyBytes.isEmpty) {
+          Uint8List? apkBytes;
+          Object? lastDownloadError;
+          for (var attempt = 1; attempt <= 3; attempt++) {
+            try {
+              final apkRes = await _client.get(Uri.parse(apkUrl));
+              if (apkRes.statusCode == 200 && apkRes.bodyBytes.isNotEmpty) {
+                apkBytes = apkRes.bodyBytes;
+                break;
+              }
+              lastDownloadError = 'HTTP ${apkRes.statusCode}';
+              if (apkRes.statusCode >= 400 && apkRes.statusCode < 500) {
+                break;
+              }
+            } catch (e) {
+              lastDownloadError = e;
+            }
+            if (attempt < 3) {
+              await Future<void>.delayed(Duration(seconds: attempt));
+            }
+          }
+          if (apkBytes == null || apkBytes.isEmpty) {
             hadDownloadFailure = true;
+            _repairAttemptedKeys.remove('$pkgName|$apkUrl');
             Logger.log(
-              '[AutoRepair] Failed to download APK for $pkgName: HTTP ${apkRes.statusCode}',
+              '[AutoRepair] Failed to download APK for $pkgName: $lastDownloadError',
             );
             continue;
           }
-          await tempApk.writeAsBytes(apkRes.bodyBytes);
+          await tempApk.writeAsBytes(apkBytes);
 
           await BridgeDispatcher().invokeMethod('convertApk', {
             'apkPath': tempApk.path,
@@ -883,17 +903,6 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
             continue;
           }
 
-          for (final inst in installed.where((s) => s.pkgName == pkgName)) {
-            if (inst.id != null && inst.id!.isNotEmpty) {
-              try {
-                await BridgeDispatcher().invokeMethod(
-                  'unloadExtension',
-                  {'sourceId': inst.id},
-                );
-              } catch (_) {}
-            }
-          }
-
           if (!_pkgsNeedingRepair.contains(pkgName)) {
             await tempJarFile.delete();
             Logger.log(
@@ -903,10 +912,30 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           }
 
           final targetFile = File(outJarPath);
-          if (await targetFile.exists()) {
-            await targetFile.delete();
+          if (Platform.isWindows) {
+            // On Windows, ensure the existing file isn't locked before rename;
+            // sidecar loads from temp copies, so reloadExtensionJar swaps safely.
+            if (await targetFile.exists()) {
+              try {
+                await targetFile.delete();
+              } catch (_) {}
+            }
+            await tempJarFile.rename(outJarPath);
+          } else {
+            // POSIX rename atomically replaces the target JAR on disk while
+            // keeping the old in-memory ClassLoader live until reloadExtensionJar.
+            await tempJarFile.rename(outJarPath);
           }
-          await tempJarFile.rename(outJarPath);
+
+          // Hot-swap the repaired JAR immediately in the sidecar so sources stay
+          // loaded continuously with zero "Source not loaded" downtime.
+          try {
+            await BridgeDispatcher().invokeMethod('reloadExtensionJar', {
+              'jarPath': outJarPath,
+            });
+          } catch (e) {
+            Logger.log('[AutoRepair] Live reload of $pkgName.jar failed: $e');
+          }
 
           // Remove any stale mismatched-filename JARs for the same package
           final normalizedTarget = p.normalize(targetFile.absolute.path);

@@ -91,8 +91,8 @@ object BytecodeEditor {
         val jarLabel = jarFile.fileName?.toString() ?: jarFile.toString()
         Logger.log("[$jarLabel] BytecodeEditor starting", LogLevel.INFO)
 
-        val dexNewInstances: Map<String, List<String>> =
-            dexFile?.let { DexNewInstanceOracle.load(it, jarLabel) } ?: emptyMap()
+        val dexConstructions: Map<String, DexMethodConstructions> =
+            dexFile?.let { DexNewInstanceOracle.loadConstructions(it, jarLabel) } ?: emptyMap()
 
         // Read every entry into memory, rewrite in place, then write a fresh
         // jar and swap it in with one atomic move. The desktop loaders run
@@ -159,7 +159,7 @@ object BytecodeEditor {
 
         val constructorsNeeded = LinkedHashSet<Pair<String, String>>() // (owner, desc)
         for (cn in classNodes.values) {
-            repairMalformedConstructions(cn, classNodes, loader, constructorsNeeded, jarLabel, dexNewInstances)
+            repairMalformedConstructions(cn, classNodes, loader, constructorsNeeded, jarLabel, dexConstructions)
         }
 
         clearErroneousAbstractFlags(classNodes, jarLabel)
@@ -817,7 +817,7 @@ object BytecodeEditor {
         }
     }
 
-    /** Per-site fallback: raw ordinal position, then "unique candidate anywhere in the method's dex list". */
+    /** Per-site fallback: optional positional lookup (only when counts match), then unique candidate. */
     private fun resolveDexCandidate(
         requiredTypes: Set<String>,
         invokeDesc: String,
@@ -850,6 +850,7 @@ object BytecodeEditor {
         val invoke: MethodInsnNode,
         val requiredTypes: Set<String>,
         val ordinal: Int,
+        val invokeOrdinal: Int,
     )
 
     private fun collectRequiredTypes(
@@ -937,69 +938,128 @@ object BytecodeEditor {
     }
 
     /**
-     * Sequence-alignment resolution for a whole method's ambiguous
-     * construction sites. Sites already resolved directly from jar-side
-     * evidence (concrete, unambiguous — no oracle needed) are passed in
-     * via [resolvedConcrete] and act as fixed anchors: the DP is required
-     * to match them to an EXACT type-equal dex-side occurrence. Every
-     * other ("ambiguous") site is aligned relative to those anchors via a
-     * longest-common-subsequence-style dynamic program, using type
-     * assignability as the match predicate instead of equality.
+     * Order-preserving sequence alignment between JVM construction [sites] and
+     * DEX oracle entries ([dexEntries], each `(owner, optionalInitDesc)`).
      *
-     * This is what survives dex2jar's `topoLogicalSort()` reordering whole
-     * basic blocks: it doesn't depend on absolute NEW ordinal position
-     * matching between jar and dex, only on the RELATIVE order within
-     * runs that weren't reordered — which block-internal reordering
-     * doesn't disturb. Anchors "pull" nearby ambiguous sites into their
-     * correct position even when the absolute index has drifted.
+     * Uses dynamic programming to find a strictly monotonic (order-preserving)
+     * matching `i1 < i2 => j1 < j2` that maximizes:
+     *   1. Matched concrete anchors (heavily weighted so known types lock down
+     *      the alignment frame),
+     *   2. Matched ambiguous sites (with bonus when the DEX `<init>` descriptor
+     *      matches the JVM `INVOKESPECIAL <init>` descriptor),
+     *   3. Minimum total index drift `sum |j - i|` as a tie-breaker.
      *
-     * Returns a map from ambiguous NEW instructions to their resolved dex
-     * type, only for sites the alignment actually matched to something.
+     * Unlike greedy nearest-neighbor matching, monotonic DP can NEVER invert or
+     * shift sibling subclasses (such as multiple `Filter.Group` subclasses in a
+     * filter list builder) even when dex2jar moves `NEW` instructions past their
+     * argument-building loops.
      */
     private fun alignDexTypesForMethod(
         sites: List<ConstructionSite>,
-        dexTypes: List<String>,
+        dexEntries: List<Pair<String, String?>>,
         resolvedConcrete: Map<TypeInsnNode, String>,
         classNodes: Map<String, ClassNode>,
         loader: ClassLoader,
     ): Map<TypeInsnNode, String> {
-        if (sites.isEmpty() || dexTypes.isEmpty()) return emptyMap()
+        if (sites.isEmpty() || dexEntries.isEmpty()) return emptyMap()
 
-        fun matchable(site: ConstructionSite, dexType: String): Boolean {
+        val n = sites.size
+        val m = dexEntries.size
+
+        // Guard against pathological O(n*m) memory/time on huge methods.
+        if (n.toLong() * m.toLong() > 2_000_000L) {
+            return alignDexTypesGreedyMonotonic(sites, dexEntries, resolvedConcrete, classNodes, loader)
+        }
+
+        fun matchScore(siteIdx: Int, dexIdx: Int): Long {
+            val site = sites[siteIdx]
+            val (dexType, dexDesc) = dexEntries[dexIdx]
             val fixed = resolvedConcrete[site.newInsn]
-            return if (fixed != null) dexType == fixed
-            else isConsistentCandidate(dexType, site.requiredTypes, classNodes, loader)
-        }
-
-        fun claimNearest(site: ConstructionSite, claimed: BooleanArray): Int {
-            var best = -1
-            var bestDist = Int.MAX_VALUE
-            for (j in dexTypes.indices) {
-                if (claimed[j] || !matchable(site, dexTypes[j])) continue
-                val dist = kotlin.math.abs(j - site.ordinal)
-                if (dist < bestDist) { bestDist = dist; best = j }
+            val driftPenalty = kotlin.math.abs(dexIdx - siteIdx).toLong()
+            if (fixed != null) {
+                if (dexType != fixed) return Long.MIN_VALUE
+                val descBonus = if (dexDesc != null && dexDesc == site.invoke.desc) 500L else 0L
+                return 100_000L + descBonus - driftPenalty
             }
-            return best
+            if (!isConsistentCandidate(dexType, site.requiredTypes, classNodes, loader)) {
+                return Long.MIN_VALUE
+            }
+            val descBonus = if (dexDesc != null && dexDesc == site.invoke.desc) 2_000L else 0L
+            return 10_000L + descBonus - driftPenalty
         }
 
-        val claimed = BooleanArray(dexTypes.size)
-        val ordered = sites.sortedBy { it.ordinal }
+        val cols = m + 1
+        val dp = LongArray((n + 1) * cols)
+        // Choice byte: 0 = skip site (up), 1 = skip dex (left), 2 = match (diag)
+        val choice = ByteArray((n + 1) * cols)
 
-        // Anchors claim their slot first — their type is already certain from
-        // jar-side evidence, so they get first pick and can't be crowded out
-        // by an ambiguous site guessing its way into their slot.
-        for (site in ordered) {
-            if (resolvedConcrete[site.newInsn] == null) continue
-            claimNearest(site, claimed).takeIf { it >= 0 }?.let { claimed[it] = true }
+        for (i in 1..n) {
+            val rowOff = i * cols
+            val prevRowOff = (i - 1) * cols
+            for (j in 1..m) {
+                var best = dp[prevRowOff + j]
+                var ch: Byte = 0
+                val left = dp[rowOff + (j - 1)]
+                if (left > best) {
+                    best = left
+                    ch = 1
+                }
+                val ms = matchScore(i - 1, j - 1)
+                if (ms != Long.MIN_VALUE) {
+                    val diag = dp[prevRowOff + (j - 1)] + ms
+                    if (diag > best) {
+                        best = diag
+                        ch = 2
+                    }
+                }
+                dp[rowOff + j] = best
+                choice[rowOff + j] = ch
+            }
         }
 
         val result = LinkedHashMap<TypeInsnNode, String>()
-        for (site in ordered) {
-            if (resolvedConcrete[site.newInsn] != null) continue
-            val slot = claimNearest(site, claimed)
-            if (slot >= 0) {
-                claimed[slot] = true
-                result[site.newInsn] = dexTypes[slot]
+        var i = n
+        var j = m
+        while (i > 0 && j > 0) {
+            when (choice[i * cols + j].toInt()) {
+                2 -> {
+                    val site = sites[i - 1]
+                    if (resolvedConcrete[site.newInsn] == null) {
+                        result[site.newInsn] = dexEntries[j - 1].first
+                    }
+                    i--
+                    j--
+                }
+                1 -> j--
+                else -> i--
+            }
+        }
+        return result
+    }
+
+    private fun alignDexTypesGreedyMonotonic(
+        sites: List<ConstructionSite>,
+        dexEntries: List<Pair<String, String?>>,
+        resolvedConcrete: Map<TypeInsnNode, String>,
+        classNodes: Map<String, ClassNode>,
+        loader: ClassLoader,
+    ): Map<TypeInsnNode, String> {
+        val result = LinkedHashMap<TypeInsnNode, String>()
+        var cursor = 0
+        for (site in sites) {
+            val fixed = resolvedConcrete[site.newInsn]
+            for (j in cursor until dexEntries.size) {
+                val (dexType, _) = dexEntries[j]
+                val ok = if (fixed != null) {
+                    dexType == fixed
+                } else {
+                    isConsistentCandidate(dexType, site.requiredTypes, classNodes, loader)
+                }
+                if (ok) {
+                    if (fixed == null) result[site.newInsn] = dexType
+                    cursor = j + 1
+                    break
+                }
             }
         }
         return result
@@ -1016,7 +1076,7 @@ object BytecodeEditor {
         loader: ClassLoader,
         constructorsNeeded: MutableSet<Pair<String, String>>,
         jarLabel: String,
-        dexNewInstances: Map<String, List<String>>,
+        dexConstructions: Map<String, DexMethodConstructions>,
     ) {
         for (method in cn.methods) {
             method.maxStack += method.instructions.size() + 16
@@ -1053,28 +1113,29 @@ object BytecodeEditor {
 
             val insns = method.instructions
             val newOrdinal = LinkedHashMap<TypeInsnNode, Int>()
+            val invokeOrder = LinkedHashMap<MethodInsnNode, Int>()
             run {
                 var ordinal = 0
+                var initOrd = 0
                 for (i in 0 until insns.size()) {
                     val insn = insns.get(i)
                     if (insn is TypeInsnNode && insn.opcode == Opcodes.NEW) {
                         newOrdinal[insn] = ordinal
                         ordinal++
+                    } else if (insn is MethodInsnNode && insn.opcode == Opcodes.INVOKESPECIAL && insn.name == "<init>") {
+                        invokeOrder[insn] = initOrd
+                        initOrd++
                     }
                 }
             }
 
             val dexKey = "${cn.name}#${method.name}#${method.desc}"
-            val dexTypesForMethod = dexNewInstances[dexKey]
-            val countsMatch = dexTypesForMethod != null && dexTypesForMethod.size == newOrdinal.size
-            if (dexTypesForMethod != null && !countsMatch) {
-                Logger.log(
-                    "[$jarLabel] DEX oracle NEW-count mismatch for ${cn.name}.${method.name}${method.desc}: " +
-                            "jar has ${newOrdinal.size}, dex has ${dexTypesForMethod.size} — sequence alignment " +
-                            "and positional lookup disabled for this method, non-positional fallback still available",
-                    LogLevel.ERROR,
-                )
-            }
+            val dexMethodData = dexConstructions[dexKey]
+            val dexInitEntries: List<Pair<String, String?>>? = dexMethodData?.initCalls
+                ?.takeIf { it.isNotEmpty() }
+                ?.map { it.first to it.second }
+            val dexNewTypes: List<String>? = dexMethodData?.newInstances?.takeIf { it.isNotEmpty() }
+            val dexTypesForFallback: List<String>? = dexInitEntries?.map { it.first } ?: dexNewTypes
 
             // Pair each INVOKESPECIAL <init> with whatever actually
             // produces its receiver stack slot.
@@ -1128,15 +1189,18 @@ object BytecodeEditor {
             }
             if (newToInit.isEmpty()) continue
 
-            // Compute evidence for every site up front, in ordinal order.
+            // Compute evidence for every site up front, ordered by INVOKESPECIAL <init>
+            // position so it aligns directly with DEX's post-argument INVOKE_DIRECT <init> order.
             val sites = newToInit.entries
-                .sortedBy { newOrdinal[it.key] ?: Int.MAX_VALUE }
+                .sortedWith(compareBy<Map.Entry<TypeInsnNode, MethodInsnNode>> { invokeOrder[it.value] ?: Int.MAX_VALUE }
+                    .thenBy { newOrdinal[it.key] ?: Int.MAX_VALUE })
                 .map { (newInsn, invoke) ->
                     ConstructionSite(
                         newInsn = newInsn,
                         invoke = invoke,
                         requiredTypes = collectRequiredTypes(newInsn, invoke, insns, frames),
                         ordinal = newOrdinal[newInsn] ?: 0,
+                        invokeOrdinal = invokeOrder[invoke] ?: 0,
                     )
                 }
 
@@ -1149,13 +1213,24 @@ object BytecodeEditor {
                     resolvedConcrete[site.newInsn] = owner
                 }
             }
-            val alignment: Map<TypeInsnNode, String> =
-                if (dexTypesForMethod != null) {
-                    alignDexTypesForMethod(sites, dexTypesForMethod, resolvedConcrete, classNodes, loader)
-                } else {
-                    emptyMap()
+            val alignment: Map<TypeInsnNode, String> = when {
+                dexInitEntries != null -> {
+                    alignDexTypesForMethod(sites, dexInitEntries, resolvedConcrete, classNodes, loader)
                 }
-            for (site in sites) {
+                dexNewTypes != null -> {
+                    val newOrderedSites = sites.sortedBy { it.ordinal }
+                    alignDexTypesForMethod(
+                        newOrderedSites,
+                        dexNewTypes.map { it to null },
+                        resolvedConcrete,
+                        classNodes,
+                        loader,
+                    )
+                }
+                else -> emptyMap()
+            }
+            val initCountsMatch = dexInitEntries != null && dexInitEntries.size == sites.size
+            for ((siteIndex, site) in sites.withIndex()) {
                 val newInsn = site.newInsn
                 val invoke = site.invoke
                 val requiredTypes = site.requiredTypes
@@ -1165,7 +1240,14 @@ object BytecodeEditor {
 
                 fun resolveViaOracle(): String? =
                     alignment[newInsn]
-                        ?: resolveDexCandidate(requiredTypes, invoke.desc, ordinal, dexTypesForMethod, classNodes, loader)
+                        ?: resolveDexCandidate(
+                            requiredTypes = requiredTypes,
+                            invokeDesc = invoke.desc,
+                            ordinal = if (initCountsMatch) siteIndex else null,
+                            dexTypesForMethod = dexTypesForFallback,
+                            classNodes = classNodes,
+                            loader = loader,
+                        )
 
                 if (correctOwner == null) {
                     if (requiredTypes.size > 1) {

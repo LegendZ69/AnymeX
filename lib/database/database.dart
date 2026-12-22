@@ -15,6 +15,7 @@ import 'package:anymex/widgets/common/cloudflare_webview.dart';
 import 'package:isar_community/isar.dart';
 import 'package:get/get.dart';
 import 'package:anymex/controllers/network/network_manager.dart';
+import 'package:anymex/services/browser/native_headless_webview_bridge.dart';
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -99,6 +100,7 @@ class Database {
         await Logger.flush();
       }
       final networkManager = Get.put(NetworkManager());
+      NativeHeadlessWebViewBridge.init();
       AnymeXRuntimeBridge.onBridgeInitialized = () async {
         await networkManager.syncBridgeNetworkState();
       };

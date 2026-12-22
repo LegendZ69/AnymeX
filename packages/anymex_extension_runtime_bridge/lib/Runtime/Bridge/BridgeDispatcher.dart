@@ -67,6 +67,11 @@ class BridgeDispatcher {
     return SidecarBridge().cancelRequest(id);
   }
 
+  void sendWebViewEvent(Map<String, dynamic> event) {
+    if (Platform.isIOS) return;
+    SidecarBridge().sendWebViewEvent(event);
+  }
+
   void dispose() {
     if (Platform.isIOS) {
       EmbeddedJvmBridge().dispose();

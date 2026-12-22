@@ -179,7 +179,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   static const int _allSourcesMaxConcurrent = 8;
   static const Duration _allSourcesPerSourceTimeout = Duration(seconds: 25);
   Timer? _allSourcesSortTimer;
+  int _allSourcesTokenSeq = 0;
+  final Map<String, Source> _activeAllSourcesTokens = {};
   bool _hideEmptySources = false;
+  bool _hideFailedSources = false;
   String _lastSearchQuery = '';
   Map<String, dynamic> _lastApiFilters = {};
   List<Media>? _cachedSourceResults;
@@ -525,6 +528,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     String? query,
     Map<String, dynamic>? filters,
   }) async {
+    _cancelActiveAllSourcesRequests();
     final requestId = ++_searchGeneration;
     _autoFillCount = 0;
     _canAutoFillViewport = false;
@@ -905,6 +909,96 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     });
   }
 
+  void _cancelActiveAllSourcesRequests() {
+    if (_activeAllSourcesTokens.isEmpty) return;
+    final pending = Map<String, Source>.from(_activeAllSourcesTokens);
+    _activeAllSourcesTokens.clear();
+    for (final entry in pending.entries) {
+      unawaited(
+        entry.value.methods.cancelRequest(entry.key).catchError((_) {}),
+      );
+    }
+  }
+
+  Future<List<dynamic>> _runAllSourcesRequest(
+    Source source,
+    String searchQuery,
+  ) async {
+    final token = 'all_src_${_searchGeneration}_${++_allSourcesTokenSeq}';
+    _activeAllSourcesTokens[token] = source;
+    try {
+      final res = await source.methods
+          .search(
+            searchQuery,
+            1,
+            [],
+            parameters: SourceParams(cancelToken: token),
+          )
+          .timeout(
+            _allSourcesPerSourceTimeout,
+            onTimeout: () {
+              unawaited(source.methods.cancelRequest(token).catchError((_) {}));
+              throw TimeoutException(
+                'Request timed out after ${_allSourcesPerSourceTimeout.inSeconds}s',
+                _allSourcesPerSourceTimeout,
+              );
+            },
+          );
+      return res.list;
+    } finally {
+      _activeAllSourcesTokens.remove(token);
+    }
+  }
+
+  Future<List<dynamic>> _retryAllSourcesItem(ExtensionSearchItem item) {
+    final retryFuture = _runAllSourcesRequest(item.source, _lastSearchQuery);
+    item.retry(retryFuture);
+    return retryFuture;
+  }
+
+  String? _normalizedHostForSource(Source source) {
+    final raw = source.baseUrl?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return Uri.tryParse(raw)?.host.toLowerCase();
+  }
+
+  Future<void> _verifySourceAndRetry(ExtensionSearchItem item) async {
+    final baseUrl = item.source.baseUrl?.trim();
+    if (baseUrl == null || baseUrl.isEmpty) {
+      snackBar(context.l10n.baseUrlNotAvailableForThis);
+      return;
+    }
+    await navigate(
+      () => CloudflareBypassWebView(
+        url: baseUrl,
+        autoCloseOnClearance: true,
+      ),
+    );
+    if (!mounted) return;
+    final targetHost = _normalizedHostForSource(item.source);
+    final targets = <ExtensionSearchItem>[item];
+    if (targetHost != null && targetHost.isNotEmpty) {
+      for (final other in _extensionSearchItems) {
+        if (identical(other, item)) continue;
+        if (other.error == null) continue;
+        if (_normalizedHostForSource(other.source) == targetHost) {
+          targets.add(other);
+        }
+      }
+    }
+    for (final target in targets) {
+      unawaited(_retryAllSourcesItem(target));
+    }
+    setState(() {});
+  }
+
+  Future<void> _openSettingsAndRetry(ExtensionSearchItem item) async {
+    await navigate(() => SourcePreferenceScreen(source: item.source));
+    if (!mounted) return;
+    unawaited(_retryAllSourcesItem(item));
+    setState(() {});
+  }
+
   void _performAllSourcesSearch(String searchQuery, int requestId) {
     final key = '${effectiveType.name}|${searchQuery.toLowerCase().trim()}';
 
@@ -964,11 +1058,9 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         if (nextIdx >= entries.length) return;
         final current = entries[nextIdx++];
         try {
-          final res = await current.source.methods
-              .search(searchQuery, 1, [])
-              .timeout(_allSourcesPerSourceTimeout);
+          final list = await _runAllSourcesRequest(current.source, searchQuery);
           if (!current.completer.isCompleted) {
-            current.completer.complete(res.list);
+            current.completer.complete(list);
           }
         } catch (e) {
           if (!current.completer.isCompleted) {
@@ -1123,6 +1215,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _cancelActiveAllSourcesRequests();
     _allSourcesSortTimer?.cancel();
     _unregisterShortcuts?.call();
     _resultsScrollController
@@ -1251,6 +1344,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   void _switchMediaType(ItemType nextType) {
     if (effectiveType == nextType) return;
+    _cancelActiveAllSourcesRequests();
     ++_searchGeneration;
     _autoFillCount = 0;
     _canAutoFillViewport = false;
@@ -1293,6 +1387,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
 
   void _switchSearchService(ServicesType nextService) {
     if (_searchServiceType == nextService) return;
+    _cancelActiveAllSourcesRequests();
     ++_searchGeneration;
     _autoFillCount = 0;
     _canAutoFillViewport = false;
@@ -1374,6 +1469,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       hintText: hintText,
       onSubmitted: (query) => _performSearch(query: query),
       onClear: () {
+        _cancelActiveAllSourcesRequests();
         ++_searchGeneration;
         _autoFillCount = 0;
         _canAutoFillViewport = false;
@@ -1563,6 +1659,7 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
           label: context.l10n.all2,
           isSelected: false,
           onTap: () {
+            _cancelActiveAllSourcesRequests();
             ++_searchGeneration;
             _autoFillCount = 0;
             _canAutoFillViewport = false;
@@ -1808,9 +1905,11 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
       }
     }
 
-    final visibleItems = _hideEmptySources
-        ? sortedItems.where((e) => e.sortBucket != 3).toList(growable: false)
-        : sortedItems;
+    final visibleItems = sortedItems.where((e) {
+      if (_hideEmptySources && e.sortBucket == 3) return false;
+      if (_hideFailedSources && e.sortBucket == 2) return false;
+      return true;
+    }).toList(growable: false);
     final bottomPadding = MediaQuery.paddingOf(context).bottom + 84.0;
     final colors = Theme.of(context).colorScheme;
     final totalCount = sortedItems.length;
@@ -1845,6 +1944,34 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (failedCount > 0) ...[
+                GestureDetector(
+                  onTap: () {
+                    setState(() => _hideFailedSources = !_hideFailedSources);
+                  },
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _hideFailedSources
+                          ? colors.primary.opaque(0.16, iReallyMeanIt: true)
+                          : colors.surfaceContainerHighest
+                              .opaque(0.45, iReallyMeanIt: true),
+                      borderRadius: BorderRadius.circular(50),
+                    ),
+                    child: AnymeXText.semiBold(
+                      _hideFailedSources
+                          ? 'Show failed ($failedCount)'
+                          : 'Hide failed ($failedCount)',
+                      size: 11,
+                      color: _hideFailedSources
+                          ? colors.primary
+                          : colors.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+                if (emptyCount > 0) const SizedBox(width: 6),
+              ],
               if (emptyCount > 0)
                 GestureDetector(
                   onTap: () {
@@ -1892,18 +2019,10 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
                       source: item.source,
                       future: item.future,
                       type: effectiveType,
-                      onRetry: () {
-                        final retryFuture = item.source.methods
-                            .search(
-                              _lastSearchQuery,
-                              1,
-                              [],
-                            )
-                            .timeout(_allSourcesPerSourceTimeout)
-                            .then<List<dynamic>>((res) => res.list);
-                        item.retry(retryFuture);
-                        return retryFuture;
-                      },
+                      onRetry: () => _retryAllSourcesItem(item),
+                      onVerify: () => unawaited(_verifySourceAndRetry(item)),
+                      onOpenSettings: () =>
+                          unawaited(_openSettingsAndRetry(item)),
                     );
                   },
                 ),
@@ -1988,49 +2107,122 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
   }
 
   Widget _buildErrorState() {
+    final selectedSource = _selectedSource;
+    final errorInfo = (selectedSource != null && _errorMessage != null)
+        ? classifySourceSearchError(_errorMessage!)
+        : null;
+    final displayMessage =
+        errorInfo?.message ?? _errorMessage ?? context.l10n.pleaseTryAgainLater;
+    final canVerify = selectedSource != null &&
+        errorInfo?.kind == SourceSearchErrorKind.cloudflare &&
+        (selectedSource.baseUrl?.trim().isNotEmpty ?? false);
+    final canOpenSettings = selectedSource != null &&
+        errorInfo?.kind == SourceSearchErrorKind.unconfigured;
+
     return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: context.colors.error.opaque(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Iconsax.warning_2,
-              size: 48,
-              color: context.colors.error,
-            ),
-          ),
-          const SizedBox(height: 24),
-          AnymeXText.bold(
-            context.l10n.oopsSomethingWentWrong,
-            size: 18,
-          ),
-          const SizedBox(height: 8),
-          AnymeXText.regular(
-            _errorMessage ?? context.l10n.pleaseTryAgainLater,
-            textAlign: TextAlign.center,
-            size: 14,
-            color: Theme.of(context).colorScheme.onSurface.opaque(0.7),
-          ),
-          const SizedBox(height: 24),
-          ElevatedButton.icon(
-            onPressed: () => _performSearch(),
-            icon: Icon(Iconsax.refresh, color: context.colors.onPrimary),
-            label: const AnymeXText.semiBold('Try Again', size: 14),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: context.colors.primary,
-              foregroundColor: context.colors.onPrimary,
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: context.colors.error.opaque(0.1),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Iconsax.warning_2,
+                size: 48,
+                color: context.colors.error,
               ),
             ),
-          ),
-        ],
+            const SizedBox(height: 24),
+            AnymeXText.bold(
+              errorInfo != null && errorInfo.badgeLabel != 'Failed'
+                  ? errorInfo.badgeLabel
+                  : context.l10n.oopsSomethingWentWrong,
+              size: 18,
+            ),
+            const SizedBox(height: 8),
+            AnymeXText.regular(
+              displayMessage,
+              textAlign: TextAlign.center,
+              size: 14,
+              color: Theme.of(context).colorScheme.onSurface.opaque(0.7),
+            ),
+            const SizedBox(height: 24),
+            Wrap(
+              spacing: 12,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                if (canVerify)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await navigate(
+                        () => CloudflareBypassWebView(
+                          url: selectedSource.baseUrl!,
+                          autoCloseOnClearance: true,
+                        ),
+                      );
+                      if (mounted) {
+                        _singleSourceCache.clear();
+                        _performSearch();
+                      }
+                    },
+                    icon: const Icon(Icons.verified_user_outlined, size: 18),
+                    label: const AnymeXText.semiBold('Verify in Browser', size: 14),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                if (canOpenSettings)
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await navigate(
+                        () => SourcePreferenceScreen(source: selectedSource),
+                      );
+                      if (mounted) {
+                        _singleSourceCache.clear();
+                        _performSearch();
+                      }
+                    },
+                    icon: const Icon(Icons.settings_outlined, size: 18),
+                    label: const AnymeXText.semiBold('Extension Settings', size: 14),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ElevatedButton.icon(
+                  onPressed: () {
+                    _singleSourceCache.clear();
+                    _performSearch();
+                  },
+                  icon: Icon(Iconsax.refresh, color: context.colors.onPrimary),
+                  label: const AnymeXText.semiBold('Try Again', size: 14),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: context.colors.primary,
+                    foregroundColor: context.colors.onPrimary,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 24, vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

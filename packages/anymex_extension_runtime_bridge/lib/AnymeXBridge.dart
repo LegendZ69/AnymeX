@@ -19,7 +19,14 @@ class AnymeXRuntimeBridge {
   static Future<void> Function()? onBridgeInitialized;
   static Future<void> Function(String url)? onEnsureCookiesForUrl;
   static Future<bool> Function(String url)? onSolveCloudflare;
+  static Future<void> Function(Map<String, dynamic> command)? onWebViewCommand;
   static bool _handlerSetUp = false;
+
+  static void sendWebViewEvent(Map<String, dynamic> event) {
+    if (!Platform.isAndroid && !Platform.isIOS) {
+      BridgeDispatcher().sendWebViewEvent(event);
+    }
+  }
 
   static void _setupMethodCallHandler() {
     if (_handlerSetUp) return;

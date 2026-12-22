@@ -1,11 +1,23 @@
 package android.webkit;
 
+import com.anymex.desktop.DesktopWebViewBridge;
+import eu.kanade.tachiyomi.network.NetworkHelper;
+
 public class WebSettings {
-    private String userAgent = "";
+    private final String sessionId;
+    private String userAgent = NetworkHelper.Companion.defaultUserAgentProvider();
     private boolean blockNetworkImage = false;
     private boolean blockNetworkLoads = false;
     private int textZoom = 100;
     private boolean safeBrowsingEnabled = false;
+
+    public WebSettings() {
+        this(null);
+    }
+
+    public WebSettings(String sessionId) {
+        this.sessionId = sessionId;
+    }
 
     public void setJavaScriptEnabled(boolean flag) {}
     public void setDomStorageEnabled(boolean flag) {}
@@ -13,8 +25,18 @@ public class WebSettings {
     public void setUseWideViewPort(boolean flag) {}
     public void setLoadWithOverviewMode(boolean flag) {}
     public void setCacheMode(int mode) {}
-    public void setUserAgentString(String ua) { this.userAgent = ua != null ? ua : ""; }
-    public String getUserAgentString() { return userAgent; }
+    public void setUserAgentString(String ua) {
+        this.userAgent = ua != null ? ua : "";
+        if (sessionId != null) {
+            DesktopWebViewBridge.INSTANCE.setUserAgent(sessionId, this.userAgent);
+        }
+    }
+    public String getUserAgentString() {
+        if (userAgent == null || userAgent.isEmpty()) {
+            return NetworkHelper.Companion.defaultUserAgentProvider();
+        }
+        return userAgent;
+    }
     public void setBlockNetworkImage(boolean flag) { this.blockNetworkImage = flag; }
     public boolean getBlockNetworkImage() { return blockNetworkImage; }
     public void setBlockNetworkLoads(boolean flag) { this.blockNetworkLoads = flag; }

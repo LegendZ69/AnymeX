@@ -145,6 +145,10 @@ object DesktopExtensionLoader {
                 val path = if (methodArgs.has("folderPath")) getSafeString("folderPath") else getSafeString("path")
                 AniyomiSourceMethods.loadExtensions(path)
             }
+            "reloadExtensionJar" -> {
+                val jarPath = getSafeString("jarPath")
+                AniyomiSourceMethods.reloadExtensionJar(jarPath)
+            }
             "getPopular" -> {
                 val sourceId = getSafeString("sourceId")
                 val page = getSafeInt("page", 1)
@@ -475,7 +479,13 @@ fun main(args: Array<String>) = runBlocking {
     
     val activeJobs = ConcurrentHashMap<String, Job>()
     val outLock = Any()
-    
+
+    DesktopWebViewBridge.emitEvent = { jsonLine ->
+        synchronized(outLock) {
+            cleanOut.println(jsonLine)
+        }
+    }
+
     val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     System.err.println("AnymeX Sidecar Process Started")
@@ -517,6 +527,11 @@ fun main(args: Array<String>) = runBlocking {
 
                 fun getSafeBoolean(key: String, default: Boolean): Boolean =
                     methodArgs.get(key)?.let { if (it.isJsonPrimitive && it.asJsonPrimitive.isBoolean) it.asBoolean else default } ?: default
+
+                if (method == "webviewEvent") {
+                    DesktopWebViewBridge.handleHostEvent(methodArgs)
+                    return@launch
+                }
 
                 if (method == "cancel") {
                     val targetId = getSafeString("id")

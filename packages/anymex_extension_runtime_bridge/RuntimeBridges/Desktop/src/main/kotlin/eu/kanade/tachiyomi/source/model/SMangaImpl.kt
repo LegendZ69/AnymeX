@@ -31,4 +31,12 @@ class SMangaImpl : SManga {
         set(value) {
             _memo = value ?: kotlinx.serialization.json.JsonObject(emptyMap())
         }
+
+    override var banner: String? = null
+
+    override var contentRating: SManga.ContentRating? = null
+
+    override var readingMode: SManga.ReadingMode? = null
+
+    override var trackers: Map<SManga.Tracker, String> = emptyMap()
 }

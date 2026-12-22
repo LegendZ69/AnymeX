@@ -14,4 +14,13 @@ class SChapterImpl : SChapter {
 
     override var scanlator: String? = null
     override var memo: kotlinx.serialization.json.JsonObject? = kotlinx.serialization.json.JsonObject(emptyMap())
+    override var thumbnail: SChapter.Thumbnail? = null
+    override var hasMusic: Boolean = false
+    private var _scanlators: List<String>? = null
+    override var scanlators: List<String>?
+        get() = _scanlators ?: scanlator?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }
+        set(value) {
+            _scanlators = value
+            scanlator = value?.joinToString(", ")
+        }
 }

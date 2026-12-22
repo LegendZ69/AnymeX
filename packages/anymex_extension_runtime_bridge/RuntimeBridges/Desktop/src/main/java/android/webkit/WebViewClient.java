@@ -12,6 +12,18 @@ public class WebViewClient {
     public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
     }
 
+    public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+        if (request != null && request.isForMainFrame() && error != null) {
+            String url = request.getUrl() != null ? request.getUrl().toString() : "";
+            CharSequence desc = error.getDescription();
+            onReceivedError(view, error.getErrorCode(), desc != null ? desc.toString() : "", url);
+        }
+    }
+
+    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        return false;
+    }
+
     public void shouldOverrideUrlLoading(WebView view, String url) {
     }
 

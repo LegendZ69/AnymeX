@@ -304,6 +304,131 @@ void main() {
       expect(find.text('Searching...'), findsNothing);
       expect(find.text('No results found'), findsOneWidget);
     });
+
+    testWidgets('shows Verify button for Cloudflare challenge errors',
+        (tester) async {
+      final source = Source(
+        id: 'src-cf',
+        name: 'Kagane',
+        lang: 'en',
+        baseUrl: 'https://kagane.moe',
+        itemType: ItemType.manga,
+      );
+      final item = ExtensionSearchItem(
+        source: source,
+        future: Future<List<dynamic>>.error(
+          Exception('Cloudflare verification required'),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      var verifyTapped = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SourceSearchCarousel(
+              item: item,
+              source: source,
+              future: item.future,
+              type: ItemType.manga,
+              onVerify: () => verifyTapped = true,
+              onRetry: () => Future<List<dynamic>>.value(const []),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Verification'), findsOneWidget);
+      expect(find.text('Cloudflare verification required'), findsOneWidget);
+      expect(find.text('Verify'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+
+      await tester.tap(find.text('Verify'));
+      expect(verifyTapped, isTrue);
+    });
+
+    testWidgets('shows Settings button for unconfigured self-hosted sources',
+        (tester) async {
+      final source = Source(
+        id: 'src-kavita',
+        name: 'Kavita (1)',
+        lang: 'all',
+        itemType: ItemType.manga,
+      );
+      final item = ExtensionSearchItem(
+        source: source,
+        future: Future<List<dynamic>>.error(
+          Exception('OPDS URL required\nPlease configure your Kavita server connection'),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+
+      var settingsTapped = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SourceSearchCarousel(
+              item: item,
+              source: source,
+              future: item.future,
+              type: ItemType.manga,
+              onOpenSettings: () => settingsTapped = true,
+              onRetry: () => Future<List<dynamic>>.value(const []),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Not configured'), findsOneWidget);
+      expect(find.text('Settings'), findsOneWidget);
+
+      await tester.tap(find.text('Settings'));
+      expect(settingsTapped, isTrue);
+    });
+  });
+
+  group('classifySourceSearchError', () {
+    test('classifies Cloudflare, geo-block, maintenance, config, timeout, offline',
+        () {
+      expect(
+        classifySourceSearchError(Exception('Cloudflare verification required')).kind,
+        SourceSearchErrorKind.cloudflare,
+      );
+      expect(
+        classifySourceSearchError(Exception('HTTP error 403')).kind,
+        SourceSearchErrorKind.cloudflare,
+      );
+      expect(
+        classifySourceSearchError(Exception('Region restricted (Japan IP required)')).kind,
+        SourceSearchErrorKind.regionRestricted,
+      );
+      expect(
+        classifySourceSearchError(Exception('Site under maintenance')).kind,
+        SourceSearchErrorKind.maintenance,
+      );
+      expect(
+        classifySourceSearchError(
+          Exception('Set Tachidesk server url in extension settings'),
+        ).kind,
+        SourceSearchErrorKind.unconfigured,
+      );
+      final timeoutInfo = classifySourceSearchError(
+        TimeoutException('Future not completed', const Duration(seconds: 25)),
+      );
+      expect(timeoutInfo.kind, SourceSearchErrorKind.timeout);
+      expect(timeoutInfo.message, 'Request timed out (25s)');
+
+      final dnsInfo = classifySourceSearchError(
+        Exception('blacktoon426.com: nodename nor servname provided, or not known'),
+      );
+      expect(dnsInfo.kind, SourceSearchErrorKind.offline);
+      expect(dnsInfo.message, 'Site domain unreachable (blacktoon426.com)');
+
+      expect(
+        classifySourceSearchError(Exception('HTTP error 530')).kind,
+        SourceSearchErrorKind.offline,
+      );
+    });
   });
 
   group('ReusableCarousel PageStorageKey isolation', () {

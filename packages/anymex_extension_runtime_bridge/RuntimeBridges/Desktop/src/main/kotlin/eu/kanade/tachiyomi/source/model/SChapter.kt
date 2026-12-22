@@ -18,6 +18,20 @@ interface SChapter : Serializable {
 
     var memo: kotlinx.serialization.json.JsonObject?
 
+    var thumbnail: Thumbnail?
+        get() = null
+        set(_) {}
+
+    var hasMusic: Boolean
+        get() = false
+        set(_) {}
+
+    var scanlators: List<String>?
+        get() = scanlator?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }
+        set(value) {
+            scanlator = value?.joinToString(", ")
+        }
+
     fun copyFrom(other: SChapter) {
         name = other.name
         url = other.url
@@ -25,7 +39,14 @@ interface SChapter : Serializable {
         chapter_number = other.chapter_number
         scanlator = other.scanlator
         memo = other.memo
+        thumbnail = other.thumbnail
+        hasMusic = other.hasMusic
     }
+
+    data class Thumbnail(
+        val url: String,
+        val aspectRatio: Double = 0.0,
+    ) : Serializable
 
     companion object {
         fun create(): SChapter {

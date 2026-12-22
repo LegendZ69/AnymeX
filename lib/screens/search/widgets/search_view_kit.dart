@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:anymex/controllers/service_handler/service_handler.dart';
 import 'package:anymex/screens/search/search_view.dart';
 import 'package:anymex/utils/function.dart';
@@ -342,12 +343,186 @@ class _BlinkingSkeletonCardState extends State<_BlinkingSkeletonCard>
   }
 }
 
+enum SourceSearchErrorKind {
+  cloudflare,
+  unconfigured,
+  regionRestricted,
+  maintenance,
+  offline,
+  timeout,
+  generic,
+}
+
+class SourceSearchErrorInfo {
+  final SourceSearchErrorKind kind;
+  final String badgeLabel;
+  final String message;
+
+  const SourceSearchErrorInfo({
+    required this.kind,
+    required this.badgeLabel,
+    required this.message,
+  });
+
+  bool get isSoftWarning =>
+      kind == SourceSearchErrorKind.cloudflare ||
+      kind == SourceSearchErrorKind.unconfigured ||
+      kind == SourceSearchErrorKind.regionRestricted ||
+      kind == SourceSearchErrorKind.maintenance;
+}
+
+String _cleanSourceErrorText(Object error) {
+  if (error is TimeoutException) {
+    final secs = error.duration?.inSeconds;
+    if (secs != null && secs > 0) {
+      return 'Request timed out (${secs}s)';
+    }
+    return 'Request timed out';
+  }
+  var text = error.toString().trim();
+  final prefixRe = RegExp(
+    r'^(?:(?:java\.io\.|java\.net\.|javax\.net\.ssl\.|kotlin\.)?[A-Za-z0-9_.]*Exception:\s*)+',
+  );
+  text = text.replaceFirst(prefixRe, '').trim();
+  text = text.replaceAll(RegExp(r'\s*\n+\s*'), ' · ');
+  return text.isEmpty ? 'Request failed' : text;
+}
+
+SourceSearchErrorInfo classifySourceSearchError(Object error) {
+  final raw = error.toString();
+  final cleaned = _cleanSourceErrorText(error);
+  final lower = cleaned.toLowerCase();
+  final rawLower = raw.toLowerCase();
+
+  // 1. Self-hosted / unconfigured extensions (Kavita, Suwayomi, Komga, etc.)
+  if (lower.contains('opds url required') ||
+      lower.contains('configure your kavita') ||
+      lower.contains('set tachidesk server url') ||
+      (lower.contains('server url') &&
+          (lower.contains('settings') ||
+              lower.contains('configure') ||
+              lower.contains('required')))) {
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.unconfigured,
+      badgeLabel: 'Not configured',
+      message: cleaned,
+    );
+  }
+
+  // 2. Geo-blocked / region-restricted publishers
+  if (lower.contains('region restricted') ||
+      lower.contains('japan ip required') ||
+      lower.contains('geo-blocked') ||
+      lower.contains('not available in your country') ||
+      raw.contains('アクセスを制限しております')) {
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.regionRestricted,
+      badgeLabel: 'Region locked',
+      message: cleaned,
+    );
+  }
+
+  // 3. Site maintenance
+  if (lower.contains('under maintenance') || raw.contains('メンテナンス中')) {
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.maintenance,
+      badgeLabel: 'Maintenance',
+      message: cleaned,
+    );
+  }
+
+  // 4. Cloudflare / browser verification challenges
+  if (lower.contains('cloudflare') ||
+      lower.contains('cf-mitigated') ||
+      lower.contains('http error 403') ||
+      lower.contains('status code 403') ||
+      lower.contains('403 forbidden')) {
+    final msg = (lower == 'http error 403' || lower == 'status code 403')
+        ? 'Cloudflare or site verification required (HTTP 403)'
+        : cleaned;
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.cloudflare,
+      badgeLabel: 'Verification',
+      message: msg,
+    );
+  }
+
+  // 5. Timeouts
+  if (error is TimeoutException ||
+      rawLower.contains('timeoutexception') ||
+      lower.contains('timed out')) {
+    final secsMatch = RegExp(r'0:00:(\d+)\.').firstMatch(raw);
+    final msg = error is TimeoutException
+        ? cleaned
+        : (secsMatch != null
+            ? 'Request timed out (${secsMatch.group(1)}s)'
+            : cleaned);
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.timeout,
+      badgeLabel: 'Timed out',
+      message: msg,
+    );
+  }
+
+  // 6. Unreachable / dead upstream hosts & endpoints
+  if (lower.contains('nodename nor servname') ||
+      lower.contains('unknownhost') ||
+      lower.contains('failed host lookup')) {
+    final hostMatch = RegExp(r'^([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}):').firstMatch(cleaned);
+    final msg = hostMatch != null
+        ? 'Site domain unreachable (${hostMatch.group(1)})'
+        : 'Site domain unreachable';
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.offline,
+      badgeLabel: 'Unavailable',
+      message: msg,
+    );
+  }
+  if (lower.contains('http error 530') ||
+      lower.contains('http error 521') ||
+      lower.contains('http error 522') ||
+      lower.contains('http error 523') ||
+      lower.contains('http error 525') ||
+      lower.contains('http error 526')) {
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.offline,
+      badgeLabel: 'Unavailable',
+      message: 'Site host offline ($cleaned)',
+    );
+  }
+  if (lower.contains('http error 404')) {
+    return const SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.offline,
+      badgeLabel: 'Unavailable',
+      message: 'Search endpoint not found (HTTP 404)',
+    );
+  }
+  if (lower.contains('sslhandshake') ||
+      lower.contains('certpathvalidator') ||
+      lower.contains('connection refused') ||
+      lower.contains('failed to connect')) {
+    return SourceSearchErrorInfo(
+      kind: SourceSearchErrorKind.offline,
+      badgeLabel: 'Unavailable',
+      message: cleaned,
+    );
+  }
+
+  return SourceSearchErrorInfo(
+    kind: SourceSearchErrorKind.generic,
+    badgeLabel: 'Failed',
+    message: cleaned,
+  );
+}
+
 class SourceSearchCarousel extends StatefulWidget {
   final ExtensionSearchItem? item;
   final Source source;
   final Future<List<dynamic>> future;
   final ItemType type;
   final Future<List<dynamic>> Function()? onRetry;
+  final VoidCallback? onVerify;
+  final VoidCallback? onOpenSettings;
 
   const SourceSearchCarousel({
     super.key,
@@ -356,6 +531,8 @@ class SourceSearchCarousel extends StatefulWidget {
     required this.future,
     required this.type,
     this.onRetry,
+    this.onVerify,
+    this.onOpenSettings,
   });
 
   @override
@@ -421,7 +598,32 @@ class _SourceSearchCarouselState extends State<SourceSearchCarousel> {
     final colors = Theme.of(context).colorScheme;
     final isWaiting = _isWaiting;
     final hasError = _error != null;
+    final errorInfo = hasError ? classifySourceSearchError(_error!) : null;
     final data = _data;
+    final Color errorToneColor = switch (errorInfo?.kind) {
+      SourceSearchErrorKind.cloudflare ||
+      SourceSearchErrorKind.unconfigured =>
+        colors.tertiary,
+      SourceSearchErrorKind.regionRestricted ||
+      SourceSearchErrorKind.maintenance =>
+        colors.onSurfaceVariant,
+      _ => colors.error,
+    };
+    final IconData errorIcon = switch (errorInfo?.kind) {
+      SourceSearchErrorKind.cloudflare => Icons.verified_user_outlined,
+      SourceSearchErrorKind.unconfigured => Icons.settings_outlined,
+      SourceSearchErrorKind.regionRestricted => Icons.public_off_rounded,
+      SourceSearchErrorKind.maintenance => Icons.construction_rounded,
+      SourceSearchErrorKind.timeout => Icons.timer_off_outlined,
+      SourceSearchErrorKind.offline => Icons.cloud_off_rounded,
+      _ => Icons.error_outline_rounded,
+    };
+    final canVerify = errorInfo?.kind == SourceSearchErrorKind.cloudflare &&
+        widget.onVerify != null &&
+        (widget.source.baseUrl?.trim().isNotEmpty ?? false);
+    final canOpenSettings =
+        errorInfo?.kind == SourceSearchErrorKind.unconfigured &&
+            widget.onOpenSettings != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -532,9 +734,9 @@ class _SourceSearchCarouselState extends State<SourceSearchCarousel> {
                 )
               else if (hasError)
                 AnymeXText.semiBold(
-                  'Failed',
+                  errorInfo!.badgeLabel,
                   size: 11.5,
-                  color: colors.error,
+                  color: errorToneColor,
                 )
               else
                 AnymeXText.regular(
@@ -566,30 +768,75 @@ class _SourceSearchCarouselState extends State<SourceSearchCarousel> {
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: colors.errorContainer.opaque(0.22, iReallyMeanIt: true),
+                color: (errorInfo!.isSoftWarning
+                        ? errorToneColor.opaque(0.10, iReallyMeanIt: true)
+                        : colors.errorContainer
+                            .opaque(0.22, iReallyMeanIt: true)),
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
-                  color: colors.error.opaque(0.3, iReallyMeanIt: true),
+                  color: errorToneColor.opaque(0.3, iReallyMeanIt: true),
                   width: 0.6,
                 ),
               ),
               child: Row(
                 children: [
                   Icon(
-                    Icons.error_outline_rounded,
+                    errorIcon,
                     size: 18,
-                    color: colors.error,
+                    color: errorToneColor,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: AnymeXText.regular(
-                      '$_error',
+                      errorInfo.message,
                       size: 12,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       color: colors.onSurface.opaque(0.82, iReallyMeanIt: true),
                     ),
                   ),
+                  if (canVerify) ...[
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: widget.onVerify,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.primary.opaque(0.18, iReallyMeanIt: true),
+                          borderRadius: BorderRadius.circular(50),
+                        ),
+                        child: AnymeXText.semiBold(
+                          'Verify',
+                          size: 11,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (canOpenSettings) ...[
+                    const SizedBox(width: 8),
+                    GestureDetector(
+                      onTap: widget.onOpenSettings,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colors.primary.opaque(0.18, iReallyMeanIt: true),
+                          borderRadius: BorderRadius.circular(50),
+                        ),
+                        child: AnymeXText.semiBold(
+                          'Settings',
+                          size: 11,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ),
+                  ],
                   if (widget.onRetry != null) ...[
                     const SizedBox(width: 8),
                     GestureDetector(
@@ -609,13 +856,13 @@ class _SourceSearchCarouselState extends State<SourceSearchCarousel> {
                           vertical: 5,
                         ),
                         decoration: BoxDecoration(
-                          color: colors.error.opaque(0.16, iReallyMeanIt: true),
+                          color: errorToneColor.opaque(0.16, iReallyMeanIt: true),
                           borderRadius: BorderRadius.circular(50),
                         ),
                         child: AnymeXText.semiBold(
                           'Retry',
                           size: 11,
-                          color: colors.error,
+                          color: errorToneColor,
                         ),
                       ),
                     ),

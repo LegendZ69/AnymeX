@@ -194,6 +194,18 @@ class SidecarBridge {
     if (line.isEmpty) return;
     try {
       final response = jsonDecode(line);
+      if (response is Map && response['event'] == 'webview') {
+        final handler = AnymeXRuntimeBridge.onWebViewCommand;
+        if (handler != null) {
+          unawaited(handler(Map<String, dynamic>.from(response)));
+        } else {
+          sendWebViewEvent({
+            'op': 'unsupported',
+            'sessionId': response['sessionId']?.toString() ?? '',
+          });
+        }
+        return;
+      }
       final id = response['id']?.toString();
       final data = response['data'];
       final error = response['error'];
@@ -321,6 +333,16 @@ class SidecarBridge {
     });
 
     return controller.stream;
+  }
+
+  void sendWebViewEvent(Map<String, dynamic> args) {
+    if (!_initialized || _process == null) return;
+    try {
+      _process!.stdin.writeln(jsonEncode({
+        'method': 'webviewEvent',
+        'args': args,
+      }));
+    } catch (_) {}
   }
 
   void dispose() {

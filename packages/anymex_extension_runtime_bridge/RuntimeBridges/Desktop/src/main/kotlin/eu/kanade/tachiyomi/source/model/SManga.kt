@@ -28,9 +28,29 @@ interface SManga : Serializable {
 
     var memo: kotlinx.serialization.json.JsonObject?
 
+    var banner: String?
+        get() = null
+        set(_) {}
+
+    var contentRating: ContentRating?
+        get() = null
+        set(_) {}
+
+    var readingMode: ReadingMode?
+        get() = null
+        set(_) {}
+
+    var trackers: Map<Tracker, String>
+        get() = emptyMap()
+        set(_) {}
+
     fun getGenres(): List<String>? {
         if (genre.isNullOrBlank()) return null
         return genre?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct()
+    }
+
+    fun setGenres(genres: List<String>?) {
+        genre = genres?.joinToString(", ")
     }
 
     fun copy() = create().also {
@@ -45,6 +65,37 @@ interface SManga : Serializable {
         it.update_strategy = update_strategy
         it.initialized = initialized
         it.memo = memo
+        it.banner = banner
+        it.contentRating = contentRating
+        it.readingMode = readingMode
+        it.trackers = trackers
+    }
+
+    enum class ContentRating {
+        Everyone,
+        Teen,
+        Mature,
+        Adults,
+    }
+
+    enum class ReadingMode {
+        RightToLeft,
+        LeftToRight,
+        LongStrip,
+    }
+
+    enum class Tracker {
+        AniList,
+        AnimePlanet,
+        Bangumi,
+        Comick,
+        Hikka,
+        Kitsu,
+        MangaBaka,
+        MangaUpdates,
+        MyAnimeList,
+        NovelUpdates,
+        Shikimori,
     }
 
     companion object {

@@ -102,6 +102,36 @@ object AniyomiSourceMethods {
         }
     }
     private val gson = Gson()
+    private val loadLock = Any()
+    @Volatile
+    private var activeLoadLatch: java.util.concurrent.CountDownLatch? = null
+    @Volatile
+    private var lastExtensionsFolderPath: String? = null
+    private val loadedSourceIdsByJar = ConcurrentHashMap<String, Set<String>>()
+
+    private fun awaitActiveLoadIfNeeded() {
+        val latch = activeLoadLatch ?: return
+        try {
+            latch.await(15, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    private fun isRawSpaEmptyPagiError(t: Throwable?): Boolean {
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth++ < 8) {
+            val msg = cur.message.orEmpty()
+            if (msg.contains("eu.kanade.tachiyomi.multisrc.rawspa.PagiDto") &&
+                msg.contains("button")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
     
     private data class PrefHandlers(
         val pref: Preference,
@@ -251,6 +281,7 @@ object AniyomiSourceMethods {
             else -> isAnimeObj.toString().toBoolean()
         }
         System.err.println("[INFO] fetchPopular called for source '$className' (page $page, isAnime: $anime)")
+        awaitActiveLoadIfNeeded()
         return try {
             if (anime) {
                 val source = DesktopExtensionLoader.loadedAnimeSources[className] as? AnimeCatalogueSource
@@ -272,6 +303,10 @@ object AniyomiSourceMethods {
                 gson.toJson(map)
             }
         } catch (e: Exception) {
+            if (isRawSpaEmptyPagiError(e)) {
+                System.err.println("[INFO] fetchPopular for rawspa source '$className' returned empty pagi without button; returning empty list")
+                return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false))
+            }
             System.err.println("[ERROR] fetchPopular failed for source '$className' (page $page, isAnime: $anime): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
             gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to (e.message ?: e.javaClass.simpleName)))
@@ -285,6 +320,7 @@ object AniyomiSourceMethods {
             else -> isAnimeObj.toString().toBoolean()
         }
         System.err.println("[INFO] fetchLatestUpdates called for source '$className' (page $page, isAnime: $anime)")
+        awaitActiveLoadIfNeeded()
         return try {
             if (anime) {
                 val source = DesktopExtensionLoader.loadedAnimeSources[className] as? AnimeCatalogueSource
@@ -304,6 +340,10 @@ object AniyomiSourceMethods {
                 gson.toJson(mapOf("list" to result.mangas.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
             }
         } catch (e: Exception) {
+            if (isRawSpaEmptyPagiError(e)) {
+                System.err.println("[INFO] fetchLatestUpdates for rawspa source '$className' returned empty pagi without button; returning empty list")
+                return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false))
+            }
             System.err.println("[ERROR] fetchLatestUpdates failed for source '$className' (page $page, isAnime: $anime): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
             gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to (e.message ?: e.javaClass.simpleName)))
@@ -317,6 +357,7 @@ object AniyomiSourceMethods {
             else -> isAnimeObj.toString().toBoolean()
         }
         System.err.println("[INFO] search called for source '$className' (query '$query', page $page, isAnime: $anime)")
+        awaitActiveLoadIfNeeded()
         return try {
             if (anime) {
                 val source = DesktopExtensionLoader.loadedAnimeSources[className] as? AnimeCatalogueSource
@@ -354,6 +395,10 @@ object AniyomiSourceMethods {
                 gson.toJson(mapOf("list" to result.mangas.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
             }
         } catch (e: Exception) {
+            if (isRawSpaEmptyPagiError(e)) {
+                System.err.println("[INFO] search for rawspa source '$className' (query '$query') returned empty pagi without button; returning empty list")
+                return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false))
+            }
             System.err.println("[ERROR] search failed for source '$className' (query '$query', page $page, isAnime: $anime): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
             gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to (e.message ?: e.javaClass.simpleName)))
@@ -1221,7 +1266,7 @@ object AniyomiSourceMethods {
         } catch (e: Exception) { return "failure" }
     }
 
-    val classLoaders = mutableMapOf<String, java.net.URLClassLoader>()
+    val classLoaders = ConcurrentHashMap<String, java.net.URLClassLoader>()
 
     private fun isAssignableByClassName(clazz: Class<*>, targetNames: List<String>): Boolean {
         var current: Class<*>? = clazz
@@ -1322,7 +1367,9 @@ object AniyomiSourceMethods {
         classLoader: java.net.URLClassLoader,
         jsonArray: com.google.gson.JsonArray,
         needsRepair: Boolean = false,
-        jarFile: java.io.File? = null
+        jarFile: java.io.File? = null,
+        registeredIds: MutableSet<String>? = null,
+        supersededLoaders: MutableSet<java.net.URLClassLoader>? = null,
     ) {
         when (instance) {
             is eu.kanade.tachiyomi.animesource.AnimeSource -> {
@@ -1348,9 +1395,14 @@ object AniyomiSourceMethods {
                     addProperty("supportsLatest", (instance as? eu.kanade.tachiyomi.animesource.AnimeCatalogueSource)?.supportsLatest ?: false)
                     addProperty("supportsPopular", instance is eu.kanade.tachiyomi.animesource.AnimeCatalogueSource)
                 }
+                val idStr = instance.id.toString()
                 jsonArray.add(extObj)
-                DesktopExtensionLoader.loadedAnimeSources[instance.id.toString()] = instance
-                classLoaders[instance.id.toString()] = classLoader
+                DesktopExtensionLoader.loadedAnimeSources[idStr] = instance
+                val oldLoader = classLoaders.put(idStr, classLoader)
+                if (oldLoader != null && oldLoader !== classLoader) {
+                    supersededLoaders?.add(oldLoader)
+                }
+                registeredIds?.add(idStr)
                 System.err.println("    [OK] AnimeSource: ${instance.name} (${instance.lang})")
             }
             is eu.kanade.tachiyomi.animesource.AnimeSourceFactory -> {
@@ -1378,9 +1430,14 @@ object AniyomiSourceMethods {
                             addProperty("supportsLatest", (src as? eu.kanade.tachiyomi.animesource.AnimeCatalogueSource)?.supportsLatest ?: false)
                             addProperty("supportsPopular", src is eu.kanade.tachiyomi.animesource.AnimeCatalogueSource)
                         }
+                        val idStr = src.id.toString()
                         jsonArray.add(extObj)
-                        DesktopExtensionLoader.loadedAnimeSources[src.id.toString()] = src
-                        classLoaders[src.id.toString()] = classLoader
+                        DesktopExtensionLoader.loadedAnimeSources[idStr] = src
+                        val oldLoader = classLoaders.put(idStr, classLoader)
+                        if (oldLoader != null && oldLoader !== classLoader) {
+                            supersededLoaders?.add(oldLoader)
+                        }
+                        registeredIds?.add(idStr)
                         System.err.println("    [OK] AnimeSource (factory): ${src.name} (${src.lang})")
                     }
                 } catch (e: Throwable) {
@@ -1411,9 +1468,14 @@ object AniyomiSourceMethods {
                     addProperty("supportsLatest", (instance as? eu.kanade.tachiyomi.source.CatalogueSource)?.supportsLatest ?: false)
                     addProperty("supportsPopular", instance is eu.kanade.tachiyomi.source.CatalogueSource)
                 }
+                val idStr = instance.id.toString()
                 jsonArray.add(extObj)
-                DesktopExtensionLoader.loadedMangaSources[instance.id.toString()] = instance
-                classLoaders[instance.id.toString()] = classLoader
+                DesktopExtensionLoader.loadedMangaSources[idStr] = instance
+                val oldLoader = classLoaders.put(idStr, classLoader)
+                if (oldLoader != null && oldLoader !== classLoader) {
+                    supersededLoaders?.add(oldLoader)
+                }
+                registeredIds?.add(idStr)
                 System.err.println("    [OK] ${if (isNovel) "NovelSource" else "MangaSource"}: ${instance.name} (${instance.lang})")
             }
             is eu.kanade.tachiyomi.source.SourceFactory -> {
@@ -1442,9 +1504,14 @@ object AniyomiSourceMethods {
                             addProperty("supportsLatest", (src as? eu.kanade.tachiyomi.source.CatalogueSource)?.supportsLatest ?: false)
                             addProperty("supportsPopular", src is eu.kanade.tachiyomi.source.CatalogueSource)
                         }
+                        val idStr = src.id.toString()
                         jsonArray.add(extObj)
-                        DesktopExtensionLoader.loadedMangaSources[src.id.toString()] = src
-                        classLoaders[src.id.toString()] = classLoader
+                        DesktopExtensionLoader.loadedMangaSources[idStr] = src
+                        val oldLoader = classLoaders.put(idStr, classLoader)
+                        if (oldLoader != null && oldLoader !== classLoader) {
+                            supersededLoaders?.add(oldLoader)
+                        }
+                        registeredIds?.add(idStr)
                         System.err.println("    [OK] ${if (isNovel) "NovelSource" else "MangaSource"} (factory): ${src.name} (${src.lang})")
                     }
                 } catch (e: Throwable) {
@@ -1454,154 +1521,240 @@ object AniyomiSourceMethods {
         }
     }
 
+    private val animeTargetNames = listOf(
+        "eu.kanade.tachiyomi.animesource.AnimeSource",
+        "eu.kanade.tachiyomi.animesource.AnimeCatalogueSource",
+        "eu.kanade.tachiyomi.animesource.online.AnimeHttpSource"
+    )
+    private val mangaTargetNames = listOf(
+        "eu.kanade.tachiyomi.source.MangaSource",
+        "eu.kanade.tachiyomi.source.Source",
+        "eu.kanade.tachiyomi.source.NovelSource",
+        "eu.kanade.tachiyomi.source.CatalogueSource",
+        "eu.kanade.tachiyomi.source.online.HttpSource"
+    )
+
+    private fun loadSingleJar(jar: java.io.File, jsonArray: com.google.gson.JsonArray) {
+        System.err.println("Processing JAR: ${jar.name}")
+        val registeredIds = mutableSetOf<String>()
+        val supersededLoaders = mutableSetOf<java.net.URLClassLoader>()
+        try {
+            if (!JarFixer.isFixed(jar)) {
+                try {
+                    JarFixer.fixStackmapFrames(jar)
+                } catch (e: Throwable) {
+                    System.err.println("    [FIX ERROR] JarFixer failed on ${jar.name}: ${e.message}")
+                }
+            }
+            val strippedGraphics = JarFixer.hasStrippedGraphics(jar)
+            val erasedFilters = JarFixer.hasErasedFilterSubclasses(jar)
+            val needsRepair = strippedGraphics || erasedFilters
+            if (needsRepair) {
+                val reasons = buildList {
+                    if (strippedGraphics) add("stripped android.graphics bytecode")
+                    if (erasedFilters) add("erased Filter subclass bytecode")
+                }.joinToString(" + ")
+                System.err.println("    [REPAIR NEEDED] ${jar.name} has $reasons from an older build")
+            }
+
+            val tempJar = java.io.File.createTempFile("ext_${jar.nameWithoutExtension}_", ".jar")
+            tempJar.deleteOnExit()
+            jar.copyTo(tempJar, overwrite = true)
+
+            val classLoader = com.anymex.desktop.ChildFirstURLClassLoader(arrayOf(tempJar.toURI().toURL()), DesktopExtensionLoader::class.java.classLoader)
+
+            var extMeta: ExtensionMeta? = null
+            try {
+                java.util.jar.JarFile(tempJar).use { jf ->
+                    val entry = jf.getJarEntry("META-INF/anymex-extension.json")
+                        ?: jf.getJarEntry("META-INF/miwayomi-extension.json")
+                    if (entry != null) {
+                        val text = jf.getInputStream(entry).bufferedReader().use { it.readText() }
+                        extMeta = gson.fromJson(text, ExtensionMeta::class.java)
+                    }
+                }
+            } catch (_: Throwable) {}
+
+            if (extMeta != null) {
+                val meta = extMeta!!
+                val classesToLoad = meta.sourceClasses + listOfNotNull(meta.factoryClass)
+                for (cName in classesToLoad) {
+                    val fqcn = PackageTools.resolveClassName(cName, meta.pkgName)
+                    try {
+                        val clazz = Class.forName(fqcn, false, classLoader)
+                        val instance = instantiateSource(clazz)
+                        if (instance != null) {
+                            registerLoadedSource(
+                                instance,
+                                meta.versionName,
+                                meta.pkgName,
+                                fqcn,
+                                classLoader,
+                                jsonArray,
+                                needsRepair,
+                                jar,
+                                registeredIds,
+                                supersededLoaders,
+                            )
+                        }
+                    } catch (e: Throwable) {
+                        System.err.println("    [LOAD ERROR] $fqcn: ${e.message}")
+                    }
+                }
+            } else {
+                var extractedVersion = "1.0.0"
+                var extractedPkgName = jar.nameWithoutExtension
+
+                java.util.zip.ZipFile(jar).use { zipFile1 ->
+                    for (entry in zipFile1.entries()) {
+                        if (entry.name.endsWith("BuildConfig.class")) {
+                            val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
+                            try {
+                                val clazz = Class.forName(className, false, classLoader)
+                                try { extractedVersion = clazz.getField("VERSION_NAME").get(null) as String } catch (_: Throwable) {}
+                                try {
+                                    val appId = clazz.getField("APPLICATION_ID").get(null) as String
+                                    if (appId.isNotEmpty()) {
+                                        extractedPkgName = appId
+                                    }
+                                } catch (_: Throwable) {}
+                            } catch (e: Throwable) {
+                                System.err.println("    [BUILDCONFIG] Could not parse BuildConfig: ${e.javaClass.simpleName}: ${e.message}")
+                            }
+                            break
+                        }
+                    }
+                }
+
+                java.util.zip.ZipFile(jar).use { zipFile ->
+                    val entries = zipFile.entries()
+
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.name.endsWith(".class") && !entry.name.contains("$")) {
+                            val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
+
+                            if (className.startsWith("kotlin.") || className.startsWith("kotlinx.") || className.startsWith("android.") || className.startsWith("androidx.")) continue
+                            if (className.contains(".dto.")) continue
+
+                            try {
+                                val clazz = try {
+                                    Class.forName(className, false, classLoader)
+                                } catch (e: Throwable) {
+                                    System.err.println("    [CLASS LOAD FAIL] $className: ${e.javaClass.simpleName}: ${e.message}")
+                                    continue
+                                }
+
+                                if (clazz.isInterface || java.lang.reflect.Modifier.isAbstract(clazz.modifiers)) continue
+
+                                val isAnimeType = try { isAssignableByClassName(clazz, animeTargetNames) } catch (e: Throwable) { false }
+                                val isAnimeFactory = if (!isAnimeType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.animesource.AnimeSourceFactory")) } catch (e: Throwable) { false } else false
+                                val isMangaType = if (!isAnimeType && !isAnimeFactory) try { isAssignableByClassName(clazz, mangaTargetNames) } catch (e: Throwable) { false } else false
+                                val isMangaFactory = if (!isAnimeType && !isAnimeFactory && !isMangaType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.source.SourceFactory")) } catch (e: Throwable) { false } else false
+
+                                if (isAnimeType || isAnimeFactory || isMangaType || isMangaFactory) {
+                                    val instance = try { instantiateSource(clazz) } catch (e: Throwable) { null }
+                                    if (instance != null) {
+                                        registerLoadedSource(
+                                            instance,
+                                            extractedVersion,
+                                            extractedPkgName,
+                                            className,
+                                            classLoader,
+                                            jsonArray,
+                                            needsRepair,
+                                            jar,
+                                            registeredIds,
+                                            supersededLoaders,
+                                        )
+                                    }
+                                }
+                            } catch (e: Throwable) {
+                                System.err.println("    [SKIP] $className: ${e.javaClass.simpleName}: ${e.message}")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (registeredIds.isNotEmpty()) {
+                val jarKey = jar.absolutePath
+                val previousIds = loadedSourceIdsByJar.put(jarKey, registeredIds)
+                if (previousIds != null) {
+                    for (staleId in previousIds - registeredIds) {
+                        DesktopExtensionLoader.loadedAnimeSources.remove(staleId)
+                        DesktopExtensionLoader.loadedMangaSources.remove(staleId)
+                        sourcePreferences.remove(staleId)
+                        classLoaders.remove(staleId)?.let { supersededLoaders.add(it) }
+                    }
+                }
+                // Close superseded classloaders only after every replacement is live
+                // and no remaining source references them.
+                val liveLoaders = classLoaders.values.toSet()
+                for (oldLoader in supersededLoaders) {
+                    if (oldLoader !in liveLoaders) {
+                        try {
+                            oldLoader.close()
+                        } catch (_: Exception) {}
+                    }
+                }
+            } else {
+                try {
+                    classLoader.close()
+                } catch (_: Exception) {}
+            }
+        } catch (e: Throwable) {
+            System.err.println("    [JAR ERROR] Failed to process ${jar.name}: ${e.javaClass.simpleName}: ${e.message}")
+            e.printStackTrace(System.err)
+        }
+    }
+
+    /**
+     * Atomically reloads a single extension JAR in-place without unloading its
+     * sources beforehand, eliminating "Source not loaded" windows during
+     * background AutoRepair or extension updates.
+     */
+    fun reloadExtensionJar(jarPath: String): String {
+        initialize()
+        val jar = java.io.File(jarPath)
+        if (!jar.exists() || !jar.isFile) {
+            System.err.println("[WARN] reloadExtensionJar: JAR not found at $jarPath")
+            return "[]"
+        }
+        val jsonArray = com.google.gson.JsonArray()
+        synchronized(loadLock) {
+            loadSingleJar(jar, jsonArray)
+        }
+        return gson.toJson(jsonArray)
+    }
+
     fun loadExtensions(folderPath: String): String {
         initialize()
         val folder = java.io.File(folderPath)
+        lastExtensionsFolderPath = folder.absolutePath
         System.err.println("Scanning for JARs in: " + folder.absolutePath)
-        
+
         if (!folder.exists() || !folder.isDirectory) {
             System.err.println("Folder does not exist or is not a directory!")
             return "[]"
         }
 
         val jsonArray = com.google.gson.JsonArray()
-        val animeTargetNames = listOf(
-            "eu.kanade.tachiyomi.animesource.AnimeSource",
-            "eu.kanade.tachiyomi.animesource.AnimeCatalogueSource",
-            "eu.kanade.tachiyomi.animesource.online.AnimeHttpSource"
-        )
-        val mangaTargetNames = listOf(
-            "eu.kanade.tachiyomi.source.MangaSource",
-            "eu.kanade.tachiyomi.source.Source",
-            "eu.kanade.tachiyomi.source.NovelSource",
-            "eu.kanade.tachiyomi.source.CatalogueSource",
-            "eu.kanade.tachiyomi.source.online.HttpSource"
-        )
-
-        folder.listFiles { file -> file.extension == "jar" }?.forEach { jar ->
-            System.err.println("Processing JAR: ${jar.name}")
+        val latch = java.util.concurrent.CountDownLatch(1)
+        synchronized(loadLock) {
+            activeLoadLatch = latch
             try {
-                if (!JarFixer.isFixed(jar)) {
-                    try {
-                        JarFixer.fixStackmapFrames(jar)
-                    } catch (e: Throwable) {
-                        System.err.println("    [FIX ERROR] JarFixer failed on ${jar.name}: ${e.message}")
-                    }
+                folder.listFiles { file -> file.extension == "jar" }?.forEach { jar ->
+                    loadSingleJar(jar, jsonArray)
                 }
-                val strippedGraphics = JarFixer.hasStrippedGraphics(jar)
-                val erasedFilters = JarFixer.hasErasedFilterSubclasses(jar)
-                val needsRepair = strippedGraphics || erasedFilters
-                if (needsRepair) {
-                    val reasons = buildList {
-                        if (strippedGraphics) add("stripped android.graphics bytecode")
-                        if (erasedFilters) add("erased Filter subclass bytecode")
-                    }.joinToString(" + ")
-                    System.err.println("    [REPAIR NEEDED] ${jar.name} has $reasons from an older build")
+            } finally {
+                latch.countDown()
+                if (activeLoadLatch === latch) {
+                    activeLoadLatch = null
                 }
-
-                val tempJar = java.io.File.createTempFile("ext_${jar.nameWithoutExtension}_", ".jar")
-                tempJar.deleteOnExit()
-                jar.copyTo(tempJar, overwrite = true)
-
-                val classLoader = com.anymex.desktop.ChildFirstURLClassLoader(arrayOf(tempJar.toURI().toURL()), DesktopExtensionLoader::class.java.classLoader)
-
-                var extMeta: ExtensionMeta? = null
-                try {
-                    java.util.jar.JarFile(tempJar).use { jf ->
-                        val entry = jf.getJarEntry("META-INF/anymex-extension.json")
-                            ?: jf.getJarEntry("META-INF/miwayomi-extension.json")
-                        if (entry != null) {
-                            val text = jf.getInputStream(entry).bufferedReader().use { it.readText() }
-                            extMeta = gson.fromJson(text, ExtensionMeta::class.java)
-                        }
-                    }
-                } catch (_: Throwable) {}
-
-                if (extMeta != null) {
-                    val meta = extMeta!!
-                    val classesToLoad = meta.sourceClasses + listOfNotNull(meta.factoryClass)
-                    for (cName in classesToLoad) {
-                        val fqcn = PackageTools.resolveClassName(cName, meta.pkgName)
-                        try {
-                            val clazz = Class.forName(fqcn, false, classLoader)
-                            val instance = instantiateSource(clazz)
-                            if (instance != null) {
-                                registerLoadedSource(instance, meta.versionName, meta.pkgName, fqcn, classLoader, jsonArray, needsRepair, jar)
-                            }
-                        } catch (e: Throwable) {
-                            System.err.println("    [LOAD ERROR] $fqcn: ${e.message}")
-                        }
-                    }
-                } else {
-                    var extractedVersion = "1.0.0"
-                    var extractedPkgName = jar.nameWithoutExtension
-
-                    java.util.zip.ZipFile(jar).use { zipFile1 ->
-                        for (entry in zipFile1.entries()) {
-                            if (entry.name.endsWith("BuildConfig.class")) {
-                                val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
-                                try {
-                                    val clazz = Class.forName(className, false, classLoader)
-                                    try { extractedVersion = clazz.getField("VERSION_NAME").get(null) as String } catch(_: Throwable) {}
-                                    try { 
-                                        val appId = clazz.getField("APPLICATION_ID").get(null) as String 
-                                        if (appId.isNotEmpty()) {
-                                            extractedPkgName = appId
-                                        }
-                                    } catch(_: Throwable) {}
-                                } catch (e: Throwable) {
-                                    System.err.println("    [BUILDCONFIG] Could not parse BuildConfig: ${e.javaClass.simpleName}: ${e.message}")
-                                }
-                                break
-                            }
-                        }
-                    }
-
-                    java.util.zip.ZipFile(jar).use { zipFile ->
-                        val entries = zipFile.entries()
-                        
-                        while (entries.hasMoreElements()) {
-                            val entry = entries.nextElement()
-                            if (entry.name.endsWith(".class") && !entry.name.contains("$")) {
-                                val className = entry.name.replace('/', '.').replace('\\', '.').removeSuffix(".class")
-
-                                if (className.startsWith("kotlin.") || className.startsWith("kotlinx.") || className.startsWith("android.") || className.startsWith("androidx.")) continue
-                                if (className.contains(".dto.")) continue
-
-                                try {
-                                    val clazz = try {
-                                        Class.forName(className, false, classLoader)
-                                    } catch (e: Throwable) {
-                                        System.err.println("    [CLASS LOAD FAIL] $className: ${e.javaClass.simpleName}: ${e.message}")
-                                        continue
-                                    }
-
-                                    if (clazz.isInterface || java.lang.reflect.Modifier.isAbstract(clazz.modifiers)) continue
-
-                                    val isAnimeType = try { isAssignableByClassName(clazz, animeTargetNames) } catch (e: Throwable) { false }
-                                    val isAnimeFactory = if (!isAnimeType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.animesource.AnimeSourceFactory")) } catch (e: Throwable) { false } else false
-                                    val isMangaType = if (!isAnimeType && !isAnimeFactory) try { isAssignableByClassName(clazz, mangaTargetNames) } catch (e: Throwable) { false } else false
-                                    val isMangaFactory = if (!isAnimeType && !isAnimeFactory && !isMangaType) try { isAssignableByClassName(clazz, listOf("eu.kanade.tachiyomi.source.SourceFactory")) } catch (e: Throwable) { false } else false
-
-                                    if (isAnimeType || isAnimeFactory || isMangaType || isMangaFactory) {
-                                        val instance = try { instantiateSource(clazz) } catch (e: Throwable) { null }
-                                        if (instance != null) {
-                                            registerLoadedSource(instance, extractedVersion, extractedPkgName, className, classLoader, jsonArray, needsRepair, jar)
-                                        }
-                                    }
-                                } catch (e: Throwable) {
-                                    System.err.println("    [SKIP] $className: ${e.javaClass.simpleName}: ${e.message}")
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (e: Throwable) {
-                System.err.println("    [JAR ERROR] Failed to process ${jar.name}: ${e.javaClass.simpleName}: ${e.message}")
-                e.printStackTrace(System.err)
             }
         }
-        
+
         return gson.toJson(jsonArray)
     }
 

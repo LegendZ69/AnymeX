@@ -28,7 +28,7 @@ object JarFixer {
 
     private const val FIX_MARKER = "META-INF/anymex-jarfixed-v6"
     private const val GRAPHICS_OK_MARKER = "META-INF/anymex-graphics-v1"
-    private const val FILTERS_OK_MARKER = "META-INF/anymex-filters-v1"
+    private const val FILTERS_OK_MARKER = "META-INF/anymex-filters-v2"
 
     private val erasedFilterBases = setOf(
         "eu/kanade/tachiyomi/source/model/Filter\$Select",
@@ -49,15 +49,17 @@ object JarFixer {
     }
 
     /**
-     * Detects extension JARs converted before BytecodeEditor classified Tachiyomi's
-     * abstract Filter base classes as abstract, leaving dex2jar's erased
-     * `NEW Filter$Select`/`Group`/`Text`/`CheckBox`/`TriState`/`Sort` in place.
-     * Extensions calling `filters.first { it is MyFilter }` then throw
-     * `NoSuchElementException` during search.
+     * Detects extension JARs converted before BytecodeEditor used post-order
+     * DEX `<init>` monotonic alignment (`anymex-filters-v2`):
+     * 1. Legacy JARs with erased `NEW Filter$Select`/`Group`/etc. in place.
+     * 2. Pre-v2 JARs defining 2+ concrete subclasses of any single `Filter$*`
+     *    base (where the older greedy `claimNearest` could swap sibling filter
+     *    subclasses like MangaDot's `a0`/`m5`/`t5`/`h0`/`a1`).
      */
     fun hasErasedFilterSubclasses(jar: File): Boolean = try {
         JarFile(jar).use { jf ->
             if (jf.getJarEntry(FILTERS_OK_MARKER) != null) return false
+            val subclassesByBase = HashMap<String, Int>()
             val entries = jf.entries()
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
@@ -68,6 +70,15 @@ object JarFixer {
                     ClassReader(data).accept(cn, ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
                 } catch (_: Throwable) {
                     continue
+                }
+                if ((cn.access and (Opcodes.ACC_ABSTRACT or Opcodes.ACC_INTERFACE)) == 0 &&
+                    cn.superName in erasedFilterBases
+                ) {
+                    val count = (subclassesByBase[cn.superName] ?: 0) + 1
+                    subclassesByBase[cn.superName] = count
+                    if (count >= 2) {
+                        return true
+                    }
                 }
                 for (mn in cn.methods) {
                     val insns = mn.instructions

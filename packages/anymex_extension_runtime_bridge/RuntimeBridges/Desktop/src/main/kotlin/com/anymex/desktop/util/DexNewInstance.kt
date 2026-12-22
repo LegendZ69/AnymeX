@@ -1,65 +1,135 @@
 package com.anymex.desktop.util
 import com.googlecode.d2j.node.DexFileNode
+import com.googlecode.d2j.node.insn.MethodStmtNode
+import com.googlecode.d2j.node.insn.Stmt2RNode
 import com.googlecode.d2j.node.insn.TypeStmtNode
 import com.googlecode.d2j.reader.MultiDexFileReader
 import com.googlecode.d2j.reader.Op
+import org.objectweb.asm.Opcodes
 import java.nio.file.Files
 import java.nio.file.Path
 
 /**
- * BytecodeEditor's Pass C repairs NEW/INVOKESPECIAL construction sites using
- * only evidence available in the (already dex2jar-converted) jar. For
- * anonymous Function0/Function1/etc-implementing lambda classes, that
- * evidence can only ever narrow the required type down to the interface
- * itself (e.g. "this must be assignable to Function0") — never to the one
- * specific concrete implementer among several that dex2jar actually meant,
- * since all candidates satisfy the same usage constraints identically. That
- * information only exists in the original, uncorrupted DEX.
+ * Per-method construction oracle extracted directly from the uncorrupted DEX.
  *
- * This oracle reads the source DEX directly (via the same dex-reader library
- * dex2jar itself is built on, so no bespoke disassembler is needed) and
- * records, per method, the ordered sequence of NEW_INSTANCE target types as
- * they appear in the original bytecode. BytecodeEditor then walks the
- * jar-side NEW instructions for that same method in instruction order and
- * matches them positionally against this list.
- *
- * This is a positional heuristic, not a proof — dex2jar's topological sort
- * could in principle reorder blocks such that NEW_INSTANCE ordinal position
- * isn't preserved. This oracle only supplies the raw per-method type
- * sequence; the caller (BytecodeEditor) is responsible for checking that
- * the jar-side and dex-side NEW-instruction counts for a method actually
- * match before trusting any positional lookup into it, and must treat a
- * mismatch as "don't use this data for this method," not "best effort
- * anyway."
+ * - [initCalls]: ordered list of `(owner, desc)` for every non-delegating
+ *   `INVOKE_DIRECT[_RANGE] <init>` in the DEX method. Because DEX evaluates
+ *   constructor arguments between `NEW_INSTANCE` and `INVOKE_DIRECT <init>`,
+ *   `INVOKE_DIRECT <init>` appears in the exact post-argument order that
+ *   dex2jar emits JVM `NEW` + `INVOKESPECIAL <init>` pairs, AND carries the
+ *   exact constructor descriptor — preventing sibling Filter subclasses with
+ *   identical superclasses from being shifted or swapped.
+ * - [newInstances]: ordered list of `NEW_INSTANCE` target types as a fallback
+ *   when [initCalls] doesn't match.
  */
+data class DexMethodConstructions(
+    val initCalls: List<Pair<String, String>>,
+    val newInstances: List<String>,
+)
+
 object DexNewInstanceOracle {
 
     private fun stripDescriptor(typeDescriptor: String): String =
         typeDescriptor.removePrefix("L").removeSuffix(";")
+
+    private fun computeThisRegister(
+        totalRegister: Int,
+        access: Int,
+        parameterTypes: Array<String>?,
+    ): Int? {
+        if ((access and Opcodes.ACC_STATIC) != 0) return null
+        var paramRegs = 1 // `this`
+        if (parameterTypes != null) {
+            for (pt in parameterTypes) {
+                paramRegs += if (pt == "J" || pt == "D") 2 else 1
+            }
+        }
+        val reg = totalRegister - paramRegs
+        return if (reg >= 0) reg else null
+    }
 
     /**
      * Key format matches what BytecodeEditor already needs at the call site:
      * "<ownerInternalName>#<methodName>#<methodDesc>", e.g.
      * "eu/kanade/tachiyomi/extension/en/mangadistrict/ExtensionGenerated#<init>#()V"
      */
-    fun load(dexFile: Path, jarLabel: String): Map<String, List<String>> {
-        val result = LinkedHashMap<String, MutableList<String>>()
+    fun loadConstructions(dexFile: Path, jarLabel: String): Map<String, DexMethodConstructions> {
+        val result = LinkedHashMap<String, DexMethodConstructions>()
         try {
             val reader = MultiDexFileReader.open(Files.readAllBytes(dexFile))
             val fileNode = DexFileNode()
             reader.accept(fileNode)
 
             for (classNode in fileNode.clzs) {
+                val classInternal = stripDescriptor(classNode.className)
+                val superInternal = classNode.superClass?.let(::stripDescriptor)
                 val methods = classNode.methods ?: continue
                 for (methodNode in methods) {
                     val code = methodNode.codeNode ?: continue
-                    val key = "${stripDescriptor(classNode.className)}#${methodNode.method.name}#${methodNode.method.desc}"
-                    val ordered = result.getOrPut(key) { mutableListOf() }
+                    val key = "$classInternal#${methodNode.method.name}#${methodNode.method.desc}"
+                    val existing = result[key]
+                    val initCalls = existing?.initCalls?.toMutableList() ?: mutableListOf()
+                    val newInstances = existing?.newInstances?.toMutableList() ?: mutableListOf()
+
+                    val isCtor = methodNode.method.name == "<init>"
+                    val thisReg = if (isCtor) {
+                        computeThisRegister(code.totalRegister, methodNode.access, methodNode.method.parameterTypes)
+                    } else {
+                        null
+                    }
+                    var skippedDelegatingCall = false
+                    // Track the concrete type allocated into each register by NEW_INSTANCE
+                    // (and propagated across MOVE_OBJECT). R8 frequently inlines trivial
+                    // subclass constructors (e.g. Filter$Group / Filter$Select / Filter$Text
+                    // subclasses) into calling the superclass's `<init>` directly on the
+                    // `NEW_INSTANCE` register; resolving `receiverReg` through this map
+                    // recovers the exact concrete subclass at the post-argument `<init>`
+                    // site in exact JVM order.
+                    val regToNewType = HashMap<Int, String>()
+
                     for (stmt in code.stmts) {
-                        if (stmt is TypeStmtNode && stmt.op == Op.NEW_INSTANCE) {
-                            ordered += stripDescriptor(stmt.type)
+                        when {
+                            stmt is TypeStmtNode && stmt.op == Op.NEW_INSTANCE -> {
+                                val concreteType = stripDescriptor(stmt.type)
+                                newInstances += concreteType
+                                regToNewType[stmt.a] = concreteType
+                            }
+                            stmt is Stmt2RNode && (
+                                stmt.op == Op.MOVE_OBJECT ||
+                                    stmt.op == Op.MOVE_OBJECT_FROM16 ||
+                                    stmt.op == Op.MOVE_OBJECT_16
+                                ) -> {
+                                val moved = regToNewType[stmt.b]
+                                if (moved != null) {
+                                    regToNewType[stmt.a] = moved
+                                } else {
+                                    regToNewType.remove(stmt.a)
+                                }
+                            }
+                            stmt is MethodStmtNode &&
+                                (stmt.op == Op.INVOKE_DIRECT || stmt.op == Op.INVOKE_DIRECT_RANGE) &&
+                                stmt.method.name == "<init>" -> {
+                                val owner = stripDescriptor(stmt.method.owner)
+                                val receiverReg = stmt.args?.firstOrNull()
+                                if (isCtor &&
+                                    !skippedDelegatingCall &&
+                                    thisReg != null &&
+                                    receiverReg == thisReg &&
+                                    (owner == classInternal || owner == superInternal)
+                                ) {
+                                    skippedDelegatingCall = true
+                                    continue
+                                }
+                                val concreteOwner = receiverReg?.let { regToNewType.remove(it) } ?: owner
+                                initCalls += (concreteOwner to stmt.method.desc)
+                            }
                         }
                     }
+
+                    result[key] = DexMethodConstructions(
+                        initCalls = initCalls,
+                        newInstances = newInstances,
+                    )
                 }
             }
         } catch (e: Throwable) {
@@ -71,4 +141,8 @@ object DexNewInstanceOracle {
         }
         return result
     }
+
+    /** Backwards-compatible wrapper returning raw NEW_INSTANCE type lists. */
+    fun load(dexFile: Path, jarLabel: String): Map<String, List<String>> =
+        loadConstructions(dexFile, jarLabel).mapValues { it.value.newInstances }
 }

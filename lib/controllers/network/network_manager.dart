@@ -106,7 +106,11 @@ class NetworkManager extends GetxController {
   }
 
   static const _hostUserAgentsKey = 'webview_host_user_agents';
+  static const Duration _webViewSyncTtl = Duration(seconds: 60);
   final Set<String> _webViewSyncedHosts = <String>{};
+  final Map<String, DateTime> _webViewSyncTimestamps = <String, DateTime>{};
+  final Map<String, Future<void>> _inFlightWebViewSyncs =
+      <String, Future<void>>{};
 
   final cookieManager = CookieManager();
 
@@ -147,6 +151,7 @@ class NetworkManager extends GetxController {
     final normalized = host.trim().toLowerCase();
     if (normalized.isNotEmpty) {
       _webViewSyncedHosts.add('$normalized|/');
+      _webViewSyncTimestamps['$normalized|/'] = DateTime.now();
     }
   }
 
@@ -154,13 +159,13 @@ class NetworkManager extends GetxController {
     final normalized = host.trim().toLowerCase();
     if (normalized.isEmpty) return;
     final bare = normalized.replaceFirst('www.', '');
-    _webViewSyncedHosts.removeWhere(
-      (k) =>
-          k == normalized ||
-          k == bare ||
-          k.startsWith('$normalized|') ||
-          k.startsWith('$bare|'),
-    );
+    bool matches(String k) =>
+        k == normalized ||
+        k == bare ||
+        k.startsWith('$normalized|') ||
+        k.startsWith('$bare|');
+    _webViewSyncedHosts.removeWhere(matches);
+    _webViewSyncTimestamps.removeWhere((k, _) => matches(k));
   }
 
   /// Pushes all persisted cookies, User-Agents, and DNS config to the runtime bridge.
@@ -199,12 +204,30 @@ class NetworkManager extends GetxController {
         ? '/'
         : '/${uri.pathSegments.isNotEmpty ? uri.pathSegments.first : ''}';
     final syncKey = '$host|$pathBucket';
-    if (!force &&
-        _webViewSyncedHosts.contains(syncKey) &&
-        (AnymeXRuntimeBridge.cookiesMap[host]?.isNotEmpty ?? false)) {
-      return;
+    if (!force) {
+      final lastSync = _webViewSyncTimestamps[syncKey];
+      if (lastSync != null &&
+          DateTime.now().difference(lastSync) < _webViewSyncTtl) {
+        return;
+      }
+      final inFlight = _inFlightWebViewSyncs[syncKey];
+      if (inFlight != null) {
+        return inFlight;
+      }
     }
 
+    final syncFuture = _performSyncWebViewCookiesForUrl(uri, syncKey);
+    _inFlightWebViewSyncs[syncKey] = syncFuture;
+    try {
+      await syncFuture;
+    } finally {
+      if (identical(_inFlightWebViewSyncs[syncKey], syncFuture)) {
+        _inFlightWebViewSyncs.remove(syncKey);
+      }
+    }
+  }
+
+  Future<void> _performSyncWebViewCookiesForUrl(Uri uri, String syncKey) async {
     try {
       final webCookieManager = WebViewCookieManager();
       final origin = '${uri.scheme}://${uri.host}';
@@ -248,6 +271,7 @@ class NetworkManager extends GetxController {
         );
       }
       _webViewSyncedHosts.add(syncKey);
+      _webViewSyncTimestamps[syncKey] = DateTime.now();
     } catch (_) {}
   }
 
