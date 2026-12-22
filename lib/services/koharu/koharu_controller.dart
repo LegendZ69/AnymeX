@@ -6,6 +6,7 @@ import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
 import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/models/Media/media.dart';
+import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/koharu/koharu_hub_page.dart';
 import 'package:anymex/screens/library/local/local_library_page.dart';
 import 'package:anymex/screens/manga/details_page.dart';
@@ -676,6 +677,7 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
     bool? openKoharuAfter,
     Source? remoteSource,
     String? poster,
+    OfflineMedia? media,
     bool startInBackground = false,
   }) {
     final id =
@@ -684,6 +686,13 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
         (Get.isRegistered<SourceController>()
             ? sourceController.activeMangaSource.value
             : null);
+    final resolvedPoster = (poster?.trim().isNotEmpty ?? false)
+        ? poster!.trim()
+        : ((media?.poster?.trim().isNotEmpty ?? false)
+            ? media!.poster!.trim()
+            : (media?.cover?.trim().isNotEmpty == true
+                ? media!.cover!.trim()
+                : null));
     final chapterSummary = chapters.length == 1
         ? ((chapters.first.title?.trim().isNotEmpty ?? false)
             ? chapters.first.title!.trim()
@@ -697,7 +706,7 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
       mediaId: mediaId,
       projectName: projectName,
       subtitle: chapterSummary,
-      poster: poster,
+      poster: resolvedPoster,
       extensionName: resolvedSource?.name,
       chapterCount: chapters.length,
       status: KoharuTransferStatus.running,
@@ -714,7 +723,8 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
           skipDuplicates: skipDuplicates,
           openKoharuAfter: openKoharuAfter,
           remoteSource: resolvedSource,
-          poster: poster,
+          poster: resolvedPoster,
+          media: media,
           startInBackground: true,
         );
 
@@ -730,7 +740,8 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
         skipDuplicates: skipDuplicates,
         openKoharuAfter: openKoharuAfter,
         remoteSource: resolvedSource,
-        poster: poster,
+        poster: resolvedPoster,
+        media: media,
         startInBackground: true,
       );
     };
@@ -751,6 +762,7 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
         skipDuplicates: skipDuplicates,
         openKoharuAfter: openKoharuAfter,
         remoteSource: resolvedSource,
+        media: media,
       ),
     );
 
@@ -765,8 +777,12 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
     required bool? skipDuplicates,
     required bool? openKoharuAfter,
     required Source? remoteSource,
+    OfflineMedia? media,
   }) async {
     try {
+      final downloadCtrl = Get.isRegistered<DownloadController>()
+          ? Get.find<DownloadController>()
+          : null;
       final result = await bridge.sendChaptersToKoharu(
         mangaTitle: task.mangaTitle,
         chapters: chapters,
@@ -776,6 +792,22 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
         skipDuplicates:
             skipDuplicates ?? settings.value.skipDuplicatePagesOnSend,
         remoteSource: remoteSource,
+        mediaId: task.mediaId,
+        onChapterDownloaded: downloadCtrl == null
+            ? null
+            : ({
+                required Chapter chapter,
+                required List<String> downloadedPageFiles,
+              }) =>
+                downloadCtrl.saveExternalDownloadedChapter(
+                  mangaTitle: task.mangaTitle,
+                  chapter: chapter,
+                  sourceImagePaths: downloadedPageFiles,
+                  extensionName: remoteSource?.name ?? 'AnymeX',
+                  media: media,
+                  mediaId: task.mediaId,
+                  poster: task.poster,
+                ),
         cancelToken: task.cancelToken,
         onBytesDelta: (deltaBytes) {
           task.downloadedBytes += deltaBytes;

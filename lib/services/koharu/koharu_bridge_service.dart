@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/database/isar_models/chapter.dart';
+import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/services/koharu/koharu_ffi.dart';
 import 'package:anymex/services/koharu/koharu_matcher.dart';
 import 'package:anymex/services/koharu/koharu_models.dart';
@@ -14,6 +15,7 @@ import 'package:anymex/services/koharu/koharu_transfer.dart';
 import 'package:anymex/services/local_library/local_archive_service.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/image_header_inspector.dart';
+import 'package:anymex/utils/logger.dart';
 import 'package:anymex/utils/reveal_in_file_manager.dart' as file_reveal;
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:get/get.dart';
@@ -46,6 +48,14 @@ class KoharuBridgeService {
 
   final KoharuNativeBridge native;
 
+  static Future<Directory> _resolveTempRoot() async {
+    try {
+      return await getTemporaryDirectory();
+    } catch (_) {
+      return Directory.systemTemp;
+    }
+  }
+
   Future<KoharuSendResult> sendChaptersToKoharu({
     required String mangaTitle,
     required List<Chapter> chapters,
@@ -54,6 +64,11 @@ class KoharuBridgeService {
     required bool skipDuplicates,
     bool appendIfExists = true,
     Source? remoteSource,
+    String? mediaId,
+    Future<List<String>?> Function({
+      required Chapter chapter,
+      required List<String> downloadedPageFiles,
+    })? onChapterDownloaded,
     void Function(int done, int total, String status)? onProgress,
     void Function(int deltaBytes)? onBytesDelta,
     KoharuTransferCancellationToken? cancelToken,
@@ -69,6 +84,18 @@ class KoharuBridgeService {
       );
     }
     await Directory(projectsDir).create(recursive: true);
+
+    // Warm DownloadController metadata cache so already-downloaded chapters are
+    // reused directly from disk without re-downloading.
+    if (Get.isRegistered<DownloadController>() && mangaTitle.trim().isNotEmpty) {
+      try {
+        await Get.find<DownloadController>().ensureMangaMetaLoaded(
+          remoteSource?.name ?? 'AnymeX',
+          mangaTitle,
+          mediaId: mediaId,
+        );
+      } catch (_) {}
+    }
 
     final sanitized = KoharuMatcher.sanitizeKoharuProjectName(projectName);
     final projectPath = p.join(projectsDir, '$sanitized.khr');
@@ -104,37 +131,43 @@ class KoharuBridgeService {
                 chapter: chapter,
                 extName: remoteSource?.name ?? chapter.sourceName,
                 mediaTitle: mangaTitle,
+                mediaId: mediaId,
               );
         if (localPath != null && localPath.isNotEmpty) {
           if (Directory(localPath).existsSync()) {
             final files =
                 LocalArchiveService.listSortedImagesInDirectory(localPath);
-            for (var i = 0; i < files.length; i++) {
-              cancelToken?.throwIfCancelled();
-              final f = files[i];
-              final label = multiChapter
-                  ? '$chapLabel - ${p.basename(f)}'
-                  : p.basename(f);
-              pages.add((label: label, filePath: f));
+            if (files.isNotEmpty) {
+              for (var i = 0; i < files.length; i++) {
+                cancelToken?.throwIfCancelled();
+                final f = files[i];
+                final label = multiChapter
+                    ? '$chapLabel - ${p.basename(f)}'
+                    : p.basename(f);
+                pages.add((label: label, filePath: f));
+              }
+              continue;
             }
-            continue;
           }
           if (File(localPath).existsSync() &&
               LocalArchiveService.isMangaArchive(localPath)) {
             final extracted =
                 await LocalArchiveService.extractMangaArchiveToTemp(localPath);
             cancelToken?.throwIfCancelled();
-            for (final f in extracted) {
-              final label = multiChapter
-                  ? '$chapLabel - ${p.basename(f)}'
-                  : p.basename(f);
-              pages.add((label: label, filePath: f));
+            if (extracted.isNotEmpty) {
+              for (final f in extracted) {
+                final label = multiChapter
+                    ? '$chapLabel - ${p.basename(f)}'
+                    : p.basename(f);
+                pages.add((label: label, filePath: f));
+              }
+              continue;
             }
-            continue;
           }
         }
 
-        // Remote chapter: fetch page URLs and download in parallel to temp dir
+        // Remote chapter: fetch page URLs and download in parallel to staging dir,
+        // then persist into AnymeX Downloads via onChapterDownloaded when provided.
         if (chapter.link != null &&
             chapter.link!.isNotEmpty &&
             remoteSource != null) {
@@ -154,7 +187,7 @@ class KoharuBridgeService {
           cancelToken?.throwIfCancelled();
 
           if (remotePages.isNotEmpty) {
-            final tmpRoot = await getTemporaryDirectory();
+            final tmpRoot = await _resolveTempRoot();
             final dlDir = await Directory(
               p.join(
                 tmpRoot.path,
@@ -172,8 +205,8 @@ class KoharuBridgeService {
 
             cancelToken?.addListener(abortClient);
             try {
-              final orderedPages =
-                  List<({String label, String filePath})?>.filled(
+              final padWidth = remotePages.length >= 1000 ? 4 : 3;
+              final orderedFiles = List<String?>.filled(
                 remotePages.length,
                 null,
               );
@@ -209,56 +242,67 @@ class KoharuBridgeService {
 
                   final pageUrl = remotePages[i];
                   try {
-                    final request = http.Request('GET', Uri.parse(pageUrl.url));
-                    request.headers.addAll(
-                      getPageImageHeaders(
-                        pageUrl.headers,
-                        remoteSource.baseUrl,
-                        pageUrl.url,
-                      ),
-                    );
-                    final streamed = await client
-                        .send(request)
-                        .timeout(const Duration(seconds: 60));
-                    cancelToken?.throwIfCancelled();
-
-                    if (streamed.statusCode == 200) {
-                      final builder = BytesBuilder(copy: false);
-                      await for (final chunk in streamed.stream
-                          .timeout(const Duration(seconds: 60))) {
-                        cancelToken?.throwIfCancelled();
-                        if (chunk.isNotEmpty) {
-                          builder.add(chunk);
-                          onBytesDelta?.call(chunk.length);
-                        }
-                      }
-                      final bytes = builder.takeBytes();
-                      if (bytes.isNotEmpty &&
-                          !ImageHeaderInspector.looksLikeNonImagePayload(
-                            bytes,
-                            contentType: streamed.headers['content-type'],
-                          )) {
-                        final ext =
-                            KoharuNativeReaderService.detectImageExtension(
-                          bytes,
+                    for (var attempt = 0; attempt < 2; attempt++) {
+                      cancelToken?.throwIfCancelled();
+                      try {
+                        final request =
+                            http.Request('GET', Uri.parse(pageUrl.url));
+                        request.headers.addAll(
+                          getPageImageHeaders(
+                            pageUrl.headers,
+                            remoteSource.baseUrl,
+                            pageUrl.url,
+                          ),
                         );
-                        final num = (i + 1).toString().padLeft(4, '0');
-                        final fileName = 'page_$num$ext';
+                        final streamed = await client
+                            .send(request)
+                            .timeout(const Duration(seconds: 60));
                         cancelToken?.throwIfCancelled();
-                        final file = File(p.join(dlDir.path, fileName));
-                        await file.writeAsBytes(bytes, flush: true);
-                        final label =
-                            multiChapter ? '$chapLabel - $fileName' : fileName;
-                        orderedPages[i] = (label: label, filePath: file.path);
+
+                        if (streamed.statusCode == 200) {
+                          final builder = BytesBuilder(copy: false);
+                          await for (final chunk in streamed.stream
+                              .timeout(const Duration(seconds: 60))) {
+                            cancelToken?.throwIfCancelled();
+                            if (chunk.isNotEmpty) {
+                              builder.add(chunk);
+                              onBytesDelta?.call(chunk.length);
+                            }
+                          }
+                          final bytes = builder.takeBytes();
+                          if (bytes.isNotEmpty &&
+                              !ImageHeaderInspector.looksLikeNonImagePayload(
+                                bytes,
+                                contentType: streamed.headers['content-type'],
+                              )) {
+                            final ext =
+                                KoharuNativeReaderService.detectImageExtension(
+                              bytes,
+                            );
+                            final num = (i + 1).toString().padLeft(padWidth, '0');
+                            final fileName = 'page_$num$ext';
+                            cancelToken?.throwIfCancelled();
+                            final file = File(p.join(dlDir.path, fileName));
+                            await file.writeAsBytes(bytes, flush: true);
+                            orderedFiles[i] = file.path;
+                            break;
+                          }
+                        }
+                      } on KoharuTransferCancelledException {
+                        rethrow;
+                      } catch (_) {
+                        if (cancelToken?.isCancelled ?? false) {
+                          throw const KoharuTransferCancelledException();
+                        }
+                        if (attempt == 0) {
+                          await Future<void>.delayed(
+                            const Duration(milliseconds: 250),
+                          );
+                        }
                       }
                     }
                   } on KoharuTransferCancelledException {
                     rethrow;
-                  } catch (_) {
-                    if (cancelToken?.isCancelled ?? false) {
-                      throw const KoharuTransferCancelledException();
-                    }
-                    // Skip failed page just like sequential loop did.
                   } finally {
                     finishedCount++;
                     emitPageProgress();
@@ -272,8 +316,32 @@ class KoharuBridgeService {
               );
               cancelToken?.throwIfCancelled();
 
-              for (final entry in orderedPages) {
-                if (entry != null) pages.add(entry);
+              var chapterFiles = <String>[
+                for (final filePath in orderedFiles)
+                  if (filePath != null) filePath,
+              ];
+
+              if (chapterFiles.isNotEmpty && onChapterDownloaded != null) {
+                try {
+                  final persisted = await onChapterDownloaded(
+                    chapter: chapter,
+                    downloadedPageFiles: chapterFiles,
+                  );
+                  if (persisted != null && persisted.isNotEmpty) {
+                    chapterFiles = persisted;
+                  }
+                } catch (e) {
+                  Logger.w(
+                    'Failed to persist Koharu-downloaded chapter "$chapLabel" to AnymeX Downloads: $e',
+                    'KOHARU',
+                  );
+                }
+              }
+
+              for (final filePath in chapterFiles) {
+                final fileName = p.basename(filePath);
+                final label = multiChapter ? '$chapLabel - $fileName' : fileName;
+                pages.add((label: label, filePath: filePath));
               }
             } finally {
               cancelToken?.removeListener(abortClient);
@@ -331,7 +399,7 @@ class KoharuBridgeService {
     }
     await Directory(projectsDir).create(recursive: true);
 
-    final tmpRoot = await getTemporaryDirectory();
+    final tmpRoot = await _resolveTempRoot();
     final ext = KoharuNativeReaderService.detectImageExtension(imageBytes);
     final tmpFile = File(
       p.join(

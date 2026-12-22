@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:anymex/database/isar_models/chapter.dart';
+import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
@@ -33,6 +34,7 @@ Future<void> sendChaptersToKoharuWithUi({
   required List<Chapter> chapters,
   Source? remoteSource,
   String? poster,
+  OfflineMedia? media,
 }) async {
   if (chapters.isEmpty) {
     errorSnackBar('No chapters selected.');
@@ -197,6 +199,7 @@ Future<void> sendChaptersToKoharuWithUi({
     openKoharuAfter: openKoharuAfter,
     remoteSource: remoteSource,
     poster: poster,
+    media: media,
     startInBackground: action == _SendDialogAction.sendInBackground,
   );
 }
@@ -212,6 +215,7 @@ Future<void> _runSendChapters({
   bool? openKoharuAfter,
   Source? remoteSource,
   String? poster,
+  OfflineMedia? media,
   bool startInBackground = false,
 }) async {
   final koharu = KoharuController.to;
@@ -225,6 +229,7 @@ Future<void> _runSendChapters({
     openKoharuAfter: openKoharuAfter,
     remoteSource: remoteSource,
     poster: poster,
+    media: media,
     startInBackground: startInBackground,
   );
 
@@ -279,6 +284,7 @@ Future<void> _runSendChapters({
         openKoharuAfter: openKoharuAfter,
         remoteSource: remoteSource,
         poster: poster,
+        media: media,
       );
     }
   }
@@ -555,6 +561,7 @@ Future<void> showPickChaptersForKoharuDialog({
   required List<Chapter> chapters,
   Source? remoteSource,
   String? poster,
+  OfflineMedia? media,
 }) async {
   if (chapters.isEmpty) {
     errorSnackBar('No chapters available to send.');
@@ -568,6 +575,7 @@ Future<void> showPickChaptersForKoharuDialog({
       chapters: chapters,
       remoteSource: remoteSource,
       poster: poster,
+      media: media,
     );
     return;
   }
@@ -665,6 +673,7 @@ Future<void> showPickChaptersForKoharuDialog({
     chapters: picked,
     remoteSource: remoteSource,
     poster: poster,
+    media: media,
   );
 }
 
@@ -834,6 +843,7 @@ Future<void> showSeriesKoharuAndFinderSheet({
                         chapters: downloadedChapters,
                         remoteSource: remoteSource,
                         poster: media.poster,
+                        media: media.toOfflineMedia(),
                       );
                     },
                   ),
@@ -851,6 +861,7 @@ Future<void> showSeriesKoharuAndFinderSheet({
                         chapters: chapters,
                         remoteSource: remoteSource,
                         poster: media.poster,
+                        media: media.toOfflineMedia(),
                       );
                     },
                   ),
@@ -868,6 +879,7 @@ Future<void> showSeriesKoharuAndFinderSheet({
                         chapters: chapters,
                         remoteSource: remoteSource,
                         poster: media.poster,
+                        media: media.toOfflineMedia(),
                       );
                     },
                   ),
@@ -927,6 +939,7 @@ Future<void> showChapterKoharuAndFinderSheet({
   String? localPath,
   Source? remoteSource,
   String? poster,
+  OfflineMedia? media,
   VoidCallback? onDownload,
   VoidCallback? onDeleteDownload,
 }) async {
@@ -940,6 +953,7 @@ Future<void> showChapterKoharuAndFinderSheet({
         chapter: chapter,
         extName: remoteSource?.name ?? chapter.sourceName,
         mediaTitle: mangaTitle,
+        mediaId: mediaId,
       );
   final chapterLabel = (chapter.title?.trim().isNotEmpty ?? false)
       ? chapter.title!.trim()
@@ -1059,6 +1073,7 @@ Future<void> showChapterKoharuAndFinderSheet({
                       chapters: [chapForSend],
                       remoteSource: remoteSource,
                       poster: poster,
+                      media: media,
                     );
                   },
                 ),
@@ -1123,6 +1138,7 @@ Future<void> showChapterContextMenuAt({
   String? localPath,
   Source? remoteSource,
   String? poster,
+  OfflineMedia? media,
   VoidCallback? onDownload,
   VoidCallback? onDeleteDownload,
 }) async {
@@ -1136,6 +1152,7 @@ Future<void> showChapterContextMenuAt({
         chapter: chapter,
         extName: remoteSource?.name ?? chapter.sourceName,
         mediaTitle: mangaTitle,
+        mediaId: mediaId,
       );
 
   final items = <PopupMenuEntry<String>>[
@@ -1295,6 +1312,7 @@ Future<void> showChapterContextMenuAt({
         chapters: [chapForSend],
         remoteSource: remoteSource,
         poster: poster,
+        media: media,
       );
       break;
     case 'koharu_link':
@@ -1624,6 +1642,10 @@ Future<void> showReaderKoharuActionSheet(
                         mangaTitle: mangaTitle,
                         mediaId: mediaId,
                         chapters: [chapter],
+                        remoteSource:
+                            controller.sourceController.activeMangaSource.value,
+                        poster: controller.media.poster,
+                        media: controller.media.toOfflineMedia(),
                       );
                     },
                   ),

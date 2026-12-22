@@ -110,6 +110,7 @@ String? resolveChapterLocalPathSync({
   required Chapter chapter,
   String? extName,
   String? mediaTitle,
+  String? mediaId,
   DownloadController? downloadController,
 }) {
   if (_existsOnDisk(chapter.localPath)) {
@@ -131,7 +132,7 @@ String? resolveChapterLocalPathSync({
   final title = (mediaTitle ?? '').trim();
   if (title.isEmpty) return null;
   final source = (extName ?? chapter.sourceName ?? '').trim();
-  final downloaded = dl.getDownloadedChapters(source, title);
+  final downloaded = dl.getDownloadedChapters(source, title, mediaId: mediaId);
   for (final meta in downloaded) {
     if (DownloadController.chaptersMatch(
       meta.chapter,

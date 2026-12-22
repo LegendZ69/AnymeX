@@ -184,13 +184,18 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         ? Get.find<DownloadController>()
         : Get.put(DownloadController());
     final mediaTitle = widget.anilistData?.title ?? '';
+    final mediaId = widget.anilistData?.id ?? '';
     final isNovel = widget.anilistData?.mediaType == ItemType.novel;
     final extName = (isNovel
             ? _sourceController.activeNovelSource.value?.name
             : _sourceController.activeMangaSource.value?.name) ??
         '';
-    if (extName.isNotEmpty && mediaTitle.isNotEmpty) {
-      _downloadController.ensureMangaMetaLoaded(extName, mediaTitle);
+    if (mediaTitle.isNotEmpty) {
+      _downloadController.ensureMangaMetaLoaded(
+        extName.isNotEmpty ? extName : 'AnymeX',
+        mediaTitle,
+        mediaId: mediaId.isNotEmpty ? mediaId : null,
+      );
     }
     _resolveComputedState();
     _scanlatorWorker = ever(selectedScanlatorIndex, (_) {
@@ -218,6 +223,21 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
     super.didUpdateWidget(old);
     if (old.chapterList != widget.chapterList ||
         old.anilistData != widget.anilistData) {
+      final mediaTitle = widget.anilistData?.title ?? '';
+      if (mediaTitle.isNotEmpty &&
+          (old.anilistData?.title != widget.anilistData?.title ||
+              old.anilistData?.id != widget.anilistData?.id)) {
+        final isNovel = widget.anilistData?.mediaType == ItemType.novel;
+        final extName = (isNovel
+                ? _sourceController.activeNovelSource.value?.name
+                : _sourceController.activeMangaSource.value?.name) ??
+            '';
+        _downloadController.ensureMangaMetaLoaded(
+          extName.isNotEmpty ? extName : 'AnymeX',
+          mediaTitle,
+          mediaId: widget.anilistData?.id,
+        );
+      }
       _resolveComputedState();
     }
   }
@@ -489,8 +509,12 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
               : _sourceController.activeMangaSource.value?.name) ??
           '';
       final mediaTitle = widget.anilistData?.title ?? '';
-      final downloadedChapters =
-          _downloadController.getDownloadedChapters(extName, mediaTitle);
+      final mediaId = widget.anilistData?.id;
+      final downloadedChapters = _downloadController.getDownloadedChapters(
+        extName,
+        mediaTitle,
+        mediaId: mediaId,
+      );
       final isDownloadedTab = selectedViewTab.value == 1;
       final sTitle =
           MediaDownloader.sanitizePathSegment(mediaTitle).toLowerCase();
@@ -987,6 +1011,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
             chapter: chapter,
             extName: extName,
             mediaTitle: mediaTitle,
+            mediaId: mediaId,
             downloadController: _downloadController,
           );
 
@@ -1072,6 +1097,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     localPath: localPath,
                     remoteSource: activeSource,
                     poster: widget.anilistData?.poster,
+                    media: widget.anilistData?.toOfflineMedia(),
                   );
                 } else {
                   final chapForSend = localPath != null &&
@@ -1093,6 +1119,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     chapters: [chapForSend],
                     remoteSource: activeSource,
                     poster: widget.anilistData?.poster,
+                    media: widget.anilistData?.toOfflineMedia(),
                   );
                 }
               },
@@ -1177,6 +1204,8 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         isManga: isManga,
         localPath: explicitLocalPath,
         remoteSource: activeSource,
+        poster: widget.anilistData?.poster,
+        media: widget.anilistData?.toOfflineMedia(),
         onDownload: onDownloadChapter,
         onDeleteDownload: onDeleteDownload,
       ),
@@ -1188,6 +1217,8 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         isManga: isManga,
         localPath: explicitLocalPath,
         remoteSource: activeSource,
+        poster: widget.anilistData?.poster,
+        media: widget.anilistData?.toOfflineMedia(),
         onDownload: onDownloadChapter,
         onDeleteDownload: onDeleteDownload,
       ),
@@ -1595,6 +1626,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         chapter.number,
         chapterLink: chapter.link,
         chapterTitle: chapter.title,
+        mediaId: widget.anilistData?.id,
       );
       final colors = context.colors;
 
@@ -1960,6 +1992,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         c.number,
         chapterLink: c.link,
         chapterTitle: c.title,
+        mediaId: widget.anilistData?.id,
       );
       return !tileData.isRead && !isDownloaded;
     }).toList();
@@ -1971,6 +2004,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         c.number,
         chapterLink: c.link,
         chapterTitle: c.title,
+        mediaId: widget.anilistData?.id,
       );
     }).toList();
 
@@ -1981,6 +2015,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         c.number,
         chapterLink: c.link,
         chapterTitle: c.title,
+        mediaId: widget.anilistData?.id,
       );
     }).toList();
 

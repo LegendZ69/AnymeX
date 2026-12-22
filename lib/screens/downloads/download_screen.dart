@@ -177,6 +177,7 @@ class DownloadScreen extends StatefulWidget {
 class _DownloadScreenState extends State<DownloadScreen> {
   late int _currentTab;
   int _mediaTypeFilter = 0;
+  bool _userPickedMediaType = false;
   final searchController = Get.put(DownloadSearchController());
 
   bool _isPermissionsGranted = false;
@@ -563,9 +564,15 @@ class _DownloadScreenState extends State<DownloadScreen> {
     final controller = Get.find<DownloadController>();
     return Obx(() {
       final allMedia = controller.downloadedMedia;
-      final media = _mediaTypeFilter == 0
-          ? allMedia.where((m) => m.mediaType == 'Anime').toList()
-          : allMedia.where((m) => m.mediaType == 'Manga').toList();
+      final animeList = allMedia.where((m) => m.mediaType == 'Anime').toList();
+      final mangaList = allMedia.where((m) => m.mediaType == 'Manga').toList();
+      final effectiveFilter = (!_userPickedMediaType &&
+              _mediaTypeFilter == 0 &&
+              animeList.isEmpty &&
+              mangaList.isNotEmpty)
+          ? 1
+          : _mediaTypeFilter;
+      final media = effectiveFilter == 0 ? animeList : mangaList;
 
       return Column(
         children: [
@@ -578,8 +585,11 @@ class _DownloadScreenState extends State<DownloadScreen> {
                 (label: context.l10n.anime, icon: Icons.movie_creation_outlined, type: 0),
                 (label: context.l10n.manga, icon: Icons.menu_book_outlined, type: 1),
               ],
-              currentTab: _mediaTypeFilter,
-              onChanged: (v) => setState(() => _mediaTypeFilter = v),
+              currentTab: effectiveFilter,
+              onChanged: (v) => setState(() {
+                _mediaTypeFilter = v;
+                _userPickedMediaType = true;
+              }),
             ),
           ),
           const SizedBox(height: 12),
@@ -587,13 +597,13 @@ class _DownloadScreenState extends State<DownloadScreen> {
             child: media.isEmpty
                 ? _buildEmptyState(
                     theme: theme,
-                    icon: _mediaTypeFilter == 0
+                    icon: effectiveFilter == 0
                         ? HugeIcons.strokeRoundedFolderLibrary
                         : HugeIcons.strokeRoundedBookOpen01,
-                    message: _mediaTypeFilter == 0
+                    message: effectiveFilter == 0
                         ? context.l10n.noDownloadedAnime
                         : context.l10n.noDownloadedManga,
-                    subtitle: _mediaTypeFilter == 0
+                    subtitle: effectiveFilter == 0
                         ? context.l10n.downloadedEpisodesAppearHere
                         : context.l10n.downloadedChaptersAppearHere,
                   )
@@ -831,29 +841,67 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       color: theme.primary.opaque(0.1),
                       borderRadius: BorderRadius.circular(8),
                     ),
-                    child: isManga
-                        ? FutureBuilder<DownloadedMangaMeta?>(
-                            future: Get.find<DownloadController>().getMangaMeta(
-                                meta.extensionName, meta.folderName),
-                            builder: (context, snapshot) {
-                              final count = snapshot.data?.chapters.length ?? 0;
-                              return AnymeXText(context.l10n.ch(count.toString()),
-                                  size: 11,
-                                  color: theme.primary,
-                                  variant: TextVariant.semiBold);
-                            },
-                          )
-                        : FutureBuilder<DownloadedMediaMeta?>(
-                            future: Get.find<DownloadController>().getMediaMeta(
-                                meta.extensionName, meta.folderName),
-                            builder: (context, snapshot) {
-                              final count = snapshot.data?.episodes.length ?? 0;
-                              return AnymeXText(context.l10n.eps(count.toString()),
-                                  size: 11,
-                                  color: theme.primary,
-                                  variant: TextVariant.semiBold);
-                            },
+                    child: Obx(() {
+                      final dl = Get.find<DownloadController>();
+                      if (isManga) {
+                        final cached = dl.getCachedMangaMeta(
+                          meta.extensionName,
+                          meta.title,
+                          folderName: meta.folderName,
+                        );
+                        if (cached != null) {
+                          return AnymeXText(
+                            context.l10n.ch(cached.chapters.length.toString()),
+                            size: 11,
+                            color: theme.primary,
+                            variant: TextVariant.semiBold,
+                          );
+                        }
+                        return FutureBuilder<DownloadedMangaMeta?>(
+                          future: dl.ensureMangaMetaLoaded(
+                            meta.extensionName,
+                            meta.folderName,
                           ),
+                          builder: (context, snapshot) {
+                            final count = snapshot.data?.chapters.length ?? 0;
+                            return AnymeXText(
+                              context.l10n.ch(count.toString()),
+                              size: 11,
+                              color: theme.primary,
+                              variant: TextVariant.semiBold,
+                            );
+                          },
+                        );
+                      }
+                      final cached = dl.getCachedMediaMeta(
+                        meta.extensionName,
+                        meta.title,
+                        folderName: meta.folderName,
+                      );
+                      if (cached != null) {
+                        return AnymeXText(
+                          context.l10n.eps(cached.episodes.length.toString()),
+                          size: 11,
+                          color: theme.primary,
+                          variant: TextVariant.semiBold,
+                        );
+                      }
+                      return FutureBuilder<DownloadedMediaMeta?>(
+                        future: dl.ensureMediaMetaLoaded(
+                          meta.extensionName,
+                          meta.folderName,
+                        ),
+                        builder: (context, snapshot) {
+                          final count = snapshot.data?.episodes.length ?? 0;
+                          return AnymeXText(
+                            context.l10n.eps(count.toString()),
+                            size: 11,
+                            color: theme.primary,
+                            variant: TextVariant.semiBold,
+                          );
+                        },
+                      );
+                    }),
                   ),
                 ],
               ),

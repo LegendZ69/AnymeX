@@ -1516,6 +1516,7 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
                             chapter: chapterWithLocal,
                             isManga: true,
                             localPath: chapter.imageDir,
+                            poster: _currentSummary.poster,
                             onDeleteDownload: onDelete,
                           );
                         } else {
@@ -1524,6 +1525,7 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
                             mangaTitle: _currentSummary.title,
                             mediaId: _currentSummary.folderName,
                             chapters: [chapterWithLocal],
+                            poster: _currentSummary.poster,
                           );
                         }
                       },
