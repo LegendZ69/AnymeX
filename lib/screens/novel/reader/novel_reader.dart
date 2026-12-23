@@ -13,6 +13,7 @@ import 'package:anymex/services/shortcuts/shortcut_service.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:flutter/material.dart';
@@ -182,66 +183,78 @@ class _NovelReaderState extends State<NovelReader>
               child: AnimatedOpacity(
                 duration: const Duration(milliseconds: 220),
                 opacity: controller.showControls.value ? 1 : 0,
-                child: ClipRRect(
+                child: LiquidGlassSurface(
+                  tier: LiquidGlassTier.native,
+                  isCapsule: true,
+                  isInteractive: true,
                   borderRadius: BorderRadius.circular(28),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 8, horizontal: 6),
-                      decoration: BoxDecoration(
-                        color: context.colors.surface.opaque(0.7),
-                        borderRadius: BorderRadius.circular(28),
-                        border: Border.all(
-                            color: context.colors.onSurface.opaque(0.18)),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.opaque(0.15),
-                            blurRadius: 14,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _ttsMenuButton(
-                            context: context,
-                            icon: Icons.skip_previous_rounded,
-                            tooltip: context.l10n.previousParagraph,
-                            onPressed: () {
-                              HapticFeedback.lightImpact();
-                              controller.ttsPrevious();
-                            },
-                          ),
-                          const SizedBox(height: 4),
-                          _ttsMenuButton(
-                            context: context,
-                            icon: controller.ttsPlaying.value
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            tooltip: controller.ttsPlaying.value
-                                ? context.l10n.pauseTts
-                                : context.l10n.playTts,
-                            isActive: controller.ttsPlaying.value,
-                            onPressed: () {
-                              HapticFeedback.lightImpact();
-                              controller.toggleTtsPlayback();
-                            },
-                          ),
-                          const SizedBox(height: 4),
-                          _ttsMenuButton(
-                            context: context,
-                            icon: Icons.skip_next_rounded,
-                            tooltip: context.l10n.nextParagraph,
-                            onPressed: () {
-                              HapticFeedback.lightImpact();
-                              controller.ttsNext();
-                            },
-                          ),
-                        ],
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+                  opacity: controller.showControls.value ? 1.0 : 0.0,
+                  animateDuration: const Duration(milliseconds: 220),
+                  fallbackBlurSigma: 14,
+                  nonGlassBuilder: (ctx, inner) => ClipRRect(
+                    borderRadius: BorderRadius.circular(28),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 8, horizontal: 6),
+                        decoration: BoxDecoration(
+                          color: context.colors.surface.opaque(0.7),
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(
+                              color: context.colors.onSurface.opaque(0.18)),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.opaque(0.15),
+                              blurRadius: 14,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
+                        ),
+                        child: inner,
                       ),
                     ),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _ttsMenuButton(
+                        context: context,
+                        icon: Icons.skip_previous_rounded,
+                        tooltip: context.l10n.previousParagraph,
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          controller.ttsPrevious();
+                        },
+                      ),
+                      const SizedBox(height: 4),
+                      _ttsMenuButton(
+                        context: context,
+                        icon: controller.ttsPlaying.value
+                            ? Icons.pause_rounded
+                            : Icons.play_arrow_rounded,
+                        tooltip: controller.ttsPlaying.value
+                            ? context.l10n.pauseTts
+                            : context.l10n.playTts,
+                        isActive: controller.ttsPlaying.value,
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          controller.toggleTtsPlayback();
+                        },
+                      ),
+                      const SizedBox(height: 4),
+                      _ttsMenuButton(
+                        context: context,
+                        icon: Icons.skip_next_rounded,
+                        tooltip: context.l10n.nextParagraph,
+                        onPressed: () {
+                          HapticFeedback.lightImpact();
+                          controller.ttsNext();
+                        },
+                      ),
+                    ],
                   ),
                 ),
               ),

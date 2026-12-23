@@ -62,6 +62,7 @@ class AnymeXHeaderState extends State<AnymeXHeader> {
 
   Widget _buildPill(
     BuildContext context, {
+    required String id,
     required Widget child,
     EdgeInsetsGeometry? padding,
     VoidCallback? onTap,
@@ -72,19 +73,12 @@ class AnymeXHeaderState extends State<AnymeXHeader> {
     final resolvedPadding =
         padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 4);
 
-    final Widget content = LiquidGlassSurface(
+    final Widget content = LiquidGlassMember(
+      id: id,
       borderRadius: radius,
-      tier: LiquidGlassTier.native,
+      isCapsule: true,
       isInteractive: onTap != null,
       padding: resolvedPadding,
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: isDark ? 0.22 : 0.08),
-          blurRadius: 24,
-          spreadRadius: -2,
-          offset: const Offset(0, 6),
-        ),
-      ],
       nonGlassBuilder: (ctx, inner) => ClipRRect(
         borderRadius: radius,
         child: BackdropFilter(
@@ -191,104 +185,108 @@ class AnymeXHeaderState extends State<AnymeXHeader> {
 
     final isLongTitle = textPainter.size.width > maxHeaderWidth;
 
-    return Row(
+    return NativeLiquidGlassContainer(
       key: const ValueKey('split'),
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Flexible(
-          fit: FlexFit.loose,
-          child: _buildPill(
-            context,
-            onTap: canPop ? () => Navigator.of(context).pop() : null,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (canPop) ...[
-                  IconButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    icon: Icon(
-                      Icons.arrow_back_ios_rounded,
-                      color: theme.colorScheme.onSurface,
-                      size: 16,
-                    ),
-                    style: IconButton.styleFrom(
-                      backgroundColor: theme.colorScheme.surfaceContainerHighest
-                          .opaque(0.3, iReallyMeanIt: true),
-                    ),
-                  ),
-                  SizedBox(
-                      width: getResponsiveSize(context,
-                          mobileSize: 4, desktopSize: 10)),
-                ],
-                Flexible(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ConstrainedBox(
-                        constraints: BoxConstraints(
-                          maxWidth: maxHeaderWidth,
-                        ),
-                        child: AnymeXText(
-                          widget.title,
-                          variant: TextVariant.bold,
-                          size: 16.0,
-                          color: theme.colorScheme.onSurface,
-                          maxLines: 1,
-                          autoResize: true,
-                          isMarquee: isLongTitle,
-                        ),
-                      ),
-                      if (widget.subtitle != null &&
-                          widget.subtitle!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        AnymeXText(widget.subtitle!,
-                          variant: TextVariant.regular,
-                          size: 11,
-                          color: theme.colorScheme.onSurface.opaque(0.6),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                6.width()
-              ],
-            ),
-          ),
-        ),
-        if (hasActions) ...[
-          const SizedBox(width: 8),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
           Flexible(
             fit: FlexFit.loose,
             child: _buildPill(
               context,
-              padding: const EdgeInsets.all(4),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                physics: const BouncingScrollPhysics(),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (widget.enableSearch)
-                      IconButton(
-                        onPressed: _toggleSearch,
-                        icon: Icon(
-                          IconlyLight.search,
-                          color: theme.colorScheme.primary,
-                          size: 20,
-                        ),
+              id: 'anymex_header_title',
+              onTap: canPop ? () => Navigator.of(context).pop() : null,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (canPop) ...[
+                    IconButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: Icon(
+                        Icons.arrow_back_ios_rounded,
+                        color: theme.colorScheme.onSurface,
+                        size: 16,
                       ),
-                    if (widget.action != null) widget.action!,
+                      style: IconButton.styleFrom(
+                        backgroundColor: theme.colorScheme.surfaceContainerHighest
+                            .opaque(0.3, iReallyMeanIt: true),
+                      ),
+                    ),
+                    SizedBox(
+                        width: getResponsiveSize(context,
+                            mobileSize: 4, desktopSize: 10)),
                   ],
-                ),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: maxHeaderWidth,
+                          ),
+                          child: AnymeXText(
+                            widget.title,
+                            variant: TextVariant.bold,
+                            size: 16.0,
+                            color: theme.colorScheme.onSurface,
+                            maxLines: 1,
+                            autoResize: true,
+                            isMarquee: isLongTitle,
+                          ),
+                        ),
+                        if (widget.subtitle != null &&
+                            widget.subtitle!.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          AnymeXText(widget.subtitle!,
+                            variant: TextVariant.regular,
+                            size: 11,
+                            color: theme.colorScheme.onSurface.opaque(0.6),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  6.width()
+                ],
               ),
             ),
           ),
+          if (hasActions) ...[
+            const SizedBox(width: 8),
+            Flexible(
+              fit: FlexFit.loose,
+              child: _buildPill(
+                context,
+                id: 'anymex_header_actions',
+                padding: const EdgeInsets.all(4),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (widget.enableSearch)
+                        IconButton(
+                          onPressed: _toggleSearch,
+                          icon: Icon(
+                            IconlyLight.search,
+                            color: theme.colorScheme.primary,
+                            size: 20,
+                          ),
+                        ),
+                      if (widget.action != null) widget.action!,
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
         ],
-      ],
+      ),
     );
   }
 
@@ -297,6 +295,7 @@ class AnymeXHeaderState extends State<AnymeXHeader> {
 
     return _buildPill(
       context,
+      id: 'anymex_header_search',
       child: Row(
         key: const ValueKey('search'),
         children: [

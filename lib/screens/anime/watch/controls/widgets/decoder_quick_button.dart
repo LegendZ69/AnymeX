@@ -1,6 +1,6 @@
-import 'dart:ui' as ui;
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/screens/anime/watch/controller/player_controller.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:get/get.dart';
@@ -68,37 +68,22 @@ class DecoderQuickButton extends StatelessWidget {
               HapticFeedback.lightImpact();
               settings.hardwareDecoder = _next(current);
             },
-            child: ClipRRect(
+            child: LiquidGlassMember(
+              id: 'ios26_decoder_quick_btn',
               borderRadius: BorderRadius.circular(20),
-              child: BackdropFilter(
-                filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: const Color(0x66181818),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: Colors.white.withOpacity(0.18),
-                      width: 1.0,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.25),
-                        blurRadius: 14,
-                        spreadRadius: 1,
-                      ),
-                    ],
-                  ),
-                  child: AnymeXText(
-                    _label(current),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.2,
-                    ),
-                  ),
+              isCapsule: true,
+              isInteractive: true,
+              styleOverride: LiquidGlassStyle.clear,
+              forceGlass: true,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              fallbackBlurSigma: 18,
+              child: AnymeXText(
+                _label(current),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.2,
                 ),
               ),
             ),

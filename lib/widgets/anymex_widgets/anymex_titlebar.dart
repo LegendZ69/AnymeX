@@ -9,6 +9,7 @@ import 'package:anymex/utils/download_speed_tracker.dart';
 import 'package:anymex/utils/popup_dismiss_manager.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_animated_logo.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
 import 'package:hugeicons/hugeicons.dart';
@@ -276,27 +277,14 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
             : isDark
                 ? Colors.black.withValues(alpha: isOled ? 0.42 : 0.22)
                 : Colors.white.withValues(alpha: 0.35),
-        gradient: isMacGlass
-            ? LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  (isDark ? Colors.white : Colors.white)
-                      .withValues(alpha: isDark ? 0.05 : 0.22),
-                  Colors.transparent,
-                ],
-              )
-            : null,
-        border: Border(
-          bottom: BorderSide(
-            color: isOled
-                ? Colors.transparent
-                : (isMacGlass
-                    ? Colors.white.withValues(alpha: isDark ? 0.08 : 0.28)
-                    : defaultColor.withValues(alpha: isDark ? 0.06 : 0.08)),
-            width: 0.5,
-          ),
-        ),
+        border: isMacGlass || isOled
+            ? null
+            : Border(
+                bottom: BorderSide(
+                  color: defaultColor.withValues(alpha: isDark ? 0.06 : 0.08),
+                  width: 0.5,
+                ),
+              ),
       ),
       child: Stack(
         alignment: Alignment.center,
@@ -527,6 +515,33 @@ class _TitleBarDownloadsButtonState extends State<_TitleBarDownloadsButton> {
           ? theme.primary
           : theme.onSurface.withValues(alpha: _hovered ? 0.92 : 0.68);
 
+      final isMacGlass = Platform.isMacOS &&
+          isLiquidGlassEnabled() &&
+          !(Get.isRegistered<ThemeController>() &&
+              Get.find<ThemeController>().isOled);
+
+      final pillInner = Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            activeCount > 0 && speed > 0
+                ? HugeIcons.strokeRoundedFlash
+                : HugeIcons.strokeRoundedDownload04,
+            size: 13.5,
+            color: fgColor,
+          ),
+          if (hasActivity) ...[
+            const SizedBox(width: 5),
+            AnymeXText(
+              label,
+              size: 10.5,
+              variant: TextVariant.bold,
+              color: fgColor,
+            ),
+          ],
+        ],
+      );
+
       final button = Semantics(
         label: 'Downloads Sidebar',
         button: true,
@@ -543,40 +558,38 @@ class _TitleBarDownloadsButtonState extends State<_TitleBarDownloadsButton> {
               );
               sidebar.toggle();
             },
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOutCubic,
-              height: 26,
-              padding: EdgeInsets.symmetric(
-                horizontal: hasActivity ? 9 : 7,
-              ),
-              decoration: BoxDecoration(
-                color: bgColor,
-                borderRadius: BorderRadius.circular(13),
-                border: Border.all(color: borderColor, width: 0.7),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    activeCount > 0 && speed > 0
-                        ? HugeIcons.strokeRoundedFlash
-                        : HugeIcons.strokeRoundedDownload04,
-                    size: 13.5,
-                    color: fgColor,
-                  ),
-                  if (hasActivity) ...[
-                    const SizedBox(width: 5),
-                    AnymeXText(
-                      label,
-                      size: 10.5,
-                      variant: TextVariant.bold,
-                      color: fgColor,
+            child: isMacGlass
+                ? LiquidGlassSurface(
+                    tier: LiquidGlassTier.native,
+                    isCapsule: true,
+                    isInteractive: true,
+                    height: 26,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: hasActivity ? 10 : 8,
                     ),
-                  ],
-                ],
-              ),
-            ),
+                    borderRadius: BorderRadius.circular(13),
+                    tintColor: isOpen
+                        ? theme.primary.withValues(alpha: isDark ? 0.30 : 0.22)
+                        : hasActivity
+                            ? theme.primary
+                                .withValues(alpha: isDark ? 0.20 : 0.14)
+                            : null,
+                    child: pillInner,
+                  )
+                : AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    height: 26,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: hasActivity ? 9 : 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color: bgColor,
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: borderColor, width: 0.7),
+                    ),
+                    child: pillInner,
+                  ),
           ),
         ),
       );

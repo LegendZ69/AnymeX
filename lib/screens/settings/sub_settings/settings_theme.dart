@@ -342,6 +342,7 @@ class _SettingsThemeState extends State<SettingsTheme> {
       final styleIndex = settings.liquidGlassStyle.clamp(0, 1);
       final currentNavName =
           NavBarRegistry.getByIndex(settings.navBarStyle).displayName;
+      final reduceTransparency = LiquidGlassService.reduceTransparencyRx.value;
 
       return AnymeXSectionBuilder(
         title: 'Liquid Glass',
@@ -349,9 +350,9 @@ class _SettingsThemeState extends State<SettingsTheme> {
           AnymeXTile.toggle(
             icon: Icons.auto_awesome_rounded,
             title: 'Liquid Glass',
-            subtitle: LiquidGlassService.isApplePlatform
-                ? 'Native Apple Liquid Glass across bars, headers, sheets, tiles & controls'
-                : 'Refractive frosted Liquid Glass across bars, headers, sheets, tiles & controls',
+            subtitle: reduceTransparency
+                ? 'System Reduce Transparency is active — using high-contrast solid surfaces'
+                : LiquidGlassService.capabilitySummary,
             value: enabled,
             onChanged: (val) => settings.liquidGlassEnabled = val,
           ),
@@ -363,16 +364,17 @@ class _SettingsThemeState extends State<SettingsTheme> {
               options: const [0, 1],
               optionLabelTransformer: (v) => v == 0 ? 'Regular' : 'Clear',
               optionDescriptionTransformer: (v) => v == 0
-                  ? 'Balanced frosted Liquid Glass with soft adaptive contrast'
-                  : 'Crystal-clear translucent Liquid Glass with higher background refraction',
+                  ? 'Standard adaptive Liquid Glass (.regular) — blurs & balances contrast automatically'
+                  : 'Crystal-clear Liquid Glass (.clear) — higher refraction for bold, media-rich backdrops',
               onChanged: (v) => settings.liquidGlassStyle = v,
             ),
             if (LiquidGlassService.isMacOS)
               AnymeXTile.toggle(
                 icon: Icons.window_rounded,
                 title: 'Window Vibrancy',
-                subtitle:
-                    'Blend macOS desktop vibrancy behind the window (disabled in OLED mode)',
+                subtitle: reduceTransparency
+                    ? 'Paused while macOS Reduce Transparency is enabled'
+                    : 'Blend macOS desktop vibrancy behind the window (disabled in OLED mode)',
                 value: settings.liquidGlassWindowVibrancy,
                 onChanged: (val) => settings.liquidGlassWindowVibrancy = val,
               ),

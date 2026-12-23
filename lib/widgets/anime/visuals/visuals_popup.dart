@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -396,39 +397,40 @@ class _VisualsPopupState extends State<VisualsPopup> {
                   end: Alignment.bottomCenter,
                 ),
               ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  _buildCircleButton(
-                    icon: Icons.close,
-                    onTap: () => Get.back(),
-                  ),
-                  if (currentList.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.1),
-                          borderRadius: BorderRadius.circular(30),
-                          border:
-                              Border.all(color: Colors.white.withOpacity(0.1)),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withOpacity(0.2),
-                              blurRadius: 10,
-                            )
-                          ]),
-                      child: AnymeXText("${effectiveIndex + 1} / ${currentList.length}",
-                        color: Colors.white,
-                        variant: TextVariant.bold,
-                      ),
-                    ),
-                  if (currentImage != null)
+              child: NativeLiquidGlassContainer(
+                styleOverride: LiquidGlassStyle.clear,
+                forceGlass: true,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
                     _buildCircleButton(
-                      icon: Icons.download_rounded,
-                      onTap: () => _saveImage(currentImage),
+                      memberId: 'visuals_close',
+                      icon: Icons.close,
+                      onTap: () => Get.back(),
                     ),
-                ],
+                    if (currentList.isNotEmpty)
+                      LiquidGlassMember(
+                        id: 'visuals_counter',
+                        borderRadius: BorderRadius.circular(30),
+                        isCapsule: true,
+                        styleOverride: LiquidGlassStyle.clear,
+                        forceGlass: true,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 8),
+                        child: AnymeXText(
+                          "${effectiveIndex + 1} / ${currentList.length}",
+                          color: Colors.white,
+                          variant: TextVariant.bold,
+                        ),
+                      ),
+                    if (currentImage != null)
+                      _buildCircleButton(
+                        memberId: 'visuals_download',
+                        icon: Icons.download_rounded,
+                        onTap: () => _saveImage(currentImage),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -439,14 +441,24 @@ class _VisualsPopupState extends State<VisualsPopup> {
             left: 0,
             right: 0,
             child: Center(
-              child: ClipRRect(
+              child: LiquidGlassSurface(
+                tier: LiquidGlassTier.native,
+                styleOverride: LiquidGlassStyle.clear,
+                isCapsule: true,
+                isInteractive: true,
+                forceGlass: true,
                 borderRadius: BorderRadius.circular(100),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 15, sigmaY: 15),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                    decoration: BoxDecoration(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                fallbackBlurSigma: 18,
+                nonGlassBuilder: (ctx, inner) => ClipRRect(
+                  borderRadius: BorderRadius.circular(100),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 15, sigmaY: 15),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 8),
+                      decoration: BoxDecoration(
                         color: Colors.black.withOpacity(0.5),
                         borderRadius: BorderRadius.circular(100),
                         border:
@@ -456,33 +468,36 @@ class _VisualsPopupState extends State<VisualsPopup> {
                             color: Colors.black.withOpacity(0.3),
                             blurRadius: 20,
                             spreadRadius: 2,
-                          )
-                        ]),
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _buildSourceButton(
-                              "Anilist",
-                              VisualSource.anilist,
-                              "https://anilist.co/img/icons/android-chrome-192x192.png",
-                              const Color(0xFF02A9FF)),
-                          if (widget.isAnime) ...[
-                            _buildSourceButton(
-                                "LiveChart",
-                                VisualSource.livechart,
-                                "https://www.livechart.me/favicon_32x32.png",
-                                const Color(0xFF5ABF16)),
-                            _buildSourceButton(
-                                "MAL",
-                                VisualSource.mal,
-                                "https://cdn.myanimelist.net/img/sp/icon/apple-touch-icon-256.png",
-                                const Color(0xFF2E51A2)),
-                          ],
+                          ),
                         ],
                       ),
+                      child: inner,
                     ),
+                  ),
+                ),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildSourceButton(
+                          "Anilist",
+                          VisualSource.anilist,
+                          "https://anilist.co/img/icons/android-chrome-192x192.png",
+                          const Color(0xFF02A9FF)),
+                      if (widget.isAnime) ...[
+                        _buildSourceButton(
+                            "LiveChart",
+                            VisualSource.livechart,
+                            "https://www.livechart.me/favicon_32x32.png",
+                            const Color(0xFF5ABF16)),
+                        _buildSourceButton(
+                            "MAL",
+                            VisualSource.mal,
+                            "https://cdn.myanimelist.net/img/sp/icon/apple-touch-icon-256.png",
+                            const Color(0xFF2E51A2)),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -493,17 +508,23 @@ class _VisualsPopupState extends State<VisualsPopup> {
     );
   }
 
-  Widget _buildCircleButton(
-      {required IconData icon, required VoidCallback onTap}) {
+  Widget _buildCircleButton({
+    required String memberId,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
+      child: LiquidGlassMember(
+        id: memberId,
         width: 50,
         height: 50,
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(0.1),
-          shape: BoxShape.circle,
-        ),
+        alignment: Alignment.center,
+        borderRadius: BorderRadius.circular(25),
+        isCapsule: true,
+        isInteractive: true,
+        styleOverride: LiquidGlassStyle.clear,
+        forceGlass: true,
         child: Icon(icon, color: Colors.white),
       ),
     );

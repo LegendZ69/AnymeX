@@ -5,6 +5,7 @@ import 'package:anymex/controllers/theme.dart';
 import 'package:anymex/services/liquid_glass_service.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_header.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -201,10 +202,12 @@ class AnymeXScaffold extends StatelessWidget {
       settings.usePosterColor;
       final liquidGlass = settings.liquidGlassEnabled;
       final glassStyle = settings.liquidGlassStyle;
+      final reduceTransparency = LiquidGlassService.reduceTransparencyRx.value;
       final macVibrancy = LiquidGlassService.isMacOS &&
           liquidGlass &&
           settings.liquidGlassWindowVibrancy &&
-          !isOled;
+          !isOled &&
+          !reduceTransparency;
       final isClearGlass = glassStyle == 1;
       final theme = _getTheme(context, settings);
       final themedCh = (color.isNotEmpty && settings.usePosterColor)
@@ -678,6 +681,17 @@ class _HeaderBodyShellState extends State<_HeaderBodyShell> {
                 Positioned.fill(
                   child: childWithPadding,
                 ),
+                if (isLiquidGlassEnabled() &&
+                    !LiquidGlassService.reduceTransparencyRx.value)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: LiquidGlassScrollEdgeMask.top(
+                      height: statusBarHeight + 44.0,
+                      opacity: 0.22,
+                    ),
+                  ),
                 AnimatedPositioned(
                   duration: const Duration(milliseconds: 450),
                   curve: Curves.easeInOut,

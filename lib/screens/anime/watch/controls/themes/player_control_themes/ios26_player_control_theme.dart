@@ -56,110 +56,122 @@ class Ios26PlayerControlTheme extends PlayerControlTheme {
                   horizontal: isDesktop ? 28 : 16,
                   vertical: isDesktop ? 16 : 10,
                 ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    _Ios26GlassCapsule(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _Ios26CapsuleIconButton(
-                            icon: CupertinoIcons.back,
-                            tooltip: context.l10n.back,
-                            onPressed: () => Get.back(),
-                          ),
-                          const SizedBox(width: 4),
-                          _Ios26CapsuleIconButton(
-                            icon: CupertinoIcons.lock_fill,
-                            tooltip: context.l10n.lockControls,
-                            onPressed: () => controller.isLocked.value = true,
-                          ),
-                          const SizedBox(width: 4),
-                          _Ios26CapsuleIconButton(
-                            icon: CupertinoIcons.gear_alt_fill,
-                            tooltip: context.l10n.playerSettings,
-                            onPressed: () {
-                              controller.isSettingsPaneOpened.value =
-                                  !controller.isSettingsPaneOpened.value;
-                            },
-                          ),
-                          if (Platform.isAndroid || Platform.isIOS) ...[
+                child: NativeLiquidGlassContainer(
+                  styleOverride: LiquidGlassStyle.clear,
+                  forceGlass: true,
+                  opacity: controller.showControls.value ? 1.0 : 0.0,
+                  animateDuration: controller.overlayAnimationDuration(240),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _Ios26GlassCapsule(
+                        memberId: 'ios26_top_left',
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _Ios26CapsuleIconButton(
+                              icon: CupertinoIcons.back,
+                              tooltip: context.l10n.back,
+                              onPressed: () => Get.back(),
+                            ),
                             const SizedBox(width: 4),
                             _Ios26CapsuleIconButton(
-                              icon: CupertinoIcons.square_on_square,
-                              tooltip: context.l10n.pictureInPicture,
-                              onPressed: () => controller.enterPip(),
+                              icon: CupertinoIcons.lock_fill,
+                              tooltip: context.l10n.lockControls,
+                              onPressed: () =>
+                                  controller.isLocked.value = true,
+                            ),
+                            const SizedBox(width: 4),
+                            _Ios26CapsuleIconButton(
+                              icon: CupertinoIcons.gear_alt_fill,
+                              tooltip: context.l10n.playerSettings,
+                              onPressed: () {
+                                controller.isSettingsPaneOpened.value =
+                                    !controller.isSettingsPaneOpened.value;
+                              },
+                            ),
+                            if (Platform.isAndroid || Platform.isIOS) ...[
+                              const SizedBox(width: 4),
+                              _Ios26CapsuleIconButton(
+                                icon: CupertinoIcons.square_on_square,
+                                tooltip: context.l10n.pictureInPicture,
+                                onPressed: () => controller.enterPip(),
+                              ),
+                            ],
+                            if (Platform.isIOS && controller.isNativePlayer)
+                              Obx(() => controller.isAirplayAvailable.value
+                                  ? Padding(
+                                      padding: const EdgeInsets.only(left: 4),
+                                      child: _Ios26CapsuleIconButton(
+                                        icon: Icons.airplay_rounded,
+                                        tooltip:
+                                            controller.airPlayDeviceName.value ??
+                                                'AirPlay',
+                                        onPressed: () =>
+                                            controller.showAirPlayPicker(),
+                                      ),
+                                    )
+                                  : const SizedBox.shrink()),
+                            const SizedBox(width: 4),
+                            _Ios26CapsuleIconButton(
+                              icon: CupertinoIcons.arrow_up_right_square,
+                              tooltip: context.l10n.externalPlayer,
+                              onPressed: () =>
+                                  controller.launchExternalPlayer(),
                             ),
                           ],
-                          if (Platform.isIOS && controller.isNativePlayer)
-                            Obx(() => controller.isAirplayAvailable.value
-                                ? Padding(
-                                    padding: const EdgeInsets.only(left: 4),
-                                    child: _Ios26CapsuleIconButton(
-                                      icon: Icons.airplay_rounded,
-                                      tooltip: controller.airPlayDeviceName.value ??
-                                          'AirPlay',
+                        ),
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          DecoderQuickButton.ios26(isMobile: !isDesktop),
+                          const SizedBox(width: 8),
+                          _Ios26GlassCapsule(
+                            memberId: 'ios26_top_right',
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Obx(() => _Ios26CapsuleIconButton(
+                                      icon: controller.isOrientationLocked.value
+                                          ? Icons.screen_lock_rotation_rounded
+                                          : CupertinoIcons.device_phone_portrait,
+                                      tooltip: controller
+                                              .isOrientationLocked.value
+                                          ? context.l10n.unlockOrientation
+                                          : context.l10n.lockOrientation,
                                       onPressed: () =>
-                                          controller.showAirPlayPicker(),
-                                    ),
-                                  )
-                                : const SizedBox.shrink()),
-                          const SizedBox(width: 4),
-                          _Ios26CapsuleIconButton(
-                            icon: CupertinoIcons.arrow_up_right_square,
-                            tooltip: context.l10n.externalPlayer,
-                            onPressed: () => controller.launchExternalPlayer(),
+                                          controller.toggleOrientation(),
+                                    )),
+                                const SizedBox(width: 4),
+                                _Ios26CapsuleIconButton(
+                                  icon: Icons.fit_screen,
+                                  tooltip: context.l10n.aspectRatio,
+                                  onPressed: () => controller.toggleVideoFit(),
+                                ),
+                                if (!_isMobilePlatform) ...[
+                                  const SizedBox(width: 4),
+                                  _Ios26CapsuleIconButton(
+                                    icon: CupertinoIcons.fullscreen,
+                                    tooltip: context.l10n.fullscreen,
+                                    onPressed: controller.toggleFullScreen,
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ],
                       ),
-                    ),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        DecoderQuickButton.ios26(isMobile: !isDesktop),
-                        const SizedBox(width: 8),
-                        _Ios26GlassCapsule(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 6,
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Obx(() => _Ios26CapsuleIconButton(
-                                    icon: controller.isOrientationLocked.value
-                                        ? Icons.screen_lock_rotation_rounded
-                                        : CupertinoIcons.device_phone_portrait,
-                                    tooltip: controller.isOrientationLocked.value
-                                        ? context.l10n.unlockOrientation
-                                        : context.l10n.lockOrientation,
-                                    onPressed: () =>
-                                        controller.toggleOrientation(),
-                                  )),
-                              const SizedBox(width: 4),
-                              _Ios26CapsuleIconButton(
-                                icon: Icons.fit_screen,
-                                tooltip: context.l10n.aspectRatio,
-                                onPressed: () => controller.toggleVideoFit(),
-                              ),
-                              if (!_isMobilePlatform) ...[
-                                const SizedBox(width: 4),
-                                _Ios26CapsuleIconButton(
-                                  icon: CupertinoIcons.fullscreen,
-                                  tooltip: context.l10n.fullscreen,
-                                  onPressed: controller.toggleFullScreen,
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -186,34 +198,43 @@ class Ios26PlayerControlTheme extends PlayerControlTheme {
               scale: controller.showControls.value ? 1 : 0.88,
               duration: controller.overlayAnimationDuration(320),
               curve: Curves.easeOutBack,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  _Ios26GlassCircleButton(
-                    icon: Icons.skip_previous_rounded,
-                    tooltip: context.l10n.previousEpisode,
-                    size: 52,
-                    onPressed: controller.canGoBackward.value
-                        ? () => controller.navigator(false)
-                        : null,
-                  ),
-                  const SizedBox(width: 20),
-                  Obx(() => _Ios26GlassMainPlayButton(
-                        isPlaying: controller.isPlaying.value,
-                        isBuffering: controller.isBuffering.value,
-                        onTap: controller.togglePlayPause,
-                      )),
-                  const SizedBox(width: 20),
-                  _Ios26GlassCircleButton(
-                    icon: Icons.skip_next_rounded,
-                    tooltip: context.l10n.nextEpisode,
-                    size: 52,
-                    onPressed: controller.canGoForward.value
-                        ? () => controller.navigator(true)
-                        : null,
-                  ),
-                ],
+              child: NativeLiquidGlassContainer(
+                styleOverride: LiquidGlassStyle.clear,
+                forceGlass: true,
+                opacity: controller.showControls.value ? 1.0 : 0.0,
+                animateDuration: controller.overlayAnimationDuration(220),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    _Ios26GlassCircleButton(
+                      memberId: 'ios26_center_prev',
+                      icon: Icons.skip_previous_rounded,
+                      tooltip: context.l10n.previousEpisode,
+                      size: 52,
+                      onPressed: controller.canGoBackward.value
+                          ? () => controller.navigator(false)
+                          : null,
+                    ),
+                    const SizedBox(width: 20),
+                    Obx(() => _Ios26GlassMainPlayButton(
+                          memberId: 'ios26_center_play',
+                          isPlaying: controller.isPlaying.value,
+                          isBuffering: controller.isBuffering.value,
+                          onTap: controller.togglePlayPause,
+                        )),
+                    const SizedBox(width: 20),
+                    _Ios26GlassCircleButton(
+                      memberId: 'ios26_center_next',
+                      icon: Icons.skip_next_rounded,
+                      tooltip: context.l10n.nextEpisode,
+                      size: 52,
+                      onPressed: controller.canGoForward.value
+                          ? () => controller.navigator(true)
+                          : null,
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -404,151 +425,196 @@ class Ios26PlayerControlTheme extends PlayerControlTheme {
                             ),
                             const ProgressSlider(style: SliderStyle.ios),
                             const SizedBox(height: 12),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                              children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    _Ios26GlassPillButton(
-                                      label: context.l10n.episodes,
-                                      onPressed: () {
-                                        controller.isTracksPaneOpened.value = false;
-                                        controller.isSpeedPaneOpened.value = false;
-                                        controller.isSyncSubsPaneOpened.value = false;
-                                        controller.isSourcePaneOpened.value = false;
-                                        controller.isEpisodePaneOpened.value =
-                                            !controller.isEpisodePaneOpened.value;
-                                      },
-                                    ),
-                                    const SizedBox(width: 8),
-                                    _Ios26GlassPillButton(
-                                      label: context.l10n.tracks,
-                                      onPressed: () {
-                                        controller.isEpisodePaneOpened.value = false;
-                                        controller.isSpeedPaneOpened.value = false;
-                                        controller.isSyncSubsPaneOpened.value = false;
-                                        controller.isSourcePaneOpened.value = false;
-                                        controller.isTracksPaneOpened.value =
-                                            !controller.isTracksPaneOpened.value;
-                                      },
-                                    ),
-                                    Obx(() {
-                                      if (!controller.isTorrentStream.value) {
-                                        return const SizedBox.shrink();
-                                      }
-                                      return Padding(
-                                        padding: const EdgeInsets.only(left: 8),
-                                        child: _Ios26GlassPillButton(
-                                          label: context.l10n.files,
-                                          onPressed: () {
-                                            controller.isEpisodePaneOpened.value = false;
-                                            controller.isSpeedPaneOpened.value = false;
-                                            controller.isSyncSubsPaneOpened.value = false;
-                                            controller.isSourcePaneOpened.value = false;
-                                            controller.isTracksPaneOpened.value = false;
-                                            controller.isTorrentFilesPaneOpened.value =
-                                                !controller.isTorrentFilesPaneOpened.value;
-                                          },
-                                        ),
-                                      );
-                                    }),
-                                    const SizedBox(width: 8),
-                                    Obx(() => _Ios26GlassPillButton(
-                                          label: controller.skipButtonLabel,
-                                          onPressed: controller.performSkipAction,
-                                        )),
-                                    if (!controller.isOffline.value) ...[
-                                      const SizedBox(width: 8),
-                                      _Ios26GlassPillButton(
-                                        label: context.l10n.servers,
-                                        onPressed: () {
-                                          PlayerBottomSheets.showVideoServers(
-                                              context, controller);
-                                        },
-                                      ),
-                                      const SizedBox(width: 8),
-                                      _Ios26GlassPillButton(
-                                        label: context.l10n.quality,
-                                        onPressed: () {
-                                          PlayerBottomSheets.showVideoQuality(
-                                              context, controller);
-                                        },
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                _Ios26GlassCapsule(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 5,
-                                  ),
-                                  child: Row(
+                            NativeLiquidGlassContainer(
+                              styleOverride: LiquidGlassStyle.clear,
+                              forceGlass: true,
+                              opacity: showControls ? 1.0 : 0.0,
+                              animateDuration:
+                                  controller.overlayAnimationDuration(240),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      if (!controller.isNativePlayer) ...[
-                                        _Ios26CapsuleIconButton(
-                                          icon: CupertinoIcons.timer,
-                                          tooltip: context.l10n.syncSubtitles,
-                                          onPressed: () {
-                                            controller.isEpisodePaneOpened.value =
-                                                false;
-                                            controller.isTracksPaneOpened.value =
-                                                false;
-                                            controller.isSpeedPaneOpened.value =
-                                                false;
-                                            controller.isSourcePaneOpened.value =
-                                                false;
-                                            controller.isSyncSubsPaneOpened
-                                                    .value =
-                                                !controller.isSyncSubsPaneOpened
-                                                    .value;
-                                          },
-                                        ),
-                                        const SizedBox(width: 4),
-                                      ],
-                                      _Ios26CapsuleIconButton(
-                                        icon: CupertinoIcons.speaker_2_fill,
-                                        tooltip: context.l10n.audioTracks,
-                                        onPressed: () =>
-                                            PlayerBottomSheets.showAudioTracks(
-                                                context, controller),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      _Ios26CapsuleIconButton(
-                                        icon: CupertinoIcons.speedometer,
-                                        tooltip: context.l10n.playbackSpeed,
+                                      _Ios26GlassPillButton(
+                                        memberId: 'ios26_bot_episodes',
+                                        label: context.l10n.episodes,
                                         onPressed: () {
-                                          controller.isEpisodePaneOpened.value = false;
-                                          controller.isTracksPaneOpened.value = false;
-                                          controller.isSpeedPaneOpened.value = false;
-                                          controller.isSourcePaneOpened.value = false;
+                                          controller.isTracksPaneOpened.value =
+                                              false;
                                           controller.isSpeedPaneOpened.value =
-                                              !controller.isSpeedPaneOpened.value;
+                                              false;
+                                          controller
+                                              .isSyncSubsPaneOpened.value = false;
+                                          controller.isSourcePaneOpened.value =
+                                              false;
+                                          controller.isEpisodePaneOpened.value =
+                                              !controller
+                                                  .isEpisodePaneOpened.value;
                                         },
                                       ),
-                                      const SizedBox(width: 4),
-                                      _Ios26CapsuleIconButton(
-                                        icon: CupertinoIcons.tv,
-                                        tooltip: context.l10n.castToDevice,
-                                        onPressed: () =>
-                                            CastDeviceDialog.show(context, controller),
+                                      const SizedBox(width: 8),
+                                      _Ios26GlassPillButton(
+                                        memberId: 'ios26_bot_tracks',
+                                        label: context.l10n.tracks,
+                                        onPressed: () {
+                                          controller.isEpisodePaneOpened.value =
+                                              false;
+                                          controller.isSpeedPaneOpened.value =
+                                              false;
+                                          controller
+                                              .isSyncSubsPaneOpened.value = false;
+                                          controller.isSourcePaneOpened.value =
+                                              false;
+                                          controller.isTracksPaneOpened.value =
+                                              !controller
+                                                  .isTracksPaneOpened.value;
+                                        },
                                       ),
-                                      if (!controller.isNativePlayer) ...[
-                                        const SizedBox(width: 4),
-                                        _Ios26CapsuleIconButton(
-                                          icon:
-                                              CupertinoIcons.slider_horizontal_3,
-                                          tooltip: context.l10n.shadersColors,
-                                          onPressed: () => controller
-                                              .openColorProfileBottomSheet(
-                                                  context),
+                                      Obx(() {
+                                        if (!controller.isTorrentStream.value) {
+                                          return const SizedBox.shrink();
+                                        }
+                                        return Padding(
+                                          padding:
+                                              const EdgeInsets.only(left: 8),
+                                          child: _Ios26GlassPillButton(
+                                            memberId: 'ios26_bot_files',
+                                            label: context.l10n.files,
+                                            onPressed: () {
+                                              controller.isEpisodePaneOpened
+                                                  .value = false;
+                                              controller.isSpeedPaneOpened
+                                                  .value = false;
+                                              controller.isSyncSubsPaneOpened
+                                                  .value = false;
+                                              controller.isSourcePaneOpened
+                                                  .value = false;
+                                              controller.isTracksPaneOpened
+                                                  .value = false;
+                                              controller
+                                                      .isTorrentFilesPaneOpened
+                                                      .value =
+                                                  !controller
+                                                      .isTorrentFilesPaneOpened
+                                                      .value;
+                                            },
+                                          ),
+                                        );
+                                      }),
+                                      const SizedBox(width: 8),
+                                      Obx(() => _Ios26GlassPillButton(
+                                            memberId: 'ios26_bot_skip',
+                                            label: controller.skipButtonLabel,
+                                            onPressed:
+                                                controller.performSkipAction,
+                                          )),
+                                      if (!controller.isOffline.value) ...[
+                                        const SizedBox(width: 8),
+                                        _Ios26GlassPillButton(
+                                          memberId: 'ios26_bot_servers',
+                                          label: context.l10n.servers,
+                                          onPressed: () {
+                                            PlayerBottomSheets.showVideoServers(
+                                                context, controller);
+                                          },
+                                        ),
+                                        const SizedBox(width: 8),
+                                        _Ios26GlassPillButton(
+                                          memberId: 'ios26_bot_quality',
+                                          label: context.l10n.quality,
+                                          onPressed: () {
+                                            PlayerBottomSheets.showVideoQuality(
+                                                context, controller);
+                                          },
                                         ),
                                       ],
                                     ],
                                   ),
-                                ),
-                              ],
+                                  _Ios26GlassCapsule(
+                                    memberId: 'ios26_bot_tools',
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 5,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (!controller.isNativePlayer) ...[
+                                          _Ios26CapsuleIconButton(
+                                            icon: CupertinoIcons.timer,
+                                            tooltip: context.l10n.syncSubtitles,
+                                            onPressed: () {
+                                              controller.isEpisodePaneOpened
+                                                  .value = false;
+                                              controller.isTracksPaneOpened
+                                                  .value = false;
+                                              controller.isSpeedPaneOpened
+                                                  .value = false;
+                                              controller.isSourcePaneOpened
+                                                  .value = false;
+                                              controller.isSyncSubsPaneOpened
+                                                      .value =
+                                                  !controller
+                                                      .isSyncSubsPaneOpened
+                                                      .value;
+                                            },
+                                          ),
+                                          const SizedBox(width: 4),
+                                        ],
+                                        _Ios26CapsuleIconButton(
+                                          icon: CupertinoIcons.speaker_2_fill,
+                                          tooltip: context.l10n.audioTracks,
+                                          onPressed: () =>
+                                              PlayerBottomSheets
+                                                  .showAudioTracks(
+                                                      context, controller),
+                                        ),
+                                        const SizedBox(width: 4),
+                                        _Ios26CapsuleIconButton(
+                                          icon: CupertinoIcons.speedometer,
+                                          tooltip: context.l10n.playbackSpeed,
+                                          onPressed: () {
+                                            controller
+                                                .isEpisodePaneOpened.value = false;
+                                            controller
+                                                .isTracksPaneOpened.value = false;
+                                            controller
+                                                .isSpeedPaneOpened.value = false;
+                                            controller
+                                                .isSourcePaneOpened.value = false;
+                                            controller.isSpeedPaneOpened.value =
+                                                !controller
+                                                    .isSpeedPaneOpened.value;
+                                          },
+                                        ),
+                                        const SizedBox(width: 4),
+                                        _Ios26CapsuleIconButton(
+                                          icon: CupertinoIcons.tv,
+                                          tooltip: context.l10n.castToDevice,
+                                          onPressed: () =>
+                                              CastDeviceDialog.show(
+                                                  context, controller),
+                                        ),
+                                        if (!controller.isNativePlayer) ...[
+                                          const SizedBox(width: 4),
+                                          _Ios26CapsuleIconButton(
+                                            icon: CupertinoIcons
+                                                .slider_horizontal_3,
+                                            tooltip:
+                                                context.l10n.shadersColors,
+                                            onPressed: () => controller
+                                                .openColorProfileBottomSheet(
+                                                    context),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ],
                         ),
@@ -614,30 +680,41 @@ class _Ios26GlassCapsule extends StatelessWidget {
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry padding;
+  final String? memberId;
 
   const _Ios26GlassCapsule({
     required this.child,
     this.radius = 30,
     this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    this.memberId,
   });
 
   @override
   Widget build(BuildContext context) {
+    if (memberId != null) {
+      return LiquidGlassMember(
+        id: memberId!,
+        borderRadius: BorderRadius.circular(radius),
+        isCapsule: true,
+        isInteractive: true,
+        styleOverride: LiquidGlassStyle.clear,
+        forceGlass: true,
+        padding: padding,
+        specularColor: Colors.white.withValues(alpha: 0.36),
+        fallbackBlurSigma: 20,
+        child: child,
+      );
+    }
     return LiquidGlassSurface(
       borderRadius: BorderRadius.circular(radius),
+      isCapsule: true,
+      isInteractive: true,
       tier: LiquidGlassTier.native,
+      styleOverride: LiquidGlassStyle.clear,
       forceGlass: true,
       padding: padding,
-      tintColor: const Color(0x55181818),
       specularColor: Colors.white.withValues(alpha: 0.36),
       fallbackBlurSigma: 20,
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: 0.35),
-          blurRadius: 20,
-          spreadRadius: 2,
-        ),
-      ],
       child: child,
     );
   }
@@ -688,8 +765,10 @@ class _Ios26GlassCircleButton extends StatelessWidget {
   final String tooltip;
   final VoidCallback? onPressed;
   final double size;
+  final String memberId;
 
   const _Ios26GlassCircleButton({
+    required this.memberId,
     required this.icon,
     required this.tooltip,
     required this.onPressed,
@@ -707,23 +786,19 @@ class _Ios26GlassCircleButton extends StatelessWidget {
         child: InkWell(
           onTap: enabled ? onPressed : null,
           customBorder: const CircleBorder(),
-          child: LiquidGlassCircle(
-            size: size,
-            tier: LiquidGlassTier.native,
+          child: LiquidGlassMember(
+            id: memberId,
+            width: size,
+            height: size,
+            alignment: Alignment.center,
+            borderRadius: BorderRadius.circular(size / 2),
+            isCapsule: true,
+            styleOverride: LiquidGlassStyle.clear,
             forceGlass: true,
             isInteractive: enabled,
-            tintColor: enabled
-                ? const Color(0x55181818)
-                : const Color(0x22181818),
+            opacity: enabled ? 1.0 : 0.45,
             specularColor: Colors.white.withValues(alpha: enabled ? 0.36 : 0.14),
             fallbackBlurSigma: 18,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
-                blurRadius: 16,
-                spreadRadius: 1,
-              ),
-            ],
             child: Icon(
               icon,
               size: size * 0.5,
@@ -740,8 +815,10 @@ class _Ios26GlassMainPlayButton extends StatelessWidget {
   final bool isPlaying;
   final bool isBuffering;
   final VoidCallback onTap;
+  final String memberId;
 
   const _Ios26GlassMainPlayButton({
+    required this.memberId,
     required this.isPlaying,
     required this.isBuffering,
     required this.onTap,
@@ -756,21 +833,18 @@ class _Ios26GlassMainPlayButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         customBorder: const CircleBorder(),
-        child: LiquidGlassCircle(
-          size: size,
-          tier: LiquidGlassTier.native,
+        child: LiquidGlassMember(
+          id: memberId,
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          borderRadius: BorderRadius.circular(size / 2),
+          isCapsule: true,
+          styleOverride: LiquidGlassStyle.clear,
           forceGlass: true,
           isInteractive: true,
-          tintColor: const Color(0x66181818),
           specularColor: Colors.white.withValues(alpha: 0.42),
           fallbackBlurSigma: 20,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.4),
-              blurRadius: 22,
-              spreadRadius: 2,
-            ),
-          ],
           child: Center(
             child: isBuffering
                 ? const SizedBox(
@@ -797,29 +871,25 @@ class _Ios26GlassMainPlayButton extends StatelessWidget {
 class _Ios26GlassPillButton extends StatelessWidget {
   final String label;
   final VoidCallback onPressed;
+  final String memberId;
 
   const _Ios26GlassPillButton({
+    required this.memberId,
     required this.label,
     required this.onPressed,
   });
 
   @override
   Widget build(BuildContext context) {
-    return LiquidGlassSurface(
+    return LiquidGlassMember(
+      id: memberId,
       borderRadius: BorderRadius.circular(20),
-      tier: LiquidGlassTier.native,
+      isCapsule: true,
+      styleOverride: LiquidGlassStyle.clear,
       forceGlass: true,
       isInteractive: true,
-      tintColor: const Color(0x55181818),
       specularColor: Colors.white.withValues(alpha: 0.34),
       fallbackBlurSigma: 18,
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: 0.25),
-          blurRadius: 14,
-          spreadRadius: 1,
-        ),
-      ],
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -860,10 +930,11 @@ class _Ios26GlassSkipChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return LiquidGlassSurface(
       borderRadius: BorderRadius.circular(22),
+      isCapsule: true,
       tier: LiquidGlassTier.native,
+      styleOverride: LiquidGlassStyle.clear,
       forceGlass: true,
       isInteractive: true,
-      tintColor: const Color(0x55181818),
       specularColor: Colors.white.withValues(alpha: 0.36),
       fallbackBlurSigma: 18,
       child: Material(
@@ -961,11 +1032,12 @@ class _Ios26UnlockButtonState extends State<_Ios26UnlockButton>
         onTapCancel: () => _controller.reverse(),
         child: LiquidGlassSurface(
           borderRadius: BorderRadius.circular(30),
+          isCapsule: true,
           tier: LiquidGlassTier.native,
+          styleOverride: LiquidGlassStyle.clear,
           forceGlass: true,
           isInteractive: true,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          tintColor: const Color(0x55181818),
           specularColor: Colors.white.withValues(alpha: 0.36),
           fallbackBlurSigma: 18,
           child: Row(

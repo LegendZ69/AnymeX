@@ -24,12 +24,24 @@ class MainFlutterWindow: NSWindow {
   private weak var flutterViewController: FlutterViewController?
   private var backdropView: PassiveVisualEffectView?
   private var mouseDownMonitor: Any?
+  private var accessibilityObserver: NSObjectProtocol?
   private var hasOpenDismissiblePopup: Bool = false
+
+  // Cached last requested configuration so live Accessibility changes
+  // (e.g. Reduce Transparency toggled in System Settings) re-apply cleanly.
+  private var lastVibrancyEnabled: Bool = true
+  private var lastIsOled: Bool = false
+  private var lastAppearanceMode: String = "system"
+  private var lastMaterialName: String = "underWindowBackground"
 
   deinit {
     if let monitor = mouseDownMonitor {
       NSEvent.removeMonitor(monitor)
       mouseDownMonitor = nil
+    }
+    if let observer = accessibilityObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+      accessibilityObserver = nil
     }
   }
 
@@ -39,8 +51,15 @@ class MainFlutterWindow: NSWindow {
     self.flutterViewController = flutterViewController
 
     let windowFrame = self.frame
+    // Configure native edge-to-edge transparent titlebar up-front so macOS 26/27
+    // Liquid Glass launches seamlessly without an initial opaque titlebar flash.
+    self.styleMask.insert(.fullSizeContentView)
+    self.titlebarAppearsTransparent = true
+    self.titleVisibility = .hidden
     self.isOpaque = false
     self.backgroundColor = .clear
+    self.hasShadow = true
+
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
 
@@ -109,8 +128,36 @@ class MainFlutterWindow: NSWindow {
     }
     self.popupDismissChannel = dismissChannel
     installOutsideClickMonitor()
+    installAccessibilityObserver()
+
+    // Apply initial window state respecting current Accessibility settings.
+    configureLiquidGlass(
+      enabled: lastVibrancyEnabled,
+      isOled: lastIsOled,
+      appearanceMode: lastAppearanceMode,
+      materialName: lastMaterialName
+    )
 
     super.awakeFromNib()
+  }
+
+  private func installAccessibilityObserver() {
+    if let existing = accessibilityObserver {
+      NSWorkspace.shared.notificationCenter.removeObserver(existing)
+    }
+    accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.configureLiquidGlass(
+        enabled: self.lastVibrancyEnabled,
+        isOled: self.lastIsOled,
+        appearanceMode: self.lastAppearanceMode,
+        materialName: self.lastMaterialName
+      )
+    }
   }
 
   private func isInsideWKWebView(_ view: NSView?) -> Bool {
@@ -187,7 +234,17 @@ class MainFlutterWindow: NSWindow {
     appearanceMode: String,
     materialName: String
   ) {
-    let showVibrancy = enabled && !isOled
+    lastVibrancyEnabled = enabled
+    lastIsOled = isOled
+    lastAppearanceMode = appearanceMode
+    lastMaterialName = materialName
+
+    // Honor Apple HIG Accessibility: Reduce Transparency disables behind-window
+    // desktop translucency and falls back to an opaque window background.
+    let reduceTransparency =
+      NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    let showVibrancy = enabled && !isOled && !reduceTransparency
+
     if let backdrop = backdropView {
       backdrop.isHidden = !showVibrancy
       backdrop.state = showVibrancy ? .active : .inactive
@@ -208,6 +265,7 @@ class MainFlutterWindow: NSWindow {
 
     if isOled {
       flutterViewController?.backgroundColor = .black
+      self.isOpaque = true
       self.backgroundColor = .black
     } else if showVibrancy {
       flutterViewController?.backgroundColor = .clear
@@ -215,6 +273,7 @@ class MainFlutterWindow: NSWindow {
       self.backgroundColor = .clear
     } else {
       flutterViewController?.backgroundColor = .clear
+      self.isOpaque = true
       self.backgroundColor = .windowBackgroundColor
     }
 

@@ -1,6 +1,7 @@
 import 'package:anymex/services/browser/browser_privacy_settings.dart';
 import 'package:anymex/services/browser/native_browser_privacy_bridge.dart';
 import 'package:anymex/services/browser/web_translator_service.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -125,25 +126,56 @@ class _SiteInfoPopoverRoute extends PopupRoute<void> {
           Positioned(
             left: left,
             top: top,
-            child: FadeTransition(
-              opacity: fade,
-              child: ScaleTransition(
-                scale: scale,
-                alignment: Alignment.topLeft,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: effectiveWidth,
-                    maxHeight: maxHeight,
+            child: AnimatedBuilder(
+              animation: animation,
+              builder: (ctx, _) {
+                final isAnimating =
+                    animation.status == AnimationStatus.forward ||
+                        animation.status == AnimationStatus.reverse;
+                return FadeTransition(
+                  opacity: fade,
+                  child: ScaleTransition(
+                    scale: scale,
+                    alignment: Alignment.topLeft,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: effectiveWidth,
+                        maxHeight: maxHeight,
+                      ),
+                      child: _SiteInfoAnimationScope(
+                        isAnimating: isAnimating,
+                        child: child,
+                      ),
+                    ),
                   ),
-                  child: child,
-                ),
-              ),
+                );
+              },
             ),
           ),
         ],
       ),
     );
   }
+}
+
+class _SiteInfoAnimationScope extends InheritedWidget {
+  const _SiteInfoAnimationScope({
+    required this.isAnimating,
+    required super.child,
+  });
+
+  final bool isAnimating;
+
+  static bool isAnimatingOf(BuildContext context) {
+    return context
+            .dependOnInheritedWidgetOfExactType<_SiteInfoAnimationScope>()
+            ?.isAnimating ??
+        false;
+  }
+
+  @override
+  bool updateShouldNotify(_SiteInfoAnimationScope oldWidget) =>
+      oldWidget.isAnimating != isAnimating;
 }
 
 class _SiteInfoCard extends StatefulWidget {
@@ -261,20 +293,14 @@ class _SiteInfoCardState extends State<_SiteInfoCard> {
     final issuedBy =
         (sec?.issuer?.trim().isNotEmpty ?? false) ? sec!.issuer! : null;
 
-    return Material(
-      color: bg,
-      elevation: 16,
-      shadowColor: Colors.black.withValues(alpha: 0.45),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: borderColor),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+    final useGlass = !oled && isLiquidGlassEnabled();
+    final isAnimating = _SiteInfoAnimationScope.isAnimatingOf(context);
+
+    final scrollBody = SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
             // Security status header
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
@@ -668,7 +694,35 @@ class _SiteInfoCardState extends State<_SiteInfoCard> {
             ),
           ],
         ),
+      );
+
+    if (useGlass) {
+      return Material(
+        color: Colors.transparent,
+        elevation: 0,
+        child: LiquidGlassSurface(
+          tier: LiquidGlassTier.native,
+          borderRadius: BorderRadius.circular(18),
+          suspendNative: isAnimating,
+          fallbackBlurSigma: 22,
+          child: ColoredBox(
+            color: const Color(0x01000000),
+            child: scrollBody,
+          ),
+        ),
+      );
+    }
+
+    return Material(
+      color: bg,
+      elevation: 16,
+      shadowColor: Colors.black.withValues(alpha: 0.45),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: borderColor),
       ),
+      clipBehavior: Clip.antiAlias,
+      child: scrollBody,
     );
   }
 

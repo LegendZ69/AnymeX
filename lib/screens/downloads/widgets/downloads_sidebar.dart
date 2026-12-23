@@ -18,6 +18,7 @@ import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:hugeicons/hugeicons.dart';
@@ -173,10 +174,41 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final isOled =
         Get.isRegistered<ThemeController>() && Get.find<ThemeController>().isOled;
+    final useNativeGlass = isLiquidGlassEnabled() && !isOled;
 
     final panelBg = isOled
         ? const Color(0xFF0A0A0A).withValues(alpha: 0.96)
         : theme.surface.withValues(alpha: isDark ? 0.90 : 0.95);
+
+    final innerContent = SafeArea(
+      top: false,
+      child: Column(
+        children: [
+          _buildHeader(context),
+          Divider(height: 1, color: theme.outline.opaque(0.12)),
+          Expanded(child: _buildBody(context)),
+          Divider(height: 1, color: theme.outline.opaque(0.12)),
+          _buildFooter(context),
+        ],
+      ),
+    );
+
+    if (useNativeGlass) {
+      return _ScopedOverlay(
+        child: Material(
+          color: Colors.transparent,
+          child: LiquidGlassSurface(
+            tier: LiquidGlassTier.native,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(20),
+              bottomLeft: Radius.circular(20),
+            ),
+            fallbackBlurSigma: 20,
+            child: innerContent,
+          ),
+        ),
+      );
+    }
 
     return _ScopedOverlay(
       child: Material(
@@ -201,18 +233,7 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
                   ),
                 ],
               ),
-              child: SafeArea(
-                top: false,
-                child: Column(
-                  children: [
-                    _buildHeader(context),
-                    Divider(height: 1, color: theme.outline.opaque(0.12)),
-                    Expanded(child: _buildBody(context)),
-                    Divider(height: 1, color: theme.outline.opaque(0.12)),
-                    _buildFooter(context),
-                  ],
-                ),
-              ),
+              child: innerContent,
             ),
           ),
         ),

@@ -5,6 +5,7 @@ import 'package:anymex/controllers/offline/offline_storage_controller.dart';
 import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_dialog.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_bottomsheet.dart';
@@ -1219,21 +1220,33 @@ class __ListMediaEditorBottomSheetState
               bottom: 16,
               left: 0,
               right: 0,
-              child: ClipRRect(
+              child: LiquidGlassSurface(
+                tier: LiquidGlassTier.native,
+                isCapsule: true,
+                isInteractive: true,
                 borderRadius: BorderRadius.circular(24),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainer.withOpacity(0.85),
-                      border:
-                          Border.all(color: colors.outline.withOpacity(0.15)),
-                      borderRadius: BorderRadius.circular(24),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                fallbackBlurSigma: 12,
+                nonGlassBuilder: (ctx, inner) => ClipRRect(
+                  borderRadius: BorderRadius.circular(24),
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainer.withOpacity(0.85),
+                        border: Border.all(
+                            color: colors.outline.withOpacity(0.15)),
+                        borderRadius: BorderRadius.circular(24),
+                      ),
+                      child: inner,
                     ),
-                    child: Row(
-                      children: [
+                  ),
+                ),
+                child: Row(
+                  children: [
                         Expanded(
                           child: AnymeXText(
                             '${_selectedItemIndices.length} selected',
@@ -1296,8 +1309,6 @@ class __ListMediaEditorBottomSheetState
                         ),
                       ],
                     ),
-                  ),
-                ),
               ),
             ),
         ],

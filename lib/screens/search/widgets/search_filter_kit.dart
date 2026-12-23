@@ -3,6 +3,7 @@ import 'dart:ui';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 
 bool isFilterDesktop(BuildContext context) =>
@@ -52,34 +53,40 @@ class FilterSidePane extends StatelessWidget {
             bottom: bottomInset,
             right: isOpen ? 14 : -(paneWidth + 28),
             width: paneWidth,
-            child: ClipRRect(
+            child: LiquidGlassSurface(
+              tier: LiquidGlassTier.native,
               borderRadius: BorderRadius.circular(26),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color:
-                        colors.surface.withValues(alpha: isDark ? 0.88 : 0.94),
-                    borderRadius: BorderRadius.circular(26),
-                    border: AnymeXBorder.boxBorder(
-                      context,
-                      width: 0.9,
-                      specularColor: isDark
-                          ? Colors.white.withValues(alpha: 0.22)
-                          : Colors.white.withValues(alpha: 0.65),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black
-                            .withValues(alpha: isDark ? 0.45 : 0.14),
-                        blurRadius: 32,
-                        offset: const Offset(-6, 8),
+              fallbackBlurSigma: 24,
+              nonGlassBuilder: (ctx, inner) => ClipRRect(
+                borderRadius: BorderRadius.circular(26),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: colors.surface
+                          .withValues(alpha: isDark ? 0.88 : 0.94),
+                      borderRadius: BorderRadius.circular(26),
+                      border: AnymeXBorder.boxBorder(
+                        ctx,
+                        width: 0.9,
+                        specularColor: isDark
+                            ? Colors.white.withValues(alpha: 0.22)
+                            : Colors.white.withValues(alpha: 0.65),
                       ),
-                    ],
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black
+                              .withValues(alpha: isDark ? 0.45 : 0.14),
+                          blurRadius: 32,
+                          offset: const Offset(-6, 8),
+                        ),
+                      ],
+                    ),
+                    child: inner,
                   ),
-                  child: child,
                 ),
               ),
+              child: child,
             ),
           ),
         ],

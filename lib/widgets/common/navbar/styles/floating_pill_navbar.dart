@@ -139,6 +139,7 @@ class _FloatingPillNavBarState extends State<_FloatingPillNavBar>
             return LiquidGlassSurface(
               margin: finalMargin,
               borderRadius: borderRadius,
+              isCapsule: !widget.isDesktop,
               tier: LiquidGlassTier.native,
               isInteractive: true,
               child: inner,

@@ -6,6 +6,7 @@ import 'package:anymex/screens/anime/watch/controller/player_controller.dart';
 import 'package:anymex/screens/anime/watch/controls/widgets/watch_settings_pane.dart';
 import 'package:anymex/screens/anime/widgets/episode/episode_style_registry.dart';
 import 'package:anymex/utils/string_extensions.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/helper/platform_builder.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -131,55 +132,69 @@ class _EpisodeSidePaneState extends State<EpisodeSidePane>
                   position: _slideAnimation,
                   child: FadeTransition(
                     opacity: _fadeAnimation,
-                    child: Container(
+                    child: LiquidGlassSurface(
                       width: panelWidth,
                       height: double.infinity,
-                      decoration: BoxDecoration(
-                        color: widget.backgroundColor ??
-                            context.theme.colorScheme.surfaceContainer
-                                .withValues(alpha: 0.82),
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(24),
-                          bottomLeft: Radius.circular(24),
-                        ),
-                        border: Border(
-                          left: BorderSide(
-                            color: context.theme.colorScheme.outlineVariant
-                                .withValues(alpha: 0.2),
-                            width: 1.0,
-                          ),
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: widget.shadowColor ??
-                                context.theme.colorScheme.shadow
-                                    .withValues(alpha: 0.3),
-                            blurRadius: 20,
-                            offset: const Offset(-4, 0),
-                          ),
-                          BoxShadow(
-                            color: context.theme.colorScheme.primary
-                                .withValues(alpha: 0.1),
-                            blurRadius: 30,
-                            offset: const Offset(-8, 0),
-                          ),
-                        ],
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(24),
+                        bottomLeft: Radius.circular(24),
                       ),
-                      child: ClipRRect(
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(24),
-                          bottomLeft: Radius.circular(24),
+                      tier: LiquidGlassTier.native,
+                      tintColor: widget.backgroundColor,
+                      suspendNative:
+                          _controller.status != AnimationStatus.completed,
+                      fallbackBlurSigma: 16.0,
+                      nonGlassBuilder: (ctx, inner) => Container(
+                        width: panelWidth,
+                        height: double.infinity,
+                        decoration: BoxDecoration(
+                          color: widget.backgroundColor ??
+                              ctx.theme.colorScheme.surfaceContainer
+                                  .withValues(alpha: 0.82),
+                          borderRadius: const BorderRadius.only(
+                            topLeft: Radius.circular(24),
+                            bottomLeft: Radius.circular(24),
+                          ),
+                          border: Border(
+                            left: BorderSide(
+                              color: ctx.theme.colorScheme.outlineVariant
+                                  .withValues(alpha: 0.2),
+                              width: 1.0,
+                            ),
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: widget.shadowColor ??
+                                  ctx.theme.colorScheme.shadow
+                                      .withValues(alpha: 0.3),
+                              blurRadius: 20,
+                              offset: const Offset(-4, 0),
+                            ),
+                            BoxShadow(
+                              color: ctx.theme.colorScheme.primary
+                                  .withValues(alpha: 0.1),
+                              blurRadius: 30,
+                              offset: const Offset(-8, 0),
+                            ),
+                          ],
                         ),
-                        child: _controller.status == AnimationStatus.completed
-                            ? BackdropFilter(
-                                filter: ImageFilter.blur(
-                                  sigmaX: 16.0,
-                                  sigmaY: 16.0,
-                                ),
-                                child: widget.child,
-                              )
-                            : widget.child,
+                        child: ClipRRect(
+                          borderRadius: const BorderRadius.only(
+                            topLeft: Radius.circular(24),
+                            bottomLeft: Radius.circular(24),
+                          ),
+                          child: _controller.status == AnimationStatus.completed
+                              ? BackdropFilter(
+                                  filter: ImageFilter.blur(
+                                    sigmaX: 16.0,
+                                    sigmaY: 16.0,
+                                  ),
+                                  child: inner,
+                                )
+                              : inner,
+                        ),
                       ),
+                      child: widget.child,
                     ),
                   ),
                 ),

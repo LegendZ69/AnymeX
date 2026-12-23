@@ -6,6 +6,7 @@ import 'package:anymex/models/Media/media.dart' as m;
 import 'package:anymex/models/animethemes/anime_theme.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/helper/platform_builder.dart';
 import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
@@ -189,41 +190,53 @@ class _AnimeThemePlayerDialogState extends State<AnimeThemePlayerDialog> {
         : (totalMs > 0 ? currentMs.clamp(0.0, totalMs) : 0.0);
     final sliderMax = totalMs > 0 ? totalMs : 1.0;
 
+    final dialogRadius = BorderRadius.circular(24.multiplyRadius());
+    final dialogWidth = getResponsiveValue(
+      context,
+      mobileValue: double.infinity,
+      desktopValue: 500.0,
+    );
+
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      child: Container(
-        width: getResponsiveValue(
-          context,
-          mobileValue: double.infinity,
-          desktopValue: 500.0,
-        ),
-        decoration: BoxDecoration(
-          color: colors.surfaceContainer.withValues(alpha: 0.95),
-          borderRadius: BorderRadius.circular(24.multiplyRadius()),
-          border: Border.all(
-            color: colors.outlineVariant.withValues(alpha: 0.3),
-            width: 1,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.35),
-              blurRadius: 30,
-              offset: const Offset(0, 10),
+      child: LiquidGlassSurface(
+        width: dialogWidth,
+        borderRadius: dialogRadius,
+        tier: LiquidGlassTier.native,
+        fallbackBlurSigma: 20,
+        nonGlassBuilder: (ctx, inner) => Container(
+          width: dialogWidth,
+          decoration: BoxDecoration(
+            color: colors.surfaceContainer.withValues(alpha: 0.95),
+            borderRadius: dialogRadius,
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.3),
+              width: 1,
             ),
-          ],
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 30,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: dialogRadius,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+              child: inner,
+            ),
+          ),
         ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(24.multiplyRadius()),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
                   Row(
                     children: [
                       Container(
@@ -449,8 +462,6 @@ class _AnimeThemePlayerDialogState extends State<AnimeThemePlayerDialog> {
                 ],
               ),
             ),
-          ),
-        ),
       ),
     );
   }

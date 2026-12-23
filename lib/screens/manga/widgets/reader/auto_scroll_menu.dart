@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:anymex/screens/manga/controller/reader_controller.dart';
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -44,72 +45,108 @@ class ReaderAutoScrollMenu extends StatelessWidget {
               child: AnimatedOpacity(
                 duration: const Duration(milliseconds: 220),
                 opacity: controller.showControls.value ? 1 : 0,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(28),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(
-                        sigmaX: isMaterial ? 0 : 14,
-                        sigmaY: isMaterial ? 0 : 14),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 8, horizontal: 6),
-                      decoration: BoxDecoration(
-                        color: isMaterial
-                            ? context.colors.surfaceContainer
-                            : Colors.white.opaque(0.4, iReallyMeanIt: true),
+                child: isMaterial
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 8, horizontal: 6),
+                        decoration: BoxDecoration(
+                          color: context.colors.surfaceContainer,
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(
+                              color: context.colors.onSurface.opaque(0.18)),
+                          boxShadow: [
+                            BoxShadow(
+                              color:
+                                  Colors.black.opaque(0.2, iReallyMeanIt: true),
+                              blurRadius: 14,
+                              offset: const Offset(0, 8),
+                            ),
+                          ],
+                        ),
+                        child: _buildButtonsColumn(context, controller),
+                      )
+                    : LiquidGlassSurface(
+                        tier: LiquidGlassTier.native,
+                        isCapsule: true,
+                        isInteractive: true,
+                        styleOverride: LiquidGlassStyle.clear,
                         borderRadius: BorderRadius.circular(28),
-                        border: Border.all(
-                            color: context.colors.onSurface.opaque(0.18)),
-                        boxShadow: [
-                          BoxShadow(
-                            color:
-                                Colors.black.opaque(0.2, iReallyMeanIt: true),
-                            blurRadius: 14,
-                            offset: const Offset(0, 8),
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 8, horizontal: 6),
+                        opacity: controller.showControls.value ? 1.0 : 0.0,
+                        animateDuration: const Duration(milliseconds: 220),
+                        fallbackBlurSigma: 14,
+                        nonGlassBuilder: (ctx, inner) => ClipRRect(
+                          borderRadius: BorderRadius.circular(28),
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 8, horizontal: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.white
+                                    .opaque(0.4, iReallyMeanIt: true),
+                                borderRadius: BorderRadius.circular(28),
+                                border: Border.all(
+                                    color:
+                                        context.colors.onSurface.opaque(0.18)),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black
+                                        .opaque(0.2, iReallyMeanIt: true),
+                                    blurRadius: 14,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: inner,
+                            ),
                           ),
-                        ],
+                        ),
+                        child: _buildButtonsColumn(context, controller),
                       ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _menuButton(
-                            context: context,
-                            icon: Icons.add_rounded,
-                            tooltip: context.l10n.increaseAutoScrollSpeed,
-                            onPressed: () =>
-                                _changeSpeed(controller, -_speedStep),
-                          ),
-                          const SizedBox(height: 4),
-                          _menuButton(
-                            context: context,
-                            icon: controller.autoScrollEnabled.value
-                                ? Icons.pause_rounded
-                                : Icons.play_arrow_rounded,
-                            tooltip: controller.autoScrollEnabled.value
-                                ? context.l10n.pauseAutoScroll
-                                : context.l10n.startAutoScroll,
-                            isActive: controller.autoScrollEnabled.value,
-                            onPressed: controller.toggleAutoScroll,
-                          ),
-                          const SizedBox(height: 4),
-                          _menuButton(
-                            context: context,
-                            icon: Icons.remove_rounded,
-                            tooltip: context.l10n.decreaseAutoScrollSpeed,
-                            onPressed: () =>
-                                _changeSpeed(controller, _speedStep),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
               ),
             ),
           ),
         ),
       );
     });
+  }
+
+  Widget _buildButtonsColumn(
+    BuildContext context,
+    ReaderController controller,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _menuButton(
+          context: context,
+          icon: Icons.add_rounded,
+          tooltip: context.l10n.increaseAutoScrollSpeed,
+          onPressed: () => _changeSpeed(controller, -_speedStep),
+        ),
+        const SizedBox(height: 4),
+        _menuButton(
+          context: context,
+          icon: controller.autoScrollEnabled.value
+              ? Icons.pause_rounded
+              : Icons.play_arrow_rounded,
+          tooltip: controller.autoScrollEnabled.value
+              ? context.l10n.pauseAutoScroll
+              : context.l10n.startAutoScroll,
+          isActive: controller.autoScrollEnabled.value,
+          onPressed: controller.toggleAutoScroll,
+        ),
+        const SizedBox(height: 4),
+        _menuButton(
+          context: context,
+          icon: Icons.remove_rounded,
+          tooltip: context.l10n.decreaseAutoScrollSpeed,
+          onPressed: () => _changeSpeed(controller, _speedStep),
+        ),
+      ],
+    );
   }
 
   void _changeSpeed(ReaderController controller, double delta) {

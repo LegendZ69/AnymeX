@@ -3,6 +3,7 @@ import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
 import 'package:flutter/material.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/common/navbar/navbar_registry.dart';
 import 'package:anymex/widgets/common/navbar/navbar_styles.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
@@ -262,50 +263,62 @@ class BlurredContainer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final effectiveRadius = borderRadius ?? BorderRadius.circular(24);
+    final effectiveMargin = margin ?? const EdgeInsets.all(16);
+    final effectivePadding = padding ?? const EdgeInsets.all(16);
 
     return SizedBox(
       width: MediaQuery.sizeOf(context).width,
       height: height,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeInOut,
-        padding: padding ?? const EdgeInsets.all(16),
-        margin: margin ?? const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          borderRadius: borderRadius ?? BorderRadius.circular(24),
-          border: Border.all(
-            color: borderColor ??
-                theme.colorScheme.onSurface.opaque(0.2, iReallyMeanIt: true),
-            width: borderWidth,
+      child: LiquidGlassSurface(
+        margin: effectiveMargin,
+        padding: effectivePadding,
+        borderRadius: effectiveRadius,
+        tier: LiquidGlassTier.native,
+        tintColor: backgroundColor,
+        fallbackBlurSigma: blurIntensity,
+        nonGlassBuilder: (ctx, inner) => AnimatedContainer(
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeInOut,
+          padding: effectivePadding,
+          margin: effectiveMargin,
+          decoration: BoxDecoration(
+            borderRadius: effectiveRadius,
+            border: Border.all(
+              color: borderColor ??
+                  theme.colorScheme.onSurface.opaque(0.2, iReallyMeanIt: true),
+              width: borderWidth,
+            ),
+            boxShadow: elevation != null
+                ? [
+                    BoxShadow(
+                      color: Colors.black.opaque(0.1, iReallyMeanIt: true),
+                      blurRadius: elevation!,
+                      offset: const Offset(0, 2),
+                    )
+                  ]
+                : null,
           ),
-          boxShadow: elevation != null
-              ? [
-                  BoxShadow(
-                    color: Colors.black.opaque(0.1, iReallyMeanIt: true),
-                    blurRadius: elevation!,
-                    offset: const Offset(0, 2),
-                  )
-                ]
-              : null,
-        ),
-        child: ClipRRect(
-          borderRadius: borderRadius ?? BorderRadius.circular(24),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              BackdropFilter(
-                filter: ImageFilter.blur(
-                  sigmaX: blurIntensity,
-                  sigmaY: blurIntensity,
+          child: ClipRRect(
+            borderRadius: effectiveRadius,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                BackdropFilter(
+                  filter: ImageFilter.blur(
+                    sigmaX: blurIntensity,
+                    sigmaY: blurIntensity,
+                  ),
+                  child: Container(),
                 ),
-                child: Container(),
-              ),
-              Column(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: children,
-              ),
-            ],
+                inner,
+              ],
+            ),
           ),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: children,
         ),
       ),
     );

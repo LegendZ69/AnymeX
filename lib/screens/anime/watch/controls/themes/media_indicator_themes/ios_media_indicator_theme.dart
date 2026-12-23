@@ -1,7 +1,6 @@
-import 'dart:ui';
-
 import 'package:anymex/screens/anime/watch/controls/themes/setup/media_indicator_theme.dart';
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/material.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 
@@ -32,29 +31,17 @@ class IosMediaIndicatorTheme extends MediaIndicatorTheme {
         curve: Curves.easeOutCubic,
         child: Align(
           alignment: Alignment.center,
-          child: ClipRRect(
+          child: LiquidGlassSurface(
+            width: 140,
+            height: 140,
             borderRadius: BorderRadius.circular(32),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-              child: Container(
-                width: 140,
-                height: 140,
-                decoration: BoxDecoration(
-                  color: colors.surface.opaque(0.2),
-                  borderRadius: BorderRadius.circular(32),
-                  border: Border.all(
-                    color: Colors.white.opaque(0.1),
-                    width: 1,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.opaque(0.1),
-                      blurRadius: 20,
-                      spreadRadius: 2,
-                    ),
-                  ],
-                ),
-                child: Stack(
+            tier: LiquidGlassTier.native,
+            styleOverride: LiquidGlassStyle.clear,
+            forceGlass: true,
+            opacity: data.isVisible ? 1.0 : 0.0,
+            animateDuration: transitionDuration,
+            fallbackBlurSigma: 18,
+            child: Stack(
                   alignment: Alignment.center,
                   children: [
                     const SizedBox(
@@ -129,8 +116,6 @@ class IosMediaIndicatorTheme extends MediaIndicatorTheme {
                     ),
                   ],
                 ),
-              ),
-            ),
           ),
         ),
       ),

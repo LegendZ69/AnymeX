@@ -155,46 +155,54 @@ class Header extends StatelessWidget {
       }
 
       if (isDesktop) {
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _FloatingHeaderWrapper(
-                  margin: const EdgeInsets.fromLTRB(24, 8, 0, 8),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      effectiveLeading,
-                      const SizedBox(width: 12),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          effectiveTitle,
-                          effectiveSubtitle,
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                if (actions != null && actions!.isNotEmpty)
+        return NativeLiquidGlassContainer(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
                   _FloatingHeaderWrapper(
-                    margin: const EdgeInsets.fromLTRB(0, 8, 24, 8),
+                    memberId: 'header_desktop_lead',
+                    isCapsule: true,
+                    margin: const EdgeInsets.fromLTRB(24, 8, 0, 8),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
-                      children: actions!,
+                      children: [
+                        effectiveLeading,
+                        const SizedBox(width: 12),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            effectiveTitle,
+                            effectiveSubtitle,
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-              ],
-            ),
-            if (bottom != null)
-              _FloatingHeaderWrapper(
-                margin: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                child: bottom!,
+                  if (actions != null && actions!.isNotEmpty)
+                    _FloatingHeaderWrapper(
+                      memberId: 'header_desktop_actions',
+                      isCapsule: true,
+                      isInteractive: true,
+                      margin: const EdgeInsets.fromLTRB(0, 8, 24, 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: actions!,
+                      ),
+                    ),
+                ],
               ),
-          ],
+              if (bottom != null)
+                _FloatingHeaderWrapper(
+                  memberId: 'header_desktop_bottom',
+                  margin: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                  child: bottom!,
+                ),
+            ],
+          ),
         );
       }
 
@@ -1107,7 +1115,17 @@ class SortTile extends StatelessWidget {
 class _FloatingHeaderWrapper extends StatelessWidget {
   final Widget child;
   final EdgeInsets? margin;
-  const _FloatingHeaderWrapper({required this.child, this.margin});
+  final String? memberId;
+  final bool isCapsule;
+  final bool isInteractive;
+
+  const _FloatingHeaderWrapper({
+    required this.child,
+    this.margin,
+    this.memberId,
+    this.isCapsule = false,
+    this.isInteractive = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1129,25 +1147,24 @@ class _FloatingHeaderWrapper extends StatelessWidget {
       final isGlass = settings.liquidGlassEnabled;
 
       if (isGlass && isTranslucent) {
+        if (memberId != null) {
+          return LiquidGlassMember(
+            id: memberId!,
+            margin: effectiveMargin,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            borderRadius: borderRadius,
+            isCapsule: isCapsule,
+            isInteractive: isInteractive,
+            child: child,
+          );
+        }
         return LiquidGlassSurface(
           margin: effectiveMargin,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           borderRadius: borderRadius,
+          isCapsule: isCapsule,
+          isInteractive: isInteractive,
           tier: LiquidGlassTier.native,
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.opaque(0.14, iReallyMeanIt: true),
-              blurRadius: 24,
-              spreadRadius: -2,
-              offset: const Offset(0, 6),
-            ),
-            BoxShadow(
-              color: theme.colorScheme.primary.opaque(0.05, iReallyMeanIt: true),
-              blurRadius: 40,
-              spreadRadius: -8,
-              offset: const Offset(0, 8),
-            ),
-          ],
           child: child,
         );
       }

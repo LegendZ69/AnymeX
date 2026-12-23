@@ -15,6 +15,7 @@ import 'package:anymex/services/browser/privacy_shield_scripts.dart';
 import 'package:anymex/services/browser/ublock_engine.dart';
 import 'package:anymex/services/browser/web_translator_service.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:flutter/material.dart';
@@ -2421,17 +2422,8 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     bool isSiteProtected,
   ) {
     final isMac = Platform.isMacOS;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(6, 6, 8, 6),
-      decoration: BoxDecoration(
-        color: colors.surfaceContainer,
-        border: Border(
-          bottom: BorderSide(
-            color: colors.outlineVariant.withValues(alpha: 0.25),
-          ),
-        ),
-      ),
-      child: Row(
+    final useGlassToolbar = !_settings.pureOledBlack && isLiquidGlassEnabled();
+    final toolbarRow = Row(
         children: [
           IconButton(
             visualDensity: VisualDensity.compact,
@@ -3024,7 +3016,29 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
             ],
           ),
         ],
+      );
+
+    if (useGlassToolbar) {
+      return LiquidGlassSurface(
+        tier: LiquidGlassTier.native,
+        margin: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+        padding: const EdgeInsets.fromLTRB(6, 4, 8, 4),
+        borderRadius: BorderRadius.circular(18),
+        child: toolbarRow,
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(6, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: colors.surfaceContainer,
+        border: Border(
+          bottom: BorderSide(
+            color: colors.outlineVariant.withValues(alpha: 0.25),
+          ),
+        ),
       ),
+      child: toolbarRow,
     );
   }
 
@@ -3034,52 +3048,65 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     final matchLabel = (count != null && count > 0)
         ? '${(activeIdx ?? 0) + 1}/$count'
         : (_findController.text.isEmpty ? '' : '0/0');
+    final useGlass = !_settings.pureOledBlack && isLiquidGlassEnabled();
+
+    final row = Row(
+      children: [
+        const Icon(Icons.find_in_page_outlined, size: 17),
+        const SizedBox(width: 8),
+        Expanded(
+          child: TextField(
+            controller: _findController,
+            focusNode: _findFocusNode,
+            decoration: const InputDecoration(
+              isDense: true,
+              border: InputBorder.none,
+              hintText: 'Find in page...',
+            ),
+            onChanged: (_) => _runFind(forward: true),
+            onSubmitted: (_) => _runFind(forward: true),
+          ),
+        ),
+        if (matchLabel.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              matchLabel,
+              style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+            ),
+          ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
+          onPressed: () => _runFind(forward: false),
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+          onPressed: () => _runFind(forward: true),
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.close_rounded, size: 18),
+          onPressed: _closeFindBar,
+        ),
+      ],
+    );
+
+    if (useGlass) {
+      return LiquidGlassSurface(
+        tier: LiquidGlassTier.native,
+        margin: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        borderRadius: BorderRadius.circular(16),
+        child: row,
+      );
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       color: colors.surfaceContainerHigh,
-      child: Row(
-        children: [
-          const Icon(Icons.find_in_page_outlined, size: 17),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: _findController,
-              focusNode: _findFocusNode,
-              decoration: const InputDecoration(
-                isDense: true,
-                border: InputBorder.none,
-                hintText: 'Find in page...',
-              ),
-              onChanged: (_) => _runFind(forward: true),
-              onSubmitted: (_) => _runFind(forward: true),
-            ),
-          ),
-          if (matchLabel.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Text(
-                matchLabel,
-                style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
-              ),
-            ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
-            onPressed: () => _runFind(forward: false),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 18),
-            onPressed: () => _runFind(forward: true),
-          ),
-          IconButton(
-            visualDensity: VisualDensity.compact,
-            icon: const Icon(Icons.close_rounded, size: 18),
-            onPressed: _closeFindBar,
-          ),
-        ],
-      ),
+      child: row,
     );
   }
 

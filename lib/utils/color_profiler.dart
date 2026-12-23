@@ -20,6 +20,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_tabbar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:anymex/widgets/common/anymex_pills.dart';
 import 'package:anymex/widgets/common/anymex_slider_m3.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/non_widgets/reusable_checkmark.dart';
 import 'package:archive/archive.dart';
 import 'package:dio/dio.dart';
@@ -811,38 +812,49 @@ class _ColorProfilerContentState extends State<_ColorProfilerContent> {
               child: AnimatedOpacity(
                 duration: const Duration(milliseconds: 100),
                 opacity: _isComparing ? 0.0 : 1.0,
-                child: Container(
-                  width: panelWidth,
-                  height: double.infinity,
-                  decoration: BoxDecoration(
-                    color: colors.surfaceContainer.withValues(alpha: 0.82),
-                    border: Border(
-                      left: BorderSide(
-                        color: colors.outlineVariant.withValues(alpha: 0.2),
-                        width: 1,
+                child: AnimatedBuilder(
+                  animation: widget.animation,
+                  builder: (context, paneChild) => LiquidGlassSurface(
+                    width: panelWidth,
+                    height: double.infinity,
+                    borderRadius: const BorderRadius.only(
+                      topLeft: Radius.circular(20),
+                      bottomLeft: Radius.circular(20),
+                    ),
+                    tier: LiquidGlassTier.native,
+                    suspendNative:
+                        widget.animation.status != AnimationStatus.completed ||
+                            _isComparing,
+                    fallbackBlurSigma: 16.0,
+                    nonGlassBuilder: (ctx, inner) => Container(
+                      width: panelWidth,
+                      height: double.infinity,
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainer.withValues(alpha: 0.82),
+                        border: Border(
+                          left: BorderSide(
+                            color: colors.outlineVariant.withValues(alpha: 0.2),
+                            width: 1,
+                          ),
+                        ),
+                      ),
+                      child: ClipRect(
+                        child: widget.animation.status ==
+                                    AnimationStatus.completed &&
+                                !_isComparing
+                            ? BackdropFilter(
+                                filter:
+                                    ImageFilter.blur(sigmaX: 16.0, sigmaY: 16.0),
+                                child: inner,
+                              )
+                            : inner,
                       ),
                     ),
+                    child: paneChild!,
                   ),
-                  child: ClipRect(
-                    child: AnimatedBuilder(
-                      animation: widget.animation,
-                      builder: (context, childWidget) {
-                        if (widget.animation.status ==
-                                AnimationStatus.completed &&
-                            !_isComparing) {
-                          return BackdropFilter(
-                            filter:
-                                ImageFilter.blur(sigmaX: 16.0, sigmaY: 16.0),
-                            child: childWidget,
-                          );
-                        }
-                        return childWidget!;
-                      },
-                      child: isDesktop
-                          ? _buildDesktopLayout()
-                          : _buildMobileLandscapeLayout(),
-                    ),
-                  ),
+                  child: isDesktop
+                      ? _buildDesktopLayout()
+                      : _buildMobileLandscapeLayout(),
                 ),
               ),
             ),

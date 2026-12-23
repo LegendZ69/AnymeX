@@ -57,33 +57,41 @@ Widget _buildLiquidTopBar(BuildContext context, ReaderController controller) {
           top: show ? visY : hidY,
           left: 14,
           right: 14,
-          child: Row(
-            children: [
-              _buildLiquidBubble(
-                size: 44,
-                onTap: Get.back,
-                child: const Icon(
-                  CupertinoIcons.arrow_left,
-                  color: Colors.white,
-                  size: 18,
+          child: NativeLiquidGlassContainer(
+            styleOverride: LiquidGlassStyle.clear,
+            forceGlass: true,
+            opacity: show ? 1.0 : 0.0,
+            animateDuration: const Duration(milliseconds: 240),
+            child: Row(
+              children: [
+                _buildLiquidBubble(
+                  memberId: 'ios_reader_back',
+                  size: 44,
+                  onTap: Get.back,
+                  child: const Icon(
+                    CupertinoIcons.arrow_left,
+                    color: Colors.white,
+                    size: 18,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _buildChapterPill(context, controller),
-              ),
-              const SizedBox(width: 10),
-              _buildLiquidBubble(
-                size: 44,
-                onTap: () => TabbedReaderSettings(controller: controller)
-                    .showSettings(context),
-                child: const Icon(
-                  CupertinoIcons.slider_horizontal_3,
-                  color: Colors.white,
-                  size: 18,
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _buildChapterPill(context, controller),
                 ),
-              ),
-            ],
+                const SizedBox(width: 10),
+                _buildLiquidBubble(
+                  memberId: 'ios_reader_settings',
+                  size: 44,
+                  onTap: () => TabbedReaderSettings(controller: controller)
+                      .showSettings(context),
+                  child: const Icon(
+                    CupertinoIcons.slider_horizontal_3,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
         AnimatedPositioned(
@@ -96,7 +104,11 @@ Widget _buildLiquidTopBar(BuildContext context, ReaderController controller) {
             child: AnimatedOpacity(
               opacity: pageVisible ? 1 : 0,
               duration: const Duration(milliseconds: 220),
-              child: _buildPagePill(context, controller),
+              child: _buildPagePill(
+                context,
+                controller,
+                visible: pageVisible,
+              ),
             ),
           ),
         ),
@@ -120,8 +132,11 @@ Widget _buildChapterPill(BuildContext context, ReaderController controller) {
       );
     },
     child: _buildLiquidSurface(
+      memberId: 'ios_reader_chapter',
       height: 44,
       radius: 22,
+      isCapsule: true,
+      isInteractive: true,
       padding: const EdgeInsets.symmetric(horizontal: 14),
       child: Obx(() {
         final chapter = controller.currentChapter.value;
@@ -186,7 +201,11 @@ Widget _buildChapterPill(BuildContext context, ReaderController controller) {
   );
 }
 
-Widget _buildPagePill(BuildContext context, ReaderController controller) {
+Widget _buildPagePill(
+  BuildContext context,
+  ReaderController controller, {
+  required bool visible,
+}) {
   return Obx(() {
     final label = switch (controller.loadingState.value) {
       LoadingState.loading => context.l10n.loadingEllipsisUnicode,
@@ -197,6 +216,8 @@ Widget _buildPagePill(BuildContext context, ReaderController controller) {
 
     return _buildLiquidSurface(
       radius: 20,
+      isCapsule: true,
+      opacity: visible ? 1.0 : 0.0,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       child: AnymeXText(
         label,
@@ -233,6 +254,9 @@ Widget _buildLiquidBottomBar(
               child: _buildLiquidSurface(
                 width: pillW,
                 radius: 26,
+                isCapsule: true,
+                isInteractive: true,
+                opacity: show ? 1.0 : 0.0,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
                 child: Row(
@@ -346,15 +370,30 @@ Widget _buildNavBubble({
   required RxBool canNav,
   required VoidCallback onTap,
 }) {
+  // Inside the bottom Liquid Glass capsule: use a clean circular interactive
+  // button rather than stacking a second native glass layer (Apple HIG:
+  // never stack glass on glass).
   return Obx(() {
     final enabled = canNav.value;
     return AnimatedOpacity(
       opacity: enabled ? 1.0 : 0.28,
       duration: const Duration(milliseconds: 180),
-      child: _buildLiquidBubble(
-        size: 40,
-        onTap: enabled ? onTap : null,
-        child: Icon(icon, color: Colors.white, size: 17),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          customBorder: const CircleBorder(),
+          child: Container(
+            width: 40,
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.white.withValues(alpha: 0.14),
+            ),
+            child: Icon(icon, color: Colors.white, size: 17),
+          ),
+        ),
       ),
     );
   });
@@ -362,29 +401,53 @@ Widget _buildNavBubble({
 
 Widget _buildLiquidSurface({
   required Widget child,
+  String? memberId,
   double? width,
   double? height,
   EdgeInsetsGeometry? padding,
   double radius = 20,
+  bool isCapsule = false,
+  bool isInteractive = false,
+  double opacity = 1.0,
 }) {
+  // Subtle dark tint preserves white glyph legibility across both dark and
+  // bright-white manga pages while keeping native clear-glass refraction.
+  const readerTint = Color(0x28121216);
+
+  if (memberId != null) {
+    return LiquidGlassMember(
+      id: memberId,
+      width: width,
+      height: height,
+      padding: padding,
+      borderRadius: BorderRadius.circular(radius),
+      isCapsule: isCapsule,
+      isInteractive: isInteractive,
+      styleOverride: LiquidGlassStyle.clear,
+      forceGlass: true,
+      opacity: opacity,
+      tintColor: readerTint,
+      specularColor: Colors.white.withValues(alpha: 0.42),
+      fallbackBlurSigma: 24,
+      child: child,
+    );
+  }
+
   return LiquidGlassSurface(
     width: width,
     height: height,
     padding: padding,
     borderRadius: BorderRadius.circular(radius),
+    isCapsule: isCapsule,
+    isInteractive: isInteractive,
     tier: LiquidGlassTier.native,
+    styleOverride: LiquidGlassStyle.clear,
     forceGlass: true,
-    tintColor: const Color(0x55181818),
+    opacity: opacity,
+    animateDuration: const Duration(milliseconds: 220),
+    tintColor: readerTint,
     specularColor: Colors.white.withValues(alpha: 0.42),
     fallbackBlurSigma: 24,
-    boxShadow: [
-      BoxShadow(
-        color: Colors.black.withValues(alpha: 0.35),
-        blurRadius: 25,
-        spreadRadius: -4,
-        offset: const Offset(0, 8),
-      ),
-    ],
     child: child,
   );
 }
@@ -392,26 +455,43 @@ Widget _buildLiquidSurface({
 Widget _buildLiquidBubble({
   required Widget child,
   required double size,
+  String? memberId,
   VoidCallback? onTap,
 }) {
+  const readerTint = Color(0x28121216);
+
+  if (memberId != null) {
+    return GestureDetector(
+      onTap: onTap,
+      child: LiquidGlassMember(
+        id: memberId,
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        borderRadius: BorderRadius.circular(size / 2),
+        isCapsule: true,
+        styleOverride: LiquidGlassStyle.clear,
+        forceGlass: true,
+        isInteractive: onTap != null,
+        tintColor: readerTint,
+        specularColor: Colors.white.withValues(alpha: 0.42),
+        fallbackBlurSigma: 24,
+        child: child,
+      ),
+    );
+  }
+
   return GestureDetector(
     onTap: onTap,
     child: LiquidGlassCircle(
       size: size,
       tier: LiquidGlassTier.native,
+      styleOverride: LiquidGlassStyle.clear,
       forceGlass: true,
       isInteractive: onTap != null,
-      tintColor: const Color(0x4D181818),
+      tintColor: readerTint,
       specularColor: Colors.white.withValues(alpha: 0.42),
       fallbackBlurSigma: 24,
-      boxShadow: [
-        BoxShadow(
-          color: Colors.black.withValues(alpha: 0.24),
-          blurRadius: 20,
-          spreadRadius: -2,
-          offset: const Offset(0, 8),
-        ),
-      ],
       child: child,
     ),
   );

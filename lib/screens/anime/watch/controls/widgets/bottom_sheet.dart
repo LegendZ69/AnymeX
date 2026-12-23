@@ -9,6 +9,7 @@ import 'package:anymex/utils/language.dart';
 import 'package:anymex/utils/string_extensions.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 
 import 'package:expressive_loading_indicator/expressive_loading_indicator.dart';
 import 'package:flutter/material.dart';
@@ -122,51 +123,60 @@ class _DynamicBottomSheetState extends State<DynamicBottomSheet>
                             20.0)
                         .clamp(120.0, MediaQuery.sizeOf(context).height);
 
-                    return Container(
-                      width: double.infinity,
-                      constraints: BoxConstraints(maxHeight: maxHeight),
-                      decoration: BoxDecoration(
-                        color: context.theme.colorScheme.surfaceContainer
-                            .withValues(alpha: 0.82),
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(24),
-                          topRight: Radius.circular(24),
-                        ),
-                        border: Border.all(
-                          color: context.theme.colorScheme.outlineVariant
-                              .withValues(alpha: 0.2),
-                          width: 1,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: context.theme.colorScheme.shadow
-                                .withValues(alpha: 0.25),
-                            blurRadius: 24,
-                            offset: const Offset(0, -6),
+                    const sheetRadius = BorderRadius.only(
+                      topLeft: Radius.circular(24),
+                      topRight: Radius.circular(24),
+                    );
+                    return AnimatedBuilder(
+                      animation: _slideController,
+                      builder: (context, sheetInner) => LiquidGlassSurface(
+                        width: double.infinity,
+                        constraints: BoxConstraints(maxHeight: maxHeight),
+                        borderRadius: sheetRadius,
+                        tier: LiquidGlassTier.native,
+                        suspendNative:
+                            _slideController.status != AnimationStatus.completed,
+                        fallbackBlurSigma: 16.0,
+                        nonGlassBuilder: (ctx, inner) => Container(
+                          width: double.infinity,
+                          constraints: BoxConstraints(maxHeight: maxHeight),
+                          decoration: BoxDecoration(
+                            color: ctx.theme.colorScheme.surfaceContainer
+                                .withValues(alpha: 0.82),
+                            borderRadius: sheetRadius,
+                            border: Border.all(
+                              color: ctx.theme.colorScheme.outlineVariant
+                                  .withValues(alpha: 0.2),
+                              width: 1,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: ctx.theme.colorScheme.shadow
+                                    .withValues(alpha: 0.25),
+                                blurRadius: 24,
+                                offset: const Offset(0, -6),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(24),
-                          topRight: Radius.circular(24),
+                          child: ClipRRect(
+                            borderRadius: sheetRadius,
+                            child: _slideController.status ==
+                                    AnimationStatus.completed
+                                ? BackdropFilter(
+                                    filter: ImageFilter.blur(
+                                      sigmaX: 16.0,
+                                      sigmaY: 16.0,
+                                    ),
+                                    child: inner,
+                                  )
+                                : inner,
+                          ),
                         ),
-                        child: AnimatedBuilder(
-                          animation: _slideController,
-                          builder: (context, childWidget) {
-                            if (_slideController.status ==
-                                AnimationStatus.completed) {
-                              return BackdropFilter(
-                                filter: ImageFilter.blur(
-                                    sigmaX: 16.0, sigmaY: 16.0),
-                                child: childWidget,
-                              );
-                            }
-                            return childWidget!;
-                          },
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
+                        child: sheetInner!,
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
                               Container(
                                 margin:
                                     const EdgeInsets.only(top: 12, bottom: 8),
@@ -230,8 +240,6 @@ class _DynamicBottomSheetState extends State<DynamicBottomSheet>
                                       MediaQuery.paddingOf(context).bottom + 16),
                             ],
                           ),
-                        ),
-                      ),
                     );
                   },
                 ),

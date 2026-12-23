@@ -15,6 +15,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/baked_blur_image.dart';
+import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
@@ -568,30 +569,42 @@ class MediaHeaderTopBar extends StatelessWidget {
 
   Widget _buildFrostedPill(
     BuildContext context, {
+    required String id,
     required BorderRadius borderRadius,
     required Widget child,
     EdgeInsetsGeometry? padding,
     double? width,
     double? height,
+    bool isInteractive = true,
   }) {
     final colors = context.colors;
-    return ClipRRect(
+    return LiquidGlassMember(
+      id: id,
+      width: width,
+      height: height,
+      padding: padding,
       borderRadius: borderRadius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Container(
-          width: width,
-          height: height,
-          padding: padding,
-          decoration: BoxDecoration(
-            color: colors.surfaceContainerHighest
-                .opaque(0.45, iReallyMeanIt: true),
-            borderRadius: borderRadius,
-            border: AnymeXBorder.boxBorder(context),
+      isCapsule: true,
+      isInteractive: isInteractive,
+      nonGlassBuilder: (ctx, inner) => ClipRRect(
+        borderRadius: borderRadius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          child: Container(
+            width: width,
+            height: height,
+            padding: padding,
+            decoration: BoxDecoration(
+              color: colors.surfaceContainerHighest
+                  .opaque(0.45, iReallyMeanIt: true),
+              borderRadius: borderRadius,
+              border: AnymeXBorder.boxBorder(ctx),
+            ),
+            child: inner,
           ),
-          child: child,
         ),
       ),
+      child: child,
     );
   }
 
@@ -601,166 +614,172 @@ class MediaHeaderTopBar extends StatelessWidget {
     final isDesktop = MediaQuery.sizeOf(context).width > 700;
     final title = data?.displayTitle ?? data?.title ?? '';
 
-    return Row(
-      children: [
-        AnymexOnTap(
-          onTap: () {
-            Navigator.of(context, rootNavigator: true)
-                .popUntil((route) => route.isFirst);
-          },
-          margin: 0,
-          child: _buildFrostedPill(
-            context,
-            width: 38,
-            height: 38,
-            borderRadius: BorderRadius.circular(50),
-            child: Icon(
-              Iconsax.home_2,
-              size: 16,
-              color: colors.onSurface,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 220),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            layoutBuilder: (currentChild, previousChildren) => Stack(
-              alignment: Alignment.centerLeft,
-              children: [
-                ...previousChildren,
-                if (currentChild != null) currentChild,
-              ],
-            ),
-            transitionBuilder: (child, animation) => FadeTransition(
-              opacity: animation,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(-0.25, 0),
-                  end: Offset.zero,
-                ).animate(animation),
-                child: child,
+    return NativeLiquidGlassContainer(
+      child: Row(
+        children: [
+          AnymexOnTap(
+            onTap: () {
+              Navigator.of(context, rootNavigator: true)
+                  .popUntil((route) => route.isFirst);
+            },
+            margin: 0,
+            child: _buildFrostedPill(
+              context,
+              id: 'media_header_home',
+              width: 38,
+              height: 38,
+              borderRadius: BorderRadius.circular(50),
+              child: Icon(
+                Iconsax.home_2,
+                size: 16,
+                color: colors.onSurface,
               ),
             ),
-            child: showTitle && title.isNotEmpty
-                ? Align(
-                    key: ValueKey(title),
-                    alignment: Alignment.centerLeft,
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: isDesktop ? 360 : double.infinity,
-                      ),
-                      child: _buildFrostedPill(
-                        context,
-                        height: 38,
-                        padding: const EdgeInsets.symmetric(horizontal: 14),
-                        borderRadius: BorderRadius.circular(50),
-                        child: Center(
-                          widthFactor: 1,
-                          child: AnymeXText(
-                            title,
-                            variant: TextVariant.semiBold,
-                            size: 13,
-                            color: colors.onSurface,
-                            maxLines: 1,
-                            isMarquee: true,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 220),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (currentChild, previousChildren) => Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  ...previousChildren,
+                  if (currentChild != null) currentChild,
+                ],
+              ),
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(-0.25, 0),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: showTitle && title.isNotEmpty
+                  ? Align(
+                      key: ValueKey(title),
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: isDesktop ? 360 : double.infinity,
+                        ),
+                        child: _buildFrostedPill(
+                          context,
+                          id: 'media_header_title',
+                          height: 38,
+                          isInteractive: false,
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          borderRadius: BorderRadius.circular(50),
+                          child: Center(
+                            widthFactor: 1,
+                            child: AnymeXText(
+                              title,
+                              variant: TextVariant.semiBold,
+                              size: 13,
+                              color: colors.onSurface,
+                              maxLines: 1,
+                              isMarquee: true,
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  )
-                : const SizedBox.shrink(),
+                    )
+                  : const SizedBox.shrink(),
+            ),
           ),
-        ),
-        const SizedBox(width: 10),
-        _buildFrostedPill(
-          context,
-          borderRadius: BorderRadius.circular(30),
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (onShowInFinder != null)
-                Tooltip(
-                  message: revealInFileManagerLabel,
-                  child: AnymexOnTap(
-                    onTap: onShowInFinder,
+          const SizedBox(width: 10),
+          _buildFrostedPill(
+            context,
+            id: 'media_header_actions',
+            borderRadius: BorderRadius.circular(30),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (onShowInFinder != null)
+                  Tooltip(
+                    message: revealInFileManagerLabel,
+                    child: AnymexOnTap(
+                      onTap: onShowInFinder,
+                      margin: 0,
+                      child: SizedBox(
+                        width: 34,
+                        height: 32,
+                        child: Icon(
+                          Icons.folder_open_rounded,
+                          size: 17,
+                          color: colors.onSurface,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (onKoharu != null)
+                  Tooltip(
+                    message: 'Better Koharu',
+                    child: AnymexOnTap(
+                      onTap: onKoharu,
+                      margin: 0,
+                      child: SizedBox(
+                        width: 34,
+                        height: 32,
+                        child: Icon(
+                          Icons.translate_rounded,
+                          size: 17,
+                          color: colors.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (onShare != null)
+                  AnymexOnTap(
+                    onTap: onShare,
                     margin: 0,
                     child: SizedBox(
                       width: 34,
                       height: 32,
                       child: Icon(
-                        Icons.folder_open_rounded,
+                        Icons.ios_share_rounded,
                         size: 17,
                         color: colors.onSurface,
                       ),
                     ),
                   ),
-                ),
-              if (onKoharu != null)
-                Tooltip(
-                  message: 'Better Koharu',
-                  child: AnymexOnTap(
-                    onTap: onKoharu,
-                    margin: 0,
-                    child: SizedBox(
-                      width: 34,
-                      height: 32,
-                      child: Icon(
-                        Icons.translate_rounded,
-                        size: 17,
-                        color: colors.primary,
-                      ),
-                    ),
-                  ),
-                ),
-              if (onShare != null)
                 AnymexOnTap(
-                  onTap: onShare,
+                  onTap: () => navigateWithAnimation(
+                      () => SettingsUiDetails(media: data)),
                   margin: 0,
                   child: SizedBox(
                     width: 34,
                     height: 32,
                     child: Icon(
-                      Icons.ios_share_rounded,
+                      Iconsax.brush_4,
+                      size: 16,
+                      color: colors.onSurface,
+                    ),
+                  ),
+                ),
+                AnymexOnTap(
+                  onTap: Get.back,
+                  margin: 0,
+                  child: SizedBox(
+                    width: 34,
+                    height: 32,
+                    child: Icon(
+                      Icons.close_rounded,
                       size: 17,
                       color: colors.onSurface,
                     ),
                   ),
                 ),
-              AnymexOnTap(
-                onTap: () => navigateWithAnimation(
-                    () => SettingsUiDetails(media: data)),
-                margin: 0,
-                child: SizedBox(
-                  width: 34,
-                  height: 32,
-                  child: Icon(
-                    Iconsax.brush_4,
-                    size: 16,
-                    color: colors.onSurface,
-                  ),
-                ),
-              ),
-              AnymexOnTap(
-                onTap: Get.back,
-                margin: 0,
-                child: SizedBox(
-                  width: 34,
-                  height: 32,
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 17,
-                    color: colors.onSurface,
-                  ),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
