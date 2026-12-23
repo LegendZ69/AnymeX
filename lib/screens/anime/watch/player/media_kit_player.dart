@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:anymex/screens/anime/watch/chapters/models/playback_chapter.dart';
+import 'package:anymex/utils/display_hdr_service.dart';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex/utils/player_core_visual_settings.dart';
 import 'package:flutter/material.dart';
@@ -30,7 +31,18 @@ class MediaKitPlayer extends base.BasePlayer {
   final _heightController = StreamController<int?>.broadcast();
   final _completedController = StreamController<bool>.broadcast();
   final _chaptersController = StreamController<List<PlaybackChapter>>.broadcast();
+  final _hdrFormatController = StreamController<VideoHdrFormat>.broadcast();
   bool _chaptersWatched = false;
+  bool _hdrWatched = false;
+  String? _videoPrimaries;
+  String? _videoGamma;
+  String? _videoColormatrix;
+  String? _videoCodec;
+  String? _videoPixelFormat;
+  double? _videoSigPeak;
+  double? _videoMaxLuma;
+  bool? _videoDolbyVision;
+  String? _mediaUrlHint;
 
   base.PlayerState _state = base.PlayerState();
   final List<StreamSubscription> _subscriptions = [];
@@ -75,6 +87,9 @@ class MediaKitPlayer extends base.BasePlayer {
 
   @override
   Stream<List<PlaybackChapter>> get chaptersStream => _chaptersController.stream;
+
+  @override
+  Stream<VideoHdrFormat> get hdrFormatStream => _hdrFormatController.stream;
 
   @override
   base.PlayerState get state => _state;
@@ -154,6 +169,7 @@ class MediaKitPlayer extends base.BasePlayer {
 
     await PlayerCoreVisualSettings.applyMpvCoreSettings(_player);
     await PlayerCoreVisualSettings.applyMpvVisualSettings(_player);
+    await setHdrEnabled(PlayerKeys.enableHdr.get<bool>(true));
     await PlayerCoreVisualSettings.applyMpvConf(_player);
   }
 
@@ -242,6 +258,112 @@ class MediaKitPlayer extends base.BasePlayer {
     }));
 
     _watchContainerChapters();
+    _watchHdrProperties();
+  }
+
+  void _watchHdrProperties() {
+    if (_hdrWatched) return;
+    _hdrWatched = true;
+    try {
+      final mpv = _player.platform as dynamic;
+      mpv.observeProperty('video-params/primaries', (value) {
+        _videoPrimaries = value?.toString();
+        _recomputeHdrFormat();
+      });
+      mpv.observeProperty('video-params/gamma', (value) {
+        _videoGamma = value?.toString();
+        _recomputeHdrFormat();
+      });
+      mpv.observeProperty('video-params/colormatrix', (value) {
+        _videoColormatrix = value?.toString();
+        _recomputeHdrFormat();
+      });
+      mpv.observeProperty('video-params/sig-peak', (value) {
+        _videoSigPeak = double.tryParse('$value');
+        _recomputeHdrFormat();
+      });
+      mpv.observeProperty('video-params/max-luma', (value) {
+        _videoMaxLuma = double.tryParse('$value');
+        _recomputeHdrFormat();
+      });
+      mpv.observeProperty('video-params/pixelformat', (value) {
+        _videoPixelFormat = value?.toString();
+        _recomputeHdrFormat();
+      });
+      mpv.observeProperty('video-codec', (value) {
+        _videoCodec = value?.toString();
+        _recomputeHdrFormat();
+      });
+      mpv.observeProperty('video-params/dolby-vision', (value) {
+        final raw = value?.toString().toLowerCase();
+        _videoDolbyVision = raw == 'yes' || raw == 'true' || raw == '1';
+        _recomputeHdrFormat();
+      });
+    } catch (_) {}
+  }
+
+  void _recomputeHdrFormat() {
+    if (_isDisposed || _hdrFormatController.isClosed) return;
+    final detected = classifyVideoHdrFormat(
+      primaries: _videoPrimaries,
+      gamma: _videoGamma,
+      colormatrix: _videoColormatrix,
+      codec: _videoCodec,
+      pixelFormat: _videoPixelFormat,
+      sigPeak: _videoSigPeak,
+      maxLuma: _videoMaxLuma,
+      dolbyVisionHint: _videoDolbyVision,
+      metadataHint: _mediaUrlHint,
+    );
+    if (detected != _state.hdrFormat) {
+      _state = _state.copyWith(hdrFormat: detected);
+      _hdrFormatController.add(detected);
+    }
+  }
+
+  @override
+  Future<void> setHdrEnabled(bool enabled) async {
+    if (_isDisposed) return;
+    try {
+      final mpv = _player.platform as dynamic;
+      if (enabled) {
+        await _safeSetMpv(mpv, 'target-colorspace-hint', 'yes');
+        await _safeSetMpv(mpv, 'target-prim', 'auto');
+        await _safeSetMpv(mpv, 'target-trc', 'auto');
+        await _safeSetMpv(mpv, 'hdr-compute-peak', 'yes');
+        if (PlayerCoreVisualSettings.isExperimentalEnabled) {
+          final visual = PlayerCoreVisualSettings.getMpvVisualSettings();
+          await _safeSetMpv(
+            mpv,
+            'tone-mapping',
+            (visual['toneMapping'] as String?) ?? 'auto',
+          );
+          await _safeSetMpv(
+            mpv,
+            'target-peak',
+            ((visual['targetPeak'] as num?) ?? 'auto').toString(),
+          );
+        } else {
+          await _safeSetMpv(mpv, 'tone-mapping', 'auto');
+          await _safeSetMpv(mpv, 'target-peak', 'auto');
+        }
+      } else {
+        await _safeSetMpv(mpv, 'target-colorspace-hint', 'no');
+        await _safeSetMpv(mpv, 'target-prim', 'bt.709');
+        await _safeSetMpv(mpv, 'target-trc', 'srgb');
+        await _safeSetMpv(mpv, 'hdr-compute-peak', 'yes');
+        await _safeSetMpv(mpv, 'tone-mapping', 'bt.2446a');
+        await _safeSetMpv(mpv, 'target-peak', '100');
+      }
+    } catch (e) {
+      debugPrint('Error configuring MPV HDR output: $e');
+    }
+  }
+
+  Future<void> _safeSetMpv(dynamic mpv, String key, String value) async {
+    try {
+      await mpv.setProperty(key, value);
+    } catch (_) {}
   }
 
   void _watchContainerChapters() {
@@ -276,6 +398,16 @@ class MediaKitPlayer extends base.BasePlayer {
     Duration? startPosition,
   }) async {
     final resolvedUrl = _resolveMediaUrl(url);
+    _videoPrimaries = null;
+    _videoGamma = null;
+    _videoColormatrix = null;
+    _videoCodec = null;
+    _videoPixelFormat = null;
+    _videoSigPeak = null;
+    _videoMaxLuma = null;
+    _videoDolbyVision = null;
+    _mediaUrlHint = url;
+    _recomputeHdrFormat();
     print('Opening video: $resolvedUrl with headers: $headers');
     await _player.open(
       Media(resolvedUrl, httpHeaders: headers, start: startPosition),
@@ -535,6 +667,7 @@ class MediaKitPlayer extends base.BasePlayer {
       _heightController.close(),
       _completedController.close(),
       _chaptersController.close(),
+      _hdrFormatController.close(),
     ]);
   }
 

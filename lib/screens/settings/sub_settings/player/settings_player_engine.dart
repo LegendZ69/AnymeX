@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:anymex/controllers/settings/settings.dart';
 import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/screens/anime/watch/controller/player_controller.dart';
+import 'package:anymex/utils/display_hdr_service.dart';
 import 'package:anymex/utils/player_core_visual_settings.dart';
 import 'package:anymex/utils/shaders.dart';
 import 'package:anymex/utils/theme_extensions.dart';
@@ -71,12 +73,49 @@ class _SettingsPlayerEngineState extends State<SettingsPlayerEngine> {
   final settings = Get.find<Settings>();
   late bool _useMpvConf;
   late bool _useMediaKit;
+  late bool _enableHdr;
+  DisplayHdrCapabilities _displayHdr = DisplayHdrService.instance.cached;
+  StreamSubscription<DisplayHdrCapabilities>? _hdrCapsSub;
 
   @override
   void initState() {
     super.initState();
     _useMpvConf = PlayerUiKeys.useMpvConf.get<bool>(false);
     _useMediaKit = PlayerKeys.useMediaKit.get<bool>(true);
+    _enableHdr = PlayerKeys.enableHdr.get<bool>(true);
+    DisplayHdrService.instance.getCapabilities(refresh: true).then((caps) {
+      if (mounted) setState(() => _displayHdr = caps);
+    });
+    _hdrCapsSub = DisplayHdrService.instance.onCapabilitiesChanged.listen(
+      (caps) {
+        if (mounted) setState(() => _displayHdr = caps);
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _hdrCapsSub?.cancel();
+    super.dispose();
+  }
+
+  String _hdrSubtitle() {
+    final displayText = _displayHdr.summaryLabel;
+    final stateText = _enableHdr
+        ? 'On — outputs native HDR / Dolby Vision when supported'
+        : 'Off — tone-maps HDR & Dolby Vision streams to SDR';
+    return '$displayText · $stateText';
+  }
+
+  Future<void> _onHdrToggled(bool val) async {
+    setState(() => _enableHdr = val);
+    PlayerKeys.enableHdr.set<bool>(val);
+    if (Get.isRegistered<PlayerController>()) {
+      final controller = Get.find<PlayerController>();
+      if (!controller.isClosed) {
+        await controller.setHdrEnabled(val);
+      }
+    }
   }
 
   bool get _isMobile => Platform.isAndroid || Platform.isIOS;
@@ -623,6 +662,20 @@ class _SettingsPlayerEngineState extends State<SettingsPlayerEngine> {
                 ),
               ],
             ),
+          AnymeXSectionBuilder(
+            title: 'Display & HDR',
+            children: [
+              AnymeXTile.toggle(
+                icon: _enableHdr
+                    ? Icons.hdr_on_rounded
+                    : Icons.hdr_off_rounded,
+                title: 'HDR / Dolby Vision',
+                subtitle: _hdrSubtitle(),
+                value: _enableHdr,
+                onChanged: (val) => _onHdrToggled(val),
+              ),
+            ],
+          ),
           if (_supportsDecoderSelection)
             _gateForMediaKit(
               AnymeXSectionBuilder(

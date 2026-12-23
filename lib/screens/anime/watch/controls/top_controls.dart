@@ -7,6 +7,7 @@ import 'package:anymex/screens/anime/watch/controller/player_controller.dart';
 import 'package:anymex/screens/anime/watch/controls/widgets/control_button.dart';
 import 'package:anymex/screens/anime/watch/controls/widgets/decoder_quick_button.dart';
 import 'package:anymex/screens/anime/watch/controls/widgets/player_control_buttons.dart';
+import 'package:anymex/utils/display_hdr_service.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -208,6 +209,11 @@ class TopControls extends StatelessWidget {
                           videoHeight: controller.videoHeight.value,
                           isMobile: true),
                     ),
+                    Obx(() => _HdrChip(
+                          format: controller.detectedHdrFormat.value,
+                          enabled: controller.hdrEnabled.value,
+                          isMobile: true,
+                        )),
                   ],
                 ),
               ],
@@ -348,6 +354,11 @@ class TopControls extends StatelessWidget {
                                 videoHeight: controller.videoHeight.value,
                                 isMobile: false),
                           ),
+                          Obx(() => _HdrChip(
+                                format: controller.detectedHdrFormat.value,
+                                enabled: controller.hdrEnabled.value,
+                                isMobile: false,
+                              )),
                         ],
                       )
                     ],
@@ -430,6 +441,11 @@ class TopControls extends StatelessWidget {
               const Spacer(),
               Obx(() => _QualityChip(
                   videoHeight: controller.videoHeight.value, isMobile: true)),
+              Obx(() => _HdrChip(
+                    format: controller.detectedHdrFormat.value,
+                    enabled: controller.hdrEnabled.value,
+                    isMobile: true,
+                  )),
               const SizedBox(width: 8),
               const DecoderQuickButton(isMobile: true),
               const SizedBox(width: 8),
@@ -584,6 +600,68 @@ class _QualityChip extends StatelessWidget {
               : theme.colorScheme.onPrimaryContainer,
           fontWeight: FontWeight.w600,
           fontSize: isMobile ? 12 : null,
+        ),
+      ),
+    );
+  }
+}
+
+class _HdrChip extends StatelessWidget {
+  final VideoHdrFormat format;
+  final bool enabled;
+  final bool isMobile;
+
+  const _HdrChip({
+    required this.format,
+    required this.enabled,
+    required this.isMobile,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!format.isHdr) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final label = enabled ? format.badgeLabel : '${format.badgeLabel} OFF';
+    final bgColor = enabled
+        ? (isDark
+            ? Colors.amber.withValues(alpha: 0.22)
+            : Colors.amber.withValues(alpha: 0.25))
+        : (isDark
+            ? theme.colorScheme.surfaceContainerHighest.opaque(0.4)
+            : theme.colorScheme.surfaceContainerHighest);
+    final fgColor = enabled
+        ? (isDark ? Colors.amber.shade300 : Colors.amber.shade900)
+        : theme.colorScheme.onSurfaceVariant;
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: isMobile ? 8 : 10,
+          vertical: isMobile ? 2 : 4,
+        ),
+        decoration: BoxDecoration(
+          color: bgColor,
+          borderRadius: BorderRadius.circular(isMobile ? 8 : 12),
+          border: Border.all(
+            color: enabled
+                ? Colors.amber.withValues(alpha: 0.45)
+                : theme.colorScheme.outline.opaque(0.25),
+            width: 0.8,
+          ),
+        ),
+        child: AnymeXText(
+          label,
+          style: (isMobile
+                  ? theme.textTheme.bodySmall
+                  : theme.textTheme.bodyMedium)
+              ?.copyWith(
+            color: fgColor,
+            fontWeight: FontWeight.w700,
+            fontSize: isMobile ? 11 : 12,
+          ),
         ),
       ),
     );

@@ -44,6 +44,7 @@ import 'package:anymex/utils/aniskip.dart' as aniskip;
 import 'package:anymex/utils/media_syncer.dart';
 import 'package:anymex/utils/language.dart';
 import 'package:anymex/utils/color_profiler.dart';
+import 'package:anymex/utils/display_hdr_service.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/sub_parser.dart';
 import 'package:anymex/utils/logger.dart';
@@ -462,6 +463,11 @@ class PlayerController extends GetxController with WidgetsBindingObserver {
   final Rx<BoxFit> videoFit = Rx<BoxFit>(BoxFit.contain);
   final RxBool isLocked = false.obs;
   final Rx<int?> videoHeight = Rx<int?>(null);
+  final Rx<VideoHdrFormat> detectedHdrFormat = VideoHdrFormat.sdr.obs;
+  final Rx<DisplayHdrCapabilities> displayHdr =
+      DisplayHdrCapabilities.unknown.obs;
+  final RxBool hdrEnabled = true.obs;
+  StreamSubscription<DisplayHdrCapabilities>? _displayHdrSub;
   final _subscriptions = <StreamSubscription>[];
   final _playerSubscriptions = <StreamSubscription>[];
   final RxInt playerReloadVersion = 0.obs;
@@ -489,6 +495,8 @@ class PlayerController extends GetxController with WidgetsBindingObserver {
     _initOrientations();
     selectedAudioChannelLayout.value =
         PlayerKeys.audioChannelLayout.get<String>('auto');
+    hdrEnabled.value = PlayerKeys.enableHdr.get<bool>(true);
+    _initDisplayHdrDetection();
     _activeUseLibass = PlayerKeys.useLibass.get<bool>(false);
     final isLocalEpisode = currentEpisode.value.source == 'local';
     _initializePlayer();
@@ -745,6 +753,8 @@ class PlayerController extends GetxController with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     PipController.setAutoEnter(enabled: false);
     _accelerometerSub?.cancel();
+    _displayHdrSub?.cancel();
+    _displayHdrSub = null;
     if (Platform.isAndroid) {
       try {
         settingsController.applyDisplayRefreshMode();
@@ -1726,6 +1736,21 @@ class PlayerController extends GetxController with WidgetsBindingObserver {
       if (_isReloadingPlayer.value) return;
       videoHeight.value = height;
     }));
+
+    _playerSubscriptions.add(_basePlayer.hdrFormatStream.listen((format) {
+      if (_isReloadingPlayer.value) return;
+      detectedHdrFormat.value = format;
+    }));
+    final initialVideoHint =
+        '${selectedVideo.value?.quality ?? ''} ${selectedVideo.value?.url ?? ''}';
+    final hintFormat = classifyVideoHdrFormat(metadataHint: initialVideoHint);
+    if (_basePlayer.state.hdrFormat.isHdr) {
+      detectedHdrFormat.value = _basePlayer.state.hdrFormat;
+    } else if (hintFormat.isHdr) {
+      detectedHdrFormat.value = hintFormat;
+    } else {
+      detectedHdrFormat.value = VideoHdrFormat.sdr;
+    }
 
     _playerSubscriptions.add(_basePlayer.completedStream.listen((e) {
       if (_isReloadingPlayer.value) return;
@@ -2979,6 +3004,29 @@ class PlayerController extends GetxController with WidgetsBindingObserver {
   Future<void> onLibassPreferenceChanged(bool enabled) async {
     if (_activeUseLibass == enabled) return;
     await reloadActivePlayer();
+  }
+
+  void _initDisplayHdrDetection() {
+    DisplayHdrService.instance.getCapabilities().then((caps) {
+      if (!isClosed) displayHdr.value = caps;
+    });
+    _displayHdrSub?.cancel();
+    _displayHdrSub = DisplayHdrService.instance.onCapabilitiesChanged.listen(
+      (caps) {
+        if (!isClosed) displayHdr.value = caps;
+      },
+    );
+  }
+
+  Future<void> setHdrEnabled(bool enabled) async {
+    hdrEnabled.value = enabled;
+    PlayerKeys.enableHdr.set<bool>(enabled);
+    if (!_isPlayerInitialized.value) return;
+    if (isNativePlayer) {
+      await reloadActivePlayer();
+    } else {
+      await _basePlayer.setHdrEnabled(enabled);
+    }
   }
 
   Future<void> switchPlayerEngine(bool useMediaKit) async {

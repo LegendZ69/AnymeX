@@ -73,7 +73,13 @@ enum ThemeKeys {
   selectedCustomLogoId,
 }
 
-enum PlayerKeys { useLibass, useMediaKit, useExternalPlayer, audioChannelLayout }
+enum PlayerKeys {
+  useLibass,
+  useMediaKit,
+  useExternalPlayer,
+  audioChannelLayout,
+  enableHdr,
+}
 
 enum PlayerUiKeys {
   playerExperimentalEnabled,

@@ -31,6 +31,36 @@ import AVFoundation
       }
     }
 
+    let hdrChannel = FlutterMethodChannel(
+      name: "anymex/display_hdr",
+      binaryMessenger: controller.binaryMessenger
+    )
+    hdrChannel.setMethodCallHandler { (call: FlutterMethodCall, result: @escaping FlutterResult) in
+      if call.method == "getCapabilities" {
+        let eligible = AVPlayer.eligibleForHDRPlayback
+        let maxHeadroom: Double
+        let currentHeadroom: Double
+        if #available(iOS 16.0, *) {
+          maxHeadroom = Double(UIScreen.main.potentialEDRHeadroom)
+          currentHeadroom = Double(UIScreen.main.currentEDRHeadroom)
+        } else {
+          maxHeadroom = eligible ? 2.0 : 1.0
+          currentHeadroom = maxHeadroom
+        }
+        let wideGamut = UIScreen.main.traitCollection.displayGamut == .P3
+        let hdrSupported = maxHeadroom > 1.01 || eligible
+        result([
+          "hdrSupported": hdrSupported,
+          "dolbyVisionSupported": eligible,
+          "wideGamutSupported": wideGamut,
+          "currentEdrHeadroom": currentHeadroom,
+          "maxPotentialEdrHeadroom": maxHeadroom,
+        ])
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 

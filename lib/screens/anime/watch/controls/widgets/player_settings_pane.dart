@@ -127,6 +127,26 @@ class _PlayerSettingsPaneState extends State<PlayerSettingsPane> {
           subtitle: settings.resizeMode.capitalizeFirst ?? settings.resizeMode,
           onTap: _showResizeModeDialog,
         ),
+        Obx(() {
+          final enabled = widget.controller.hdrEnabled.value;
+          final streamHdr = widget.controller.detectedHdrFormat.value;
+          final displayCaps = widget.controller.displayHdr.value;
+          final streamLabel = streamHdr.isHdr
+              ? 'Stream: ${streamHdr.displayName}'
+              : 'Stream: SDR';
+          final modeLabel = enabled ? 'On' : 'Off (SDR tone-map)';
+          return AnymeXTile.toggle(
+            icon: enabled ? Icons.hdr_on_rounded : Icons.hdr_off_rounded,
+            title: 'HDR / Dolby Vision',
+            subtitle: '$streamLabel · ${displayCaps.summaryLabel} · $modeLabel',
+            value: enabled,
+            onChanged: (val) {
+              if (!widget.controller.isClosed) {
+                widget.controller.setHdrEnabled(val);
+              }
+            },
+          );
+        }),
         AnymeXTile.toggle(
           icon: Icons.launch_rounded,
           title: context.l10n.useExternalPlayer,

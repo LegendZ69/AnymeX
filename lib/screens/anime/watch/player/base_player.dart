@@ -1,4 +1,5 @@
 import 'package:anymex/l10n/l10n_extension.dart';
+import 'package:anymex/utils/display_hdr_service.dart';
 import 'package:get/get.dart';
 import 'dart:typed_data';
 
@@ -28,6 +29,8 @@ abstract class BasePlayer {
   Stream<bool> get completedStream;
 
   Stream<List<dynamic>> get chaptersStream => const Stream.empty();
+
+  Stream<VideoHdrFormat> get hdrFormatStream => const Stream.empty();
 
   PlayerState get state;
 
@@ -81,6 +84,8 @@ abstract class BasePlayer {
   });
 
   Future<void> setHardwareDecoding(String mode);
+
+  Future<void> setHdrEnabled(bool enabled) async {}
 }
 
 class PlayerState {
@@ -92,6 +97,7 @@ class PlayerState {
   final double volume;
   final double rate;
   final int? videoHeight;
+  final VideoHdrFormat hdrFormat;
 
   PlayerState({
     this.position = Duration.zero,
@@ -102,6 +108,7 @@ class PlayerState {
     this.volume = 1.0,
     this.rate = 1.0,
     this.videoHeight,
+    this.hdrFormat = VideoHdrFormat.sdr,
   });
 
   PlayerState copyWith({
@@ -113,6 +120,7 @@ class PlayerState {
     double? volume,
     double? rate,
     int? videoHeight,
+    VideoHdrFormat? hdrFormat,
   }) {
     return PlayerState(
       position: position ?? this.position,
@@ -123,6 +131,7 @@ class PlayerState {
       volume: volume ?? this.volume,
       rate: rate ?? this.rate,
       videoHeight: videoHeight ?? this.videoHeight,
+      hdrFormat: hdrFormat ?? this.hdrFormat,
     );
   }
 }

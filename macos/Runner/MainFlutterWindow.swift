@@ -1,3 +1,4 @@
+import AVFoundation
 import Cocoa
 import FlutterMacOS
 import WebKit
@@ -21,10 +22,12 @@ private final class PassiveVisualEffectView: NSVisualEffectView {
 class MainFlutterWindow: NSWindow {
   private var windowChannel: FlutterMethodChannel?
   private var popupDismissChannel: FlutterMethodChannel?
+  private var displayHdrChannel: FlutterMethodChannel?
   private weak var flutterViewController: FlutterViewController?
   private var backdropView: PassiveVisualEffectView?
   private var mouseDownMonitor: Any?
   private var accessibilityObserver: NSObjectProtocol?
+  private var screenParametersObserver: NSObjectProtocol?
   private var hasOpenDismissiblePopup: Bool = false
 
   // Cached last requested configuration so live Accessibility changes
@@ -42,6 +45,10 @@ class MainFlutterWindow: NSWindow {
     if let observer = accessibilityObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(observer)
       accessibilityObserver = nil
+    }
+    if let observer = screenParametersObserver {
+      NotificationCenter.default.removeObserver(observer)
+      screenParametersObserver = nil
     }
   }
 
@@ -127,8 +134,29 @@ class MainFlutterWindow: NSWindow {
       }
     }
     self.popupDismissChannel = dismissChannel
+
+    let hdrChannel = FlutterMethodChannel(
+      name: "anymex/display_hdr",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    hdrChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(nil)
+        return
+      }
+      if call.method == "getCapabilities" {
+        DispatchQueue.main.async {
+          result(self.currentDisplayHdrPayload())
+        }
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.displayHdrChannel = hdrChannel
+
     installOutsideClickMonitor()
     installAccessibilityObserver()
+    installScreenParametersObserver()
 
     // Apply initial window state respecting current Accessibility settings.
     configureLiquidGlass(
@@ -158,6 +186,43 @@ class MainFlutterWindow: NSWindow {
         materialName: self.lastMaterialName
       )
     }
+  }
+
+  private func installScreenParametersObserver() {
+    if let existing = screenParametersObserver {
+      NotificationCenter.default.removeObserver(existing)
+    }
+    screenParametersObserver = NotificationCenter.default.addObserver(
+      forName: NSApplication.didChangeScreenParametersNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.displayHdrChannel?.invokeMethod(
+        "onCapabilitiesChanged",
+        arguments: self.currentDisplayHdrPayload()
+      )
+    }
+  }
+
+  private func currentDisplayHdrPayload() -> [String: Any] {
+    let activeScreen = self.screen ?? NSScreen.main
+    let maxHeadroom = Double(
+      activeScreen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1.0
+    )
+    let currentHeadroom = Double(
+      activeScreen?.maximumExtendedDynamicRangeColorComponentValue ?? 1.0
+    )
+    let wideGamut = activeScreen?.canRepresent(.P3) ?? false
+    let hdrSupported = maxHeadroom > 1.01
+    let dolbyVisionSupported = hdrSupported && AVPlayer.eligibleForHDRPlayback
+    return [
+      "hdrSupported": hdrSupported,
+      "dolbyVisionSupported": dolbyVisionSupported,
+      "wideGamutSupported": wideGamut,
+      "currentEdrHeadroom": currentHeadroom,
+      "maxPotentialEdrHeadroom": maxHeadroom,
+    ]
   }
 
   private func isInsideWKWebView(_ view: NSView?) -> Bool {

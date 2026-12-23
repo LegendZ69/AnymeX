@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:anymex/constants/contants.dart';
 import 'package:anymex/controllers/settings/settings.dart';
+import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/screens/anime/watch/player/base_player.dart' as base;
+import 'package:anymex/utils/display_hdr_service.dart';
 import 'package:better_native_video_player/better_native_video_player.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
@@ -30,6 +32,8 @@ class NativePlayer extends base.BasePlayer {
   final _heightController = StreamController<int?>.broadcast();
   final _completedController = StreamController<bool>.broadcast();
   final _chaptersController = StreamController<List<dynamic>>.broadcast();
+  final _hdrFormatController = StreamController<VideoHdrFormat>.broadcast();
+  String? _currentMediaUrl;
 
   final ValueNotifier<BoxFit> _fitNotifier = ValueNotifier<BoxFit>(BoxFit.contain);
   final ValueNotifier<double> _aspectRatioNotifier = ValueNotifier<double>(16 / 9);
@@ -102,6 +106,9 @@ class NativePlayer extends base.BasePlayer {
   Stream<List<dynamic>> get chaptersStream => _chaptersController.stream;
 
   @override
+  Stream<VideoHdrFormat> get hdrFormatStream => _hdrFormatController.stream;
+
+  @override
   base.PlayerState get state => _currentState;
 
   @override
@@ -117,6 +124,7 @@ class NativePlayer extends base.BasePlayer {
       iosTextureMode: false,
     );
 
+    final enableHdr = PlayerKeys.enableHdr.get<bool>(true);
     _controller = NativeVideoPlayerController(
       id: _nextControllerId++,
       autoPlay: configuration.autoPlay,
@@ -124,7 +132,7 @@ class NativePlayer extends base.BasePlayer {
       allowsPictureInPicture: true,
       canStartPictureInPictureAutomatically: true,
       lockToLandscape: false,
-      enableHDR: true,
+      enableHDR: enableHdr,
       showNativeControls: false,
       preventFullscreenSwipeDismiss: true,
     );
@@ -193,6 +201,7 @@ class NativePlayer extends base.BasePlayer {
           _currentState = _currentState.copyWith(videoHeight: q.height);
           _heightController.add(q.height);
         }
+        _updateHdrFormatHint('${q.label} ${q.url} ${_currentMediaUrl ?? ''}');
       }),
     );
 
@@ -284,6 +293,15 @@ class NativePlayer extends base.BasePlayer {
     );
   }
 
+  void _updateHdrFormatHint(String hint) {
+    if (_isDisposed || _hdrFormatController.isClosed) return;
+    final detected = classifyVideoHdrFormat(metadataHint: hint);
+    if (detected != _currentState.hdrFormat) {
+      _currentState = _currentState.copyWith(hdrFormat: detected);
+      _hdrFormatController.add(detected);
+    }
+  }
+
   @override
   Future<void> open(
     String url, {
@@ -295,6 +313,8 @@ class NativePlayer extends base.BasePlayer {
       await initialize();
     }
     if (_isDisposed) return;
+    _currentMediaUrl = url;
+    _updateHdrFormatHint(url);
     _nativeQualities = const [];
     _nativeAudioTracks = const [];
     _nativeSubtitleTracks = const [];
@@ -591,6 +611,7 @@ class NativePlayer extends base.BasePlayer {
     await _heightController.close();
     await _completedController.close();
     await _chaptersController.close();
+    await _hdrFormatController.close();
     if (_isInitialized) {
       await _controller.dispose();
     }
