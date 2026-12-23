@@ -913,12 +913,12 @@ object AniyomiSourceMethods {
                         ?: chapterMemoCache[this.url]
                         ?: chapterMemoCache[name]
                 }
-                this.memo = restoredMemo
+                this.memo = restoredMemo ?: JsonObject(emptyMap())
             }
             val pages = try {
                 source.getPageList(chapter)
             } catch (e: Exception) {
-                if (e.message?.contains("Refresh Chapter List", ignoreCase = true) == true && chapter.memo == null) {
+                if (e.message?.contains("Refresh Chapter List", ignoreCase = true) == true && chapter.memo.isNullOrEmpty()) {
                     val slug = url.removePrefix("/").substringBefore("/").takeIf { it.isNotBlank() }
                     if (slug != null) {
                         chapter.memo = buildJsonObject {

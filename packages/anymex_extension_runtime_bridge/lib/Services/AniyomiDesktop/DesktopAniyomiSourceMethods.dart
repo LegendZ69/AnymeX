@@ -73,6 +73,14 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
       if (parameters != null) 'parameters': parameters.toJson(),
     });
 
+    if (result is Map) {
+      final err = result['error']?.toString().trim();
+      if (err != null && err.isNotEmpty) {
+        Logger.log('AnymeX Bridge: getDetail failed: $err');
+        throw Exception(err);
+      }
+    }
+
     final data = await compute(
       DMedia.fromJson,
       Map<String, dynamic>.from(result as Map),

@@ -26,11 +26,14 @@ interface SChapter : Serializable {
         get() = false
         set(_) {}
 
-    var scanlators: List<String>?
-        get() = scanlator?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }
-        set(value) {
-            scanlator = value?.joinToString(", ")
-        }
+    fun getScanlators(): List<String> {
+        if (scanlator.isNullOrBlank()) return emptyList()
+        return scanlator?.split(",")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct() ?: emptyList()
+    }
+
+    fun setScanlators(scanlators: List<String>?) {
+        scanlator = scanlators?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct()?.takeIf { it.isNotEmpty() }?.joinToString(", ")
+    }
 
     fun copyFrom(other: SChapter) {
         name = other.name
@@ -38,6 +41,10 @@ interface SChapter : Serializable {
         date_upload = other.date_upload
         chapter_number = other.chapter_number
         scanlator = other.scanlator
+        val otherScanlators = other.getScanlators()
+        if (otherScanlators.isNotEmpty()) {
+            setScanlators(otherScanlators)
+        }
         memo = other.memo
         thumbnail = other.thumbnail
         hasMusic = other.hasMusic

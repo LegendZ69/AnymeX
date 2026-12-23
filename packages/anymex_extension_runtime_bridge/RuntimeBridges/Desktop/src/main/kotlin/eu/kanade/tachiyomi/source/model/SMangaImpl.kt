@@ -14,7 +14,25 @@ class SMangaImpl : SManga {
 
     override var description: String? = null
 
+    private var _genres: List<String>? = null
+
     override var genre: String? = null
+        set(value) {
+            field = value
+            _genres = null
+        }
+
+    override fun getGenres(): List<String> {
+        return _genres
+            ?: genre?.split(",")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct()
+            ?: emptyList()
+    }
+
+    override fun setGenres(genres: List<String>?) {
+        val cleaned = genres?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct() ?: emptyList()
+        genre = cleaned.takeIf { it.isNotEmpty() }?.joinToString(", ")
+        _genres = cleaned
+    }
 
     override var status: Int = 0
 

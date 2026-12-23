@@ -44,13 +44,13 @@ interface SManga : Serializable {
         get() = emptyMap()
         set(_) {}
 
-    fun getGenres(): List<String>? {
-        if (genre.isNullOrBlank()) return null
-        return genre?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct()
+    fun getGenres(): List<String> {
+        if (genre.isNullOrBlank()) return emptyList()
+        return genre?.split(",")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct() ?: emptyList()
     }
 
     fun setGenres(genres: List<String>?) {
-        genre = genres?.joinToString(", ")
+        genre = genres?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct()?.takeIf { it.isNotEmpty() }?.joinToString(", ")
     }
 
     fun copy() = create().also {
@@ -60,6 +60,10 @@ interface SManga : Serializable {
         it.author = author
         it.description = description
         it.genre = genre
+        val currentGenres = getGenres()
+        if (currentGenres.isNotEmpty()) {
+            it.setGenres(currentGenres)
+        }
         it.status = status
         it.thumbnail_url = thumbnail_url
         it.update_strategy = update_strategy

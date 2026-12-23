@@ -561,24 +561,28 @@ class LocalSourceController extends GetxController
 
   Future<void> onSearchResultTap(d.DMedia? searchResult) async {
     isLoadingMedia.value = true;
-    final supportsTmdb = searchResult!.url!.contains('tmdb');
-    if (supportsTmdb) {
-      final data = await TmdbApi.getDetails(searchResult.url!);
-      if (data != null) {
-        if (data.seasons[0].title == 'Movie') {
-          selectedSeason.value = data.seasons[0];
+    try {
+      final supportsTmdb = searchResult!.url!.contains('tmdb');
+      if (supportsTmdb) {
+        final data = await TmdbApi.getDetails(searchResult.url!);
+        if (data != null) {
+          if (data.seasons[0].title == 'Movie') {
+            selectedSeason.value = data.seasons[0];
+          } else {
+            selectedMedia.value = data;
+          }
         } else {
-          selectedMedia.value = data;
+          errorSnackBar(Get.context!.l10n.failedToFetchDetails);
         }
       } else {
-        errorSnackBar(Get.context!.l10n.failedToFetchDetails);
+        final data = await selectedSource.value!.methods.getDetail(searchResult);
+        selectedMedia.value = DetailResult.froDMedia(data);
       }
-    } else {
-      final data = await selectedSource.value!.methods.getDetail(searchResult);
-      selectedMedia.value = DetailResult.froDMedia(data);
+    } catch (e) {
+      errorSnackBar(e.toString());
+    } finally {
+      isLoadingMedia.value = false;
     }
-
-    isLoadingMedia.value = false;
   }
 
   void onSeasonTap(DetailSeasons season) => selectedSeason.value = season;
