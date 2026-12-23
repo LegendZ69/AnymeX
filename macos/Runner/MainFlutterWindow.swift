@@ -213,7 +213,8 @@ class MainFlutterWindow: NSWindow {
     let currentHeadroom = Double(
       activeScreen?.maximumExtendedDynamicRangeColorComponentValue ?? 1.0
     )
-    let wideGamut = activeScreen?.canRepresent(.P3) ?? false
+    // NSDisplayGamutP3 has rawValue 2 across macOS 10.12..27 SDKs (avoiding enum case rename across Xcode versions).
+    let wideGamut = NSDisplayGamut(rawValue: 2).map { activeScreen?.canRepresent($0) ?? false } ?? false
     let hdrSupported = maxHeadroom > 1.01
     let dolbyVisionSupported = hdrSupported && AVPlayer.eligibleForHDRPlayback
     return [
