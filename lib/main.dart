@@ -503,32 +503,54 @@ class _MainAppState extends State<MainApp> {
             }
 
             final content = isDesktop
-                ? Stack(
-                    children: [
-                      ValueListenableBuilder<bool>(
-                        valueListenable: AnymeXTitleBar.isFullScreen,
-                        builder: (context, isFullScreen, bodyChild) {
-                          final mq = MediaQuery.of(context);
-                          return MediaQuery(
-                            data: mq.copyWith(
-                              padding: mq.padding.copyWith(
-                                top: isFullScreen ? 0.0 : 40.0,
-                              ),
-                            ),
-                            child: bodyChild!,
-                          );
-                        },
-                        child: RepaintBoundary(child: child),
+                ? MouseRegion(
+                    opaque: false,
+                    onExit: (_) => AnymeXTitleBar.handleBorderlessPointerExit(),
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerHover: (event) =>
+                          AnymeXTitleBar.handleBorderlessPointerHover(
+                        event.position,
                       ),
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        child: AnymeXTitleBar.titleBar(),
+                      onPointerMove: (event) =>
+                          AnymeXTitleBar.handleBorderlessPointerHover(
+                        event.position,
                       ),
-                      const Positioned.fill(child: DownloadsSidebarOverlay()),
-                      const FpsMeter(),
-                    ],
+                      child: Stack(
+                        children: [
+                          AnimatedBuilder(
+                            animation: Listenable.merge([
+                              AnymeXTitleBar.isFullScreen,
+                              AnymeXTitleBar.isBorderlessReading,
+                            ]),
+                            builder: (context, bodyChild) {
+                              final mq = MediaQuery.of(context);
+                              final hideTopInset =
+                                  AnymeXTitleBar.isFullScreen.value ||
+                                      AnymeXTitleBar.isBorderlessReading.value;
+                              return MediaQuery(
+                                data: mq.copyWith(
+                                  padding: mq.padding.copyWith(
+                                    top: hideTopInset ? 0.0 : 40.0,
+                                  ),
+                                ),
+                                child: bodyChild!,
+                              );
+                            },
+                            child: RepaintBoundary(child: child),
+                          ),
+                          Positioned(
+                            top: 0,
+                            left: 0,
+                            right: 0,
+                            child: AnymeXTitleBar.titleBar(),
+                          ),
+                          const Positioned.fill(
+                              child: DownloadsSidebarOverlay()),
+                          const FpsMeter(),
+                        ],
+                      ),
+                    ),
                   )
                 : Stack(
                     children: [

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:get/get.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 
 class NovelSettingsPanel extends StatelessWidget {
   final NovelReaderController controller;
@@ -400,6 +401,17 @@ class NovelSettingsPanel extends StatelessWidget {
                 value: controller.showBatteryAndTime,
                 onChanged: (value) => controller.toggleShowBatteryAndTime(),
               ),
+              if (AnymeXTitleBar.isSupported) ...[
+                const SizedBox(height: 12),
+                _buildSwitchSetting(
+                  context,
+                  title: 'Borderless Reading',
+                  subtitle:
+                      'Hide the title bar while reading and show it when moving the pointer to the top edge',
+                  value: controller.borderlessReading,
+                  onChanged: (value) => controller.toggleBorderlessReading(),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 24),

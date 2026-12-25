@@ -415,6 +415,10 @@ abstract final class ShortcutActions {
     ShortcutAction(
         id: 'reader.fullscreen', title: 'Toggle Fullscreen', category: _rv,
         scope: ShortcutScope.mangaReader, defaults: [_k(_L.keyF)]),
+    ShortcutAction(
+        id: 'reader.borderless', title: 'Toggle Borderless Reading',
+        category: _rv, scope: ShortcutScope.mangaReader,
+        defaults: [_k(_L.keyB)], searchTags: ['titlebar', 'chrome', 'immersive']),
   ];
 
   static const _ns = 'Scrolling';
@@ -469,6 +473,10 @@ abstract final class ShortcutActions {
     ShortcutAction(
         id: 'novel.fullscreen', title: 'Toggle Fullscreen', category: _nv,
         scope: ShortcutScope.novelReader, defaults: [_k(_L.keyF)]),
+    ShortcutAction(
+        id: 'novel.borderless', title: 'Toggle Borderless Reading',
+        category: _nv, scope: ShortcutScope.novelReader,
+        defaults: [_k(_L.keyB)], searchTags: ['titlebar', 'chrome', 'immersive']),
   ];
 
   static const _s = 'Search';

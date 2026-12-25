@@ -24,6 +24,7 @@ import 'package:anymex/services/volume_key_handler.dart';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_toast.dart';
 import 'package:anymex/utils/shaders.dart';
 import 'package:file_picker/file_picker.dart';
@@ -207,6 +208,7 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
   final RxBool keepScreenOn = true.obs;
   final RxBool alwaysShowChapterTransition = false.obs;
   final RxBool longPressPageActionsEnabled = true.obs;
+  final RxBool borderlessReading = AnymeXTitleBar.isSupported.obs;
   final RxBool autoWebtoonMode = false.obs;
   final RxBool navigateByNumber = false.obs;
   bool _wasAlreadyCompletedAndRated = false;
@@ -1186,6 +1188,8 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
         ReaderKeys.alwaysShowChapterTransition.get<bool>(false);
     longPressPageActionsEnabled.value =
         ReaderKeys.longPressPageActionsEnabled.get<bool>(true);
+    borderlessReading.value =
+        ReaderKeys.borderlessReading.get<bool>(AnymeXTitleBar.isSupported);
     autoWebtoonMode.value = ReaderKeys.autoWebtoonMode.get<bool>(false);
     navigateByNumber.value = ReaderKeys.navigateByNumber.get<bool>(false);
     displayRefreshEnabled.value =
@@ -1255,6 +1259,7 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
         .set(alwaysShowChapterTransition.value);
     ReaderKeys.longPressPageActionsEnabled
         .set(longPressPageActionsEnabled.value);
+    ReaderKeys.borderlessReading.set(borderlessReading.value);
     ReaderKeys.autoWebtoonMode.set(autoWebtoonMode.value);
     ReaderKeys.navigateByNumber.set(navigateByNumber.value);
     ReaderKeys.displayRefreshEnabled.set(displayRefreshEnabled.value);
@@ -2043,6 +2048,11 @@ class ReaderController extends GetxController with WidgetsBindingObserver {
 
   void toggleLongPressPageActions() {
     longPressPageActionsEnabled.value = !longPressPageActionsEnabled.value;
+    savePreferences();
+  }
+
+  void toggleBorderlessReading() {
+    borderlessReading.value = !borderlessReading.value;
     savePreferences();
   }
 

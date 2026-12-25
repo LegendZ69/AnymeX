@@ -21,6 +21,7 @@ private final class PassiveVisualEffectView: NSVisualEffectView {
 
 class MainFlutterWindow: NSWindow {
   private var windowChannel: FlutterMethodChannel?
+  private var windowControlsChannel: FlutterMethodChannel?
   private var popupDismissChannel: FlutterMethodChannel?
   private var displayHdrChannel: FlutterMethodChannel?
   private weak var flutterViewController: FlutterViewController?
@@ -28,7 +29,10 @@ class MainFlutterWindow: NSWindow {
   private var mouseDownMonitor: Any?
   private var accessibilityObserver: NSObjectProtocol?
   private var screenParametersObserver: NSObjectProtocol?
+  private var fullScreenEnterObserver: NSObjectProtocol?
+  private var fullScreenExitObserver: NSObjectProtocol?
   private var hasOpenDismissiblePopup: Bool = false
+  private var windowControlsVisible: Bool = true
 
   // Cached last requested configuration so live Accessibility changes
   // (e.g. Reduce Transparency toggled in System Settings) re-apply cleanly.
@@ -49,6 +53,14 @@ class MainFlutterWindow: NSWindow {
     if let observer = screenParametersObserver {
       NotificationCenter.default.removeObserver(observer)
       screenParametersObserver = nil
+    }
+    if let observer = fullScreenEnterObserver {
+      NotificationCenter.default.removeObserver(observer)
+      fullScreenEnterObserver = nil
+    }
+    if let observer = fullScreenExitObserver {
+      NotificationCenter.default.removeObserver(observer)
+      fullScreenExitObserver = nil
     }
   }
 
@@ -154,9 +166,36 @@ class MainFlutterWindow: NSWindow {
     }
     self.displayHdrChannel = hdrChannel
 
+    let controlsChannel = FlutterMethodChannel(
+      name: "anymex/window_controls",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    controlsChannel.setMethodCallHandler { [weak self] call, result in
+      guard let self = self else {
+        result(false)
+        return
+      }
+      if call.method == "setVisible" {
+        let args = call.arguments as? [String: Any] ?? [:]
+        let visible = args["visible"] as? Bool ?? true
+        DispatchQueue.main.async {
+          self.setWindowControlsVisible(visible)
+          result(true)
+        }
+      } else if call.method == "isFullScreen" {
+        DispatchQueue.main.async {
+          result(self.styleMask.contains(.fullScreen))
+        }
+      } else {
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.windowControlsChannel = controlsChannel
+
     installOutsideClickMonitor()
     installAccessibilityObserver()
     installScreenParametersObserver()
+    installFullScreenObservers()
 
     // Apply initial window state respecting current Accessibility settings.
     configureLiquidGlass(
@@ -202,6 +241,53 @@ class MainFlutterWindow: NSWindow {
         "onCapabilitiesChanged",
         arguments: self.currentDisplayHdrPayload()
       )
+    }
+  }
+
+  private func installFullScreenObservers() {
+    if let existing = fullScreenEnterObserver {
+      NotificationCenter.default.removeObserver(existing)
+    }
+    if let existing = fullScreenExitObserver {
+      NotificationCenter.default.removeObserver(existing)
+    }
+    fullScreenEnterObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.didEnterFullScreenNotification,
+      object: self,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.applyWindowControlsVisibility()
+      self.windowControlsChannel?.invokeMethod(
+        "onFullScreenChanged",
+        arguments: ["isFullScreen": true]
+      )
+    }
+    fullScreenExitObserver = NotificationCenter.default.addObserver(
+      forName: NSWindow.didExitFullScreenNotification,
+      object: self,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.applyWindowControlsVisibility()
+      self.windowControlsChannel?.invokeMethod(
+        "onFullScreenChanged",
+        arguments: ["isFullScreen": false]
+      )
+    }
+  }
+
+  private func setWindowControlsVisible(_ visible: Bool) {
+    windowControlsVisible = visible
+    applyWindowControlsVisibility()
+  }
+
+  private func applyWindowControlsVisibility() {
+    // In macOS native fullscreen, AppKit manages the auto-hiding menu bar and
+    // traffic light controls itself.
+    let hide = !windowControlsVisible && !self.styleMask.contains(.fullScreen)
+    for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+      self.standardWindowButton(kind)?.isHidden = hide
     }
   }
 

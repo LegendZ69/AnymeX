@@ -12,6 +12,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_border.dart';
 import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:iconsax/iconsax.dart';
 import 'package:anymex/utils/theme_extensions.dart';
@@ -29,14 +30,58 @@ class AnymeXTitleBar {
   static final ValueNotifier<bool> isFullScreen = ValueNotifier(false);
   static final ValueNotifier<bool> isMaximized = ValueNotifier(false);
   static final ValueNotifier<bool> isFocused = ValueNotifier(true);
+  static final ValueNotifier<bool> isBorderlessReading = ValueNotifier(false);
+  static final ValueNotifier<bool> isTitleBarRevealed = ValueNotifier(false);
+
+  static const MethodChannel _windowControlsChannel =
+      MethodChannel('anymex/window_controls');
+  static const double _borderlessRevealTriggerY = 16.0;
+  static const double _borderlessHideThresholdY = 48.0;
+  static final Object _defaultBorderlessOwner = Object();
+  static final Set<Object> _borderlessOwners = <Object>{};
+  static bool _pointerInsideTitleBar = false;
+  static bool _lastNativeControlsVisible = true;
+  static bool _windowControlsHandlerRegistered = false;
 
   static bool get isSupported =>
       Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+
+  static Listenable get layoutListenable => Listenable.merge([
+        isFullScreen,
+        isBorderlessReading,
+        isTitleBarRevealed,
+      ]);
+
+  static bool _isDownloadsSidebarOpen() {
+    if (!Get.isRegistered<DownloadsSidebarController>()) return false;
+    return Get.find<DownloadsSidebarController>().isOpen.value;
+  }
+
+  /// Extra top inset to add to floating reader top controls when borderless
+  /// reading is active and the window titlebar is temporarily revealed on
+  /// top-edge hover (so reader controls glide cleanly beneath it without
+  /// shifting the underlying page).
+  static double get activeTopOverlayInset {
+    if (!isSupported || isFullScreen.value) return 0.0;
+    if (!isBorderlessReading.value) return 0.0;
+    return (isTitleBarRevealed.value || _isDownloadsSidebarOpen()) ? 40.0 : 0.0;
+  }
 
   static final _WindowListener _listener = _WindowListener();
 
   static Future<void> initialize() async {
     if (!isSupported) return;
+
+    if (Platform.isMacOS && !_windowControlsHandlerRegistered) {
+      _windowControlsHandlerRegistered = true;
+      _windowControlsChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onFullScreenChanged') {
+          final args = call.arguments as Map?;
+          final fullScreen = args?['isFullScreen'] as bool? ?? false;
+          _applyFullScreenState(fullScreen);
+        }
+      });
+    }
 
     final showNativeButtons = Platform.isMacOS;
     final windowOptions = WindowOptions(
@@ -55,10 +100,110 @@ class AnymeXTitleBar {
       await windowManager.focus();
 
       AnymeXTitleBar.isMaximized.value = await windowManager.isMaximized();
+      AnymeXTitleBar.isFullScreen.value = await windowManager.isFullScreen();
       await windowManager.setPreventClose(true);
       windowManager.removeListener(_listener);
       windowManager.addListener(_listener);
+      await syncWindowControlsVisibility(force: true);
     });
+  }
+
+  @visibleForTesting
+  static void handleNativeFullScreenChanged(bool fullScreen) {
+    _applyFullScreenState(fullScreen);
+  }
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _borderlessOwners.clear();
+    _pointerInsideTitleBar = false;
+    _lastNativeControlsVisible = true;
+    isFullScreen.value = false;
+    isBorderlessReading.value = false;
+    isTitleBarRevealed.value = false;
+  }
+
+  static void _applyFullScreenState(bool fullScreen) {
+    if (isFullScreen.value != fullScreen) {
+      isFullScreen.value = fullScreen;
+    }
+    if (fullScreen && isTitleBarRevealed.value) {
+      isTitleBarRevealed.value = false;
+      _pointerInsideTitleBar = false;
+    }
+    syncWindowControlsVisibility(force: true);
+  }
+
+  static void setBorderlessReading(bool enable, {Object? owner}) {
+    if (!isSupported) return;
+    final key = owner ?? _defaultBorderlessOwner;
+    if (enable) {
+      _borderlessOwners.add(key);
+    } else {
+      _borderlessOwners.remove(key);
+    }
+    final next = _borderlessOwners.isNotEmpty;
+    if (isBorderlessReading.value != next) {
+      isBorderlessReading.value = next;
+    }
+    if (!next) {
+      _pointerInsideTitleBar = false;
+      if (isTitleBarRevealed.value) {
+        isTitleBarRevealed.value = false;
+      }
+    }
+    syncWindowControlsVisibility();
+  }
+
+  static void setTitleBarRevealed(bool revealed) {
+    if (!isSupported) return;
+    final effective = revealed && isBorderlessReading.value && !isFullScreen.value;
+    if (isTitleBarRevealed.value != effective) {
+      isTitleBarRevealed.value = effective;
+    }
+    syncWindowControlsVisibility();
+  }
+
+  static void handleBorderlessPointerHover(Offset globalPosition) {
+    if (!isSupported || !isBorderlessReading.value || isFullScreen.value) {
+      return;
+    }
+    if (globalPosition.dy <= _borderlessRevealTriggerY) {
+      setTitleBarRevealed(true);
+    } else if (globalPosition.dy > _borderlessHideThresholdY &&
+        !_pointerInsideTitleBar &&
+        !_isDownloadsSidebarOpen()) {
+      setTitleBarRevealed(false);
+    }
+  }
+
+  static void handleBorderlessPointerExit() {
+    if (!isSupported || !isBorderlessReading.value || isFullScreen.value) {
+      return;
+    }
+    if (!_pointerInsideTitleBar && !_isDownloadsSidebarOpen()) {
+      setTitleBarRevealed(false);
+    }
+  }
+
+  static bool get shouldShowNativeWindowControls {
+    if (isFullScreen.value) return true;
+    if (!isBorderlessReading.value) return true;
+    return isTitleBarRevealed.value || _isDownloadsSidebarOpen();
+  }
+
+  static Future<void> syncWindowControlsVisibility({bool force = false}) async {
+    if (!Platform.isMacOS) return;
+    final visible = shouldShowNativeWindowControls;
+    if (!force && visible == _lastNativeControlsVisible) return;
+    _lastNativeControlsVisible = visible;
+    try {
+      await _windowControlsChannel.invokeMethod('setVisible', {
+        'visible': visible,
+      });
+    } catch (_) {
+      // Ignore in widget tests or platforms without the macOS runner channel.
+    }
   }
 
   static void listenToWin32() {
@@ -73,21 +218,77 @@ class AnymeXTitleBar {
     calloc.free(placement);
   }
 
-  static Widget titleBar() => ValueListenableBuilder<bool>(
-        valueListenable: isFullScreen,
-        builder: (_, fullscreen, __) {
-          return fullscreen ? const SizedBox.shrink() : const _TitleBarWidget();
-        },
-      );
+  static Widget titleBar() => const _BorderlessAwareTitleBarHost();
 
   static Future<void> setFullScreen(bool enable) async {
     await windowManager.setFullScreen(enable);
-    isFullScreen.value = enable;
+    _applyFullScreenState(enable);
   }
 
   static Future<void> toggleFullScreen() async {
-    await windowManager.setFullScreen(!isFullScreen.value);
-    isFullScreen.value = !isFullScreen.value;
+    final next = !isFullScreen.value;
+    await windowManager.setFullScreen(next);
+    _applyFullScreenState(next);
+  }
+}
+
+class _BorderlessAwareTitleBarHost extends StatelessWidget {
+  const _BorderlessAwareTitleBarHost();
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: AnymeXTitleBar.layoutListenable,
+      builder: (context, _) {
+        if (AnymeXTitleBar.isFullScreen.value) {
+          return const SizedBox.shrink();
+        }
+        final borderless = AnymeXTitleBar.isBorderlessReading.value;
+        if (!borderless) {
+          return const _TitleBarWidget(floatingBorderless: false);
+        }
+
+        Widget buildOverlay(bool sidebarOpen) {
+          final visible =
+              AnymeXTitleBar.isTitleBarRevealed.value || sidebarOpen;
+          return MouseRegion(
+            opaque: false,
+            onEnter: (_) {
+              AnymeXTitleBar._pointerInsideTitleBar = true;
+              if (visible) {
+                AnymeXTitleBar.setTitleBarRevealed(true);
+              }
+            },
+            onExit: (_) {
+              AnymeXTitleBar._pointerInsideTitleBar = false;
+              if (!AnymeXTitleBar._isDownloadsSidebarOpen()) {
+                AnymeXTitleBar.setTitleBarRevealed(false);
+              }
+            },
+            child: IgnorePointer(
+              ignoring: !visible,
+              child: AnimatedSlide(
+                duration: const Duration(milliseconds: 160),
+                curve: Curves.easeOutCubic,
+                offset: visible ? Offset.zero : const Offset(0, -1),
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 150),
+                  curve: Curves.easeOut,
+                  opacity: visible ? 1.0 : 0.0,
+                  child: const _TitleBarWidget(floatingBorderless: true),
+                ),
+              ),
+            ),
+          );
+        }
+
+        if (Get.isRegistered<DownloadsSidebarController>()) {
+          final sidebar = Get.find<DownloadsSidebarController>();
+          return Obx(() => buildOverlay(sidebar.isOpen.value));
+        }
+        return buildOverlay(false);
+      },
+    );
   }
 }
 
@@ -96,6 +297,7 @@ class _WindowListener extends WindowListener {
 
   Future<void> _sync() async {
     AnymeXTitleBar.isMaximized.value = await windowManager.isMaximized();
+    AnymeXTitleBar._applyFullScreenState(await windowManager.isFullScreen());
   }
 
   @override
@@ -103,6 +305,16 @@ class _WindowListener extends WindowListener {
 
   @override
   void onWindowUnmaximize() => _sync();
+
+  @override
+  void onWindowEnterFullScreen() {
+    AnymeXTitleBar._applyFullScreenState(true);
+  }
+
+  @override
+  void onWindowLeaveFullScreen() {
+    AnymeXTitleBar._applyFullScreenState(false);
+  }
 
   @override
   void onWindowFocus() => AnymeXTitleBar.isFocused.value = true;
@@ -170,7 +382,9 @@ class _WindowListener extends WindowListener {
 }
 
 class _TitleBarWidget extends StatefulWidget {
-  const _TitleBarWidget();
+  final bool floatingBorderless;
+
+  const _TitleBarWidget({this.floatingBorderless = false});
 
   @override
   State<_TitleBarWidget> createState() => _TitleBarWidgetState();
@@ -267,24 +481,42 @@ class _TitleBarWidgetState extends State<_TitleBarWidget> {
     final isLiquidGlass = Get.isRegistered<Settings>()
         ? Get.find<Settings>().liquidGlassEnabled
         : true;
-    final isMacGlass = Platform.isMacOS && isLiquidGlass && !isOled;
+    final isMacGlass =
+        Platform.isMacOS && isLiquidGlass && !isOled && !widget.floatingBorderless;
 
     final barContent = Container(
       height: 40,
       decoration: BoxDecoration(
         color: isMacGlass
             ? Colors.transparent
-            : isDark
-                ? Colors.black.withValues(alpha: isOled ? 0.42 : 0.22)
-                : Colors.white.withValues(alpha: 0.35),
-        border: isMacGlass || isOled
+            : widget.floatingBorderless
+                ? (isDark
+                    ? Colors.black.withValues(alpha: 0.64)
+                    : Colors.white.withValues(alpha: 0.78))
+                : isDark
+                    ? Colors.black.withValues(alpha: isOled ? 0.42 : 0.22)
+                    : Colors.white.withValues(alpha: 0.35),
+        border: (isMacGlass || isOled) && !widget.floatingBorderless
             ? null
             : Border(
                 bottom: BorderSide(
-                  color: defaultColor.withValues(alpha: isDark ? 0.06 : 0.08),
+                  color: defaultColor.withValues(
+                    alpha: widget.floatingBorderless
+                        ? (isDark ? 0.14 : 0.12)
+                        : (isDark ? 0.06 : 0.08),
+                  ),
                   width: 0.5,
                 ),
               ),
+        boxShadow: widget.floatingBorderless
+            ? [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.10),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ]
+            : null,
       ),
       child: Stack(
         alignment: Alignment.center,

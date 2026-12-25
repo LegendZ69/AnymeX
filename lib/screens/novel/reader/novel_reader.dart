@@ -43,6 +43,7 @@ class _NovelReaderState extends State<NovelReader>
   late NovelReaderController controller;
   final FocusNode _focusNode = FocusNode(debugLabel: 'NovelReaderShortcuts');
   VoidCallback? _unregisterShortcuts;
+  Worker? _borderlessWorker;
 
   @override
   void initState() {
@@ -53,6 +54,13 @@ class _NovelReaderState extends State<NovelReader>
       media: widget.media,
       source: widget.source,
     ));
+    AnymeXTitleBar.setBorderlessReading(
+      controller.borderlessReading.value,
+      owner: this,
+    );
+    _borderlessWorker = ever<bool>(controller.borderlessReading, (enabled) {
+      AnymeXTitleBar.setBorderlessReading(enabled, owner: this);
+    });
     _registerShortcuts();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focusNode.requestFocus();
@@ -61,6 +69,8 @@ class _NovelReaderState extends State<NovelReader>
 
   @override
   void dispose() {
+    _borderlessWorker?.dispose();
+    AnymeXTitleBar.setBorderlessReading(false, owner: this);
     _unregisterShortcuts?.call();
     _focusNode.dispose();
     Get.delete<NovelReaderController>();
@@ -107,6 +117,7 @@ class _NovelReaderState extends State<NovelReader>
       'novel.toggleTts': () => c.toggleTtsPlayback(),
       'novel.autoScroll': c.toggleAutoScroll,
       'novel.fullscreen': () => AnymeXTitleBar.toggleFullScreen(),
+      'novel.borderless': c.toggleBorderlessReading,
     }, immersive: true);
   }
 

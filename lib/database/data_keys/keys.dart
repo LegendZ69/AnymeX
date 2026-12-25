@@ -149,6 +149,7 @@ enum ReaderKeys {
   upscalerSharpness,
   upscalerDenoise,
   customGlslShaders,
+  borderlessReading,
 }
 
 enum NovelReaderKeys {
@@ -179,6 +180,7 @@ enum NovelReaderKeys {
   ttsAutoAdvance,
   ttsEnabled,
   overscrollToChapter,
+  borderlessReading,
 }
 
 /// Namespaces novel reader preferences so they cannot collide with manga

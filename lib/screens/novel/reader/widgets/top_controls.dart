@@ -4,6 +4,7 @@ import 'package:anymex/screens/novel/reader/controller/reader_controller.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_progress.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -17,41 +18,47 @@ class NovelTopControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Obx(() {
-      final statusBarHeight = MediaQuery.paddingOf(context).top;
-      const topControlsHeight = 50.0;
-      const gapBetweenControls = 8.0;
+    return AnimatedBuilder(
+      animation: AnymeXTitleBar.layoutListenable,
+      builder: (context, _) {
+        return Obx(() {
+          final statusBarHeight = MediaQuery.paddingOf(context).top +
+              AnymeXTitleBar.activeTopOverlayInset;
+          const topControlsHeight = 50.0;
+          const gapBetweenControls = 8.0;
 
-      final topControlsVisiblePosition = statusBarHeight + 8;
-      final topControlsHiddenPosition =
-          -(statusBarHeight + topControlsHeight + gapBetweenControls + 20);
+          final topControlsVisiblePosition = statusBarHeight + 8;
+          final topControlsHiddenPosition =
+              -(statusBarHeight + topControlsHeight + gapBetweenControls + 20);
 
-      return Stack(
-        children: [
-          AnimatedPositioned(
-            duration: const Duration(milliseconds: 300),
-            curve: Curves.easeInOut,
-            top: controller.showControls.value
-                ? topControlsVisiblePosition
-                : topControlsHiddenPosition,
-            left: 10,
-            right: 10,
-            child: SizedBox(
-              height: topControlsHeight,
-              child: Row(
-                children: [
-                  _buildBackButton(context),
-                  const SizedBox(width: 6),
-                  _buildChapterInfo(context),
-                  const SizedBox(width: 6),
-                  _buildSettingsButton(context),
-                ],
+          return Stack(
+            children: [
+              AnimatedPositioned(
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeInOut,
+                top: controller.showControls.value
+                    ? topControlsVisiblePosition
+                    : topControlsHiddenPosition,
+                left: 10,
+                right: 10,
+                child: SizedBox(
+                  height: topControlsHeight,
+                  child: Row(
+                    children: [
+                      _buildBackButton(context),
+                      const SizedBox(width: 6),
+                      _buildChapterInfo(context),
+                      const SizedBox(width: 6),
+                      _buildSettingsButton(context),
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ),
-        ],
-      );
-    });
+            ],
+          );
+        });
+      },
+    );
   }
 
   Widget _buildBackButton(BuildContext context) {

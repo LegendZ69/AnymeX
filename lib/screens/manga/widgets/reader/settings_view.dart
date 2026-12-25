@@ -12,6 +12,7 @@ import 'package:get/get.dart';
 import 'package:iconsax/iconsax.dart';
 import 'package:anymex/widgets/non_widgets/reusable_checkmark.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 
 class ReaderSettings {
   final ReaderController controller;
@@ -290,6 +291,17 @@ class ReaderSettings {
                           controller.invertVolumeKeys.value = val;
                           controller.savePreferences();
                         },
+                      );
+                    }),
+                  if (AnymeXTitleBar.isSupported)
+                    Obx(() {
+                      return AnymeXTile.toggle(
+                        icon: Icons.fullscreen_rounded,
+                        title: 'Borderless Reading',
+                        subtitle:
+                            'Hide the title bar while reading and show it when moving the pointer to the top edge',
+                        value: controller.borderlessReading.value,
+                        onChanged: (_) => controller.toggleBorderlessReading(),
                       );
                     }),
                   Obx(() {

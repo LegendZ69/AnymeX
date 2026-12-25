@@ -8,6 +8,7 @@ import 'package:anymex/screens/manga/widgets/reader/tabbed_reader_settings.dart'
 import 'package:anymex/screens/manga/widgets/reader/themes/setup/reader_control_theme.dart';
 import 'package:anymex/screens/manga/widgets/reader/top_controls.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_bottomsheet.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -40,81 +41,87 @@ class IOSReaderControlTheme extends ReaderControlTheme {
 }
 
 Widget _buildLiquidTopBar(BuildContext context, ReaderController controller) {
-  final topInset = MediaQuery.paddingOf(context).top;
-  final visY = topInset + 10;
-  final hidY = -(topInset + 100);
+  return AnimatedBuilder(
+    animation: AnymeXTitleBar.layoutListenable,
+    builder: (context, _) {
+      final topInset = MediaQuery.paddingOf(context).top +
+          AnymeXTitleBar.activeTopOverlayInset;
+      final visY = topInset + 10;
+      final hidY = -(topInset + 100);
 
-  return Obx(() {
-    final show = controller.showControls.value;
-    final pageVisible =
-        controller.showPageIndicator.value || controller.showControls.value;
+      return Obx(() {
+        final show = controller.showControls.value;
+        final pageVisible =
+            controller.showPageIndicator.value || controller.showControls.value;
 
-    return Stack(
-      children: [
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 320),
-          curve: Curves.easeOutExpo,
-          top: show ? visY : hidY,
-          left: 14,
-          right: 14,
-          child: NativeLiquidGlassContainer(
-            styleOverride: LiquidGlassStyle.clear,
-            forceGlass: true,
-            opacity: show ? 1.0 : 0.0,
-            animateDuration: const Duration(milliseconds: 240),
-            child: Row(
-              children: [
-                _buildLiquidBubble(
-                  memberId: 'ios_reader_back',
-                  size: 44,
-                  onTap: Get.back,
-                  child: const Icon(
-                    CupertinoIcons.arrow_left,
-                    color: Colors.white,
-                    size: 18,
-                  ),
+        return Stack(
+          children: [
+            AnimatedPositioned(
+              duration: const Duration(milliseconds: 320),
+              curve: Curves.easeOutExpo,
+              top: show ? visY : hidY,
+              left: 14,
+              right: 14,
+              child: NativeLiquidGlassContainer(
+                styleOverride: LiquidGlassStyle.clear,
+                forceGlass: true,
+                opacity: show ? 1.0 : 0.0,
+                animateDuration: const Duration(milliseconds: 240),
+                child: Row(
+                  children: [
+                    _buildLiquidBubble(
+                      memberId: 'ios_reader_back',
+                      size: 44,
+                      onTap: Get.back,
+                      child: const Icon(
+                        CupertinoIcons.arrow_left,
+                        color: Colors.white,
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _buildChapterPill(context, controller),
+                    ),
+                    const SizedBox(width: 10),
+                    _buildLiquidBubble(
+                      memberId: 'ios_reader_settings',
+                      size: 44,
+                      onTap: () => TabbedReaderSettings(controller: controller)
+                          .showSettings(context),
+                      child: const Icon(
+                        CupertinoIcons.slider_horizontal_3,
+                        color: Colors.white,
+                        size: 18,
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: _buildChapterPill(context, controller),
-                ),
-                const SizedBox(width: 10),
-                _buildLiquidBubble(
-                  memberId: 'ios_reader_settings',
-                  size: 44,
-                  onTap: () => TabbedReaderSettings(controller: controller)
-                      .showSettings(context),
-                  child: const Icon(
-                    CupertinoIcons.slider_horizontal_3,
-                    color: Colors.white,
-                    size: 18,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        AnimatedPositioned(
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutCubic,
-          top: show ? visY + 54 : visY,
-          left: 0,
-          right: 0,
-          child: Center(
-            child: AnimatedOpacity(
-              opacity: pageVisible ? 1 : 0,
-              duration: const Duration(milliseconds: 220),
-              child: _buildPagePill(
-                context,
-                controller,
-                visible: pageVisible,
               ),
             ),
-          ),
-        ),
-      ],
-    );
-  });
+            AnimatedPositioned(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              top: show ? visY + 54 : visY,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: AnimatedOpacity(
+                  opacity: pageVisible ? 1 : 0,
+                  duration: const Duration(milliseconds: 220),
+                  child: _buildPagePill(
+                    context,
+                    controller,
+                    visible: pageVisible,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      });
+    },
+  );
 }
 
 String _formatChapterNumber(double? n) {

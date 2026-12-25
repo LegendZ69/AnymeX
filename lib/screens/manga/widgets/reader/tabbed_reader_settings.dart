@@ -13,6 +13,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_tabbar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tile.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_bottomsheet.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:iconsax/iconsax.dart';
@@ -457,6 +458,15 @@ class _GeneralPage extends StatelessWidget {
             AnymeXSectionBuilder(
               margin: const EdgeInsets.only(bottom: 12),
               children: [
+                if (AnymeXTitleBar.isSupported)
+                  AnymeXTile.toggle(
+                    icon: Icons.fullscreen_rounded,
+                    title: 'Borderless Reading',
+                    subtitle:
+                        'Hide the title bar while reading and show it when moving the pointer to the top edge',
+                    value: controller.borderlessReading.value,
+                    onChanged: (_) => controller.toggleBorderlessReading(),
+                  ),
                 AnymeXTile.toggle(
                   icon: Iconsax.eye,
                   title: context.l10n.persistentPageIndicator,

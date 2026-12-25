@@ -12,6 +12,7 @@ import 'package:anymex/services/local_library/local_archive_service.dart';
 import 'package:anymex/services/local_library/local_library_paths.dart';
 import 'package:anymex/services/volume_key_handler.dart';
 import 'package:anymex/utils/logger.dart';
+import 'package:anymex/widgets/anymex_widgets/anymex_titlebar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -89,6 +90,7 @@ class NovelReaderController extends GetxController {
   RxBool pageReaderMode = false.obs;
   RxBool showReadingProgress = true.obs;
   RxBool showBatteryAndTime = true.obs;
+  RxBool borderlessReading = AnymeXTitleBar.isSupported.obs;
 
   late FlutterTts flutterTts;
   RxBool ttsEnabled = false.obs;
@@ -198,6 +200,8 @@ class NovelReaderController extends GetxController {
     ttsEnabled.value = NovelReaderKeys.ttsEnabled.get<bool>(false);
     overscrollToChapter.value =
         NovelReaderKeys.overscrollToChapter.get<bool>(true);
+    borderlessReading.value =
+        NovelReaderKeys.borderlessReading.get<bool>(AnymeXTitleBar.isSupported);
 
     if (keepScreenOn.value) {
       WakelockPlus.enable();
@@ -237,6 +241,7 @@ class NovelReaderController extends GetxController {
     NovelReaderKeys.ttsAutoAdvance.set(ttsAutoAdvance.value);
     NovelReaderKeys.ttsEnabled.set(ttsEnabled.value);
     NovelReaderKeys.overscrollToChapter.set(overscrollToChapter.value);
+    NovelReaderKeys.borderlessReading.set(borderlessReading.value);
   }
 
   void _enableVolumeKeys() {
@@ -1294,6 +1299,11 @@ class NovelReaderController extends GetxController {
 
   void toggleShowBatteryAndTime() {
     showBatteryAndTime.value = !showBatteryAndTime.value;
+    _saveSettings();
+  }
+
+  void toggleBorderlessReading() {
+    borderlessReading.value = !borderlessReading.value;
     _saveSettings();
   }
 

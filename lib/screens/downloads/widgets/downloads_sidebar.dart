@@ -68,6 +68,15 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
     _syncPopupDismiss(_sidebar.isOpen.value);
     _openWorker = ever<bool>(_sidebar.isOpen, (open) {
       _syncPopupDismiss(open);
+      if (open &&
+          AnymeXTitleBar.isBorderlessReading.value &&
+          !AnymeXTitleBar.isFullScreen.value) {
+        AnymeXTitleBar.setTitleBarRevealed(true);
+      } else if (!open && AnymeXTitleBar.isBorderlessReading.value) {
+        AnymeXTitleBar.handleBorderlessPointerExit();
+      } else {
+        AnymeXTitleBar.syncWindowControlsVisibility();
+      }
       if (!mounted) return;
       if (open) {
         _animController.forward();
@@ -118,9 +127,11 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: AnymeXTitleBar.isFullScreen,
-      builder: (context, isFullScreen, _) {
+    return AnimatedBuilder(
+      animation: AnymeXTitleBar.layoutListenable,
+      builder: (context, _) {
+        final isFullScreen = AnymeXTitleBar.isFullScreen.value;
+        final isBorderless = AnymeXTitleBar.isBorderlessReading.value;
         return AnimatedBuilder(
           animation: _animController,
           builder: (context, _) {
@@ -130,7 +141,11 @@ class _DownloadsSidebarOverlayState extends State<DownloadsSidebarOverlay>
 
             final mq = MediaQuery.of(context);
             final panelWidth = math.min(372.0, mq.size.width * 0.90);
-            final isDesktopBar = AnymeXTitleBar.isSupported && !isFullScreen;
+            final isDesktopBar = AnymeXTitleBar.isSupported &&
+                !isFullScreen &&
+                (!isBorderless ||
+                    AnymeXTitleBar.isTitleBarRevealed.value ||
+                    _sidebar.isOpen.value);
             final topInset = isDesktopBar ? 40.0 : mq.padding.top;
             final t = _curved.value;
 

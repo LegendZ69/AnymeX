@@ -33,12 +33,20 @@ class _ReadingPageState extends State<ReadingPage> {
       Get.put(ReaderController(shouldTrack: widget.shouldTrack));
   final FocusNode _focusNode = FocusNode();
   VoidCallback? _unregisterShortcuts;
+  Worker? _borderlessWorker;
 
   @override
   void initState() {
     super.initState();
     controller.init(
         widget.anilistData, widget.chapterList, widget.currentChapter);
+    AnymeXTitleBar.setBorderlessReading(
+      controller.borderlessReading.value,
+      owner: this,
+    );
+    _borderlessWorker = ever<bool>(controller.borderlessReading, (enabled) {
+      AnymeXTitleBar.setBorderlessReading(enabled, owner: this);
+    });
     _registerShortcuts();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -54,6 +62,8 @@ class _ReadingPageState extends State<ReadingPage> {
 
   @override
   void dispose() {
+    _borderlessWorker?.dispose();
+    AnymeXTitleBar.setBorderlessReading(false, owner: this);
     _unregisterShortcuts?.call();
     _focusNode.dispose();
     Get.delete<ReaderController>();
@@ -85,6 +95,7 @@ class _ReadingPageState extends State<ReadingPage> {
       'reader.toggleControls': controller.toggleControls,
       'reader.autoScroll': controller.toggleAutoScroll,
       'reader.fullscreen': () => AnymeXTitleBar.toggleFullScreen(),
+      'reader.borderless': controller.toggleBorderlessReading,
     }, immersive: true);
   }
 
