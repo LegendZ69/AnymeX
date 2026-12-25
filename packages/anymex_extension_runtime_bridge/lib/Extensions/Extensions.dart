@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 
 import '../Models/Source.dart';
+import '../Services/Aniyomi/Models/Source.dart';
 import '../Settings/KvStore.dart';
 import 'SourceMethods.dart';
 
@@ -333,31 +334,50 @@ abstract class Extension {
   /// Updates an installed source's live [baseUrl] in-place (for example after
   /// saving a Custom Base URL preference or when a KeiSource dynamically
   /// resolves a rotated domain) and persists the installed snapshot.
+  ///
+  /// When [forceNotify] is true, any matched installed entry still re-emits
+  /// [getInstalledRx] and persists the snapshot even if the caller already
+  /// mutated the shared [Source] object's `baseUrl` in-place.
   bool updateInstalledSourceBaseUrl(
     String sourceId,
     ItemType type,
-    String newBaseUrl,
-  ) {
+    String newBaseUrl, {
+    bool forceNotify = false,
+  }) {
     final trimmedId = sourceId.trim();
     final trimmedUrl = newBaseUrl.trim();
     if (trimmedId.isEmpty || trimmedUrl.isEmpty) return false;
 
     final rx = getInstalledRx(type);
     final list = rx.value;
-    bool updated = false;
+    bool matched = false;
+    bool valueChanged = false;
     for (final s in list) {
       if ((s.id?.trim() ?? '') == trimmedId) {
+        matched = true;
         if ((s.baseUrl?.trim() ?? '') != trimmedUrl) {
           s.baseUrl = trimmedUrl;
-          updated = true;
+          valueChanged = true;
+        }
+      }
+      if (s is ASource && s.langs != null) {
+        for (final sub in s.langs!) {
+          if ((sub.id?.trim() ?? '') == trimmedId) {
+            matched = true;
+            if ((sub.baseUrl?.trim() ?? '') != trimmedUrl) {
+              sub.baseUrl = trimmedUrl;
+              valueChanged = true;
+            }
+          }
         }
       }
     }
-    if (updated) {
+    if (valueChanged || (forceNotify && matched)) {
       rx.value = List<Source>.unmodifiable(list);
       saveCachedInstalled(type, rx.value);
+      return true;
     }
-    return updated;
+    return false;
   }
 
   int compareVersions(String v1, String v2) {

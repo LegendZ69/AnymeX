@@ -730,6 +730,18 @@ void main() {
           find.descendant(of: missingPill, matching: find.text('3')),
           findsOneWidget,
         );
+
+        // Switch to Missing / Latest tab and ensure unmatched curated cards do not
+        // render a duplicated "Open Site" button alongside "Open in built-in Privacy Browser".
+        await tester.tap(find.text('Missing / Latest (3)'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('MangaRaw4u'), findsOneWidget);
+        expect(
+          find.byTooltip('Open in built-in Privacy Browser'),
+          findsWidgets,
+        );
+        expect(find.text('Open Site'), findsNothing);
       },
     );
   });

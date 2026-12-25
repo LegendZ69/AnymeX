@@ -416,21 +416,43 @@ class ExtensionManager extends GetxController {
   /// Propagates a live [baseUrl] update (from Custom Base URL settings or
   /// dynamic domain resolution) across both the owning manager and the
   /// aggregated installed extension lists so UI and cookie sync stay current.
-  bool updateInstalledSourceBaseUrl(Source source, String newBaseUrl) {
+  bool updateInstalledSourceBaseUrl(
+    Source source,
+    String newBaseUrl, {
+    bool forceNotify = false,
+  }) {
     final trimmedUrl = newBaseUrl.trim();
     final sourceId = source.id?.trim() ?? '';
     final type = source.itemType;
     if (trimmedUrl.isEmpty || sourceId.isEmpty || type == null) return false;
 
-    bool changed = false;
-    if ((source.baseUrl?.trim() ?? '') != trimmedUrl) {
-      source.baseUrl = trimmedUrl;
-      changed = true;
-    }
+    final sourceChanged = (source.baseUrl?.trim() ?? '') != trimmedUrl;
+    source.baseUrl = trimmedUrl;
+    final shouldForce = forceNotify || sourceChanged;
 
-    final manager = getSourceManager(source);
-    if (manager.updateInstalledSourceBaseUrl(sourceId, type, trimmedUrl)) {
-      changed = true;
+    bool managerUpdated = false;
+    try {
+      final manager = getSourceManager(source);
+      if (manager.updateInstalledSourceBaseUrl(
+        sourceId,
+        type,
+        trimmedUrl,
+        forceNotify: shouldForce,
+      )) {
+        managerUpdated = true;
+      }
+    } catch (_) {
+      for (final manager in managers) {
+        if (!manager.supportsType(type)) continue;
+        if (manager.updateInstalledSourceBaseUrl(
+          sourceId,
+          type,
+          trimmedUrl,
+          forceNotify: shouldForce,
+        )) {
+          managerUpdated = true;
+        }
+      }
     }
 
     final aggregated = switch (type) {
@@ -438,27 +460,36 @@ class ExtensionManager extends GetxController {
       ItemType.manga => installedMangaExtensions,
       ItemType.novel => installedNovelExtensions,
     };
+    bool aggMatched = false;
     bool aggChanged = false;
     for (final s in aggregated) {
-      if ((s.id?.trim() ?? '') == sourceId &&
-          (s.baseUrl?.trim() ?? '') != trimmedUrl) {
-        s.baseUrl = trimmedUrl;
-        aggChanged = true;
+      if ((s.id?.trim() ?? '') == sourceId) {
+        aggMatched = true;
+        if ((s.baseUrl?.trim() ?? '') != trimmedUrl) {
+          s.baseUrl = trimmedUrl;
+          aggChanged = true;
+        }
       }
       if (s is ASource && s.langs != null) {
         for (final sub in s.langs!) {
-          if ((sub.id?.trim() ?? '') == sourceId &&
-              (sub.baseUrl?.trim() ?? '') != trimmedUrl) {
-            sub.baseUrl = trimmedUrl;
-            aggChanged = true;
+          if ((sub.id?.trim() ?? '') == sourceId) {
+            aggMatched = true;
+            if ((sub.baseUrl?.trim() ?? '') != trimmedUrl) {
+              sub.baseUrl = trimmedUrl;
+              aggChanged = true;
+            }
           }
         }
       }
     }
-    if (changed || aggChanged) {
+    final didUpdate = sourceChanged ||
+        managerUpdated ||
+        aggChanged ||
+        (shouldForce && aggMatched);
+    if (didUpdate) {
       aggregated.refresh();
     }
-    return changed || aggChanged;
+    return didUpdate;
   }
 
   Future<void> refreshManagerType(

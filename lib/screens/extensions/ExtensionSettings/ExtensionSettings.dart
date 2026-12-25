@@ -37,20 +37,26 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
 
   Future<void> loadPreferences() async {
     try {
-      preference.value = await widget.source.methods.getPreference();
+      final loaded = await widget.source.methods.getPreference();
+      if (!mounted) return;
+      preference.value = loaded;
     } catch (_) {
-      preference.value = const [];
+      if (!mounted) return;
+      preference.value ??= const [];
     }
   }
 
   Future<void> _savePreference(SourcePreference pref, dynamic value) async {
     await widget.source.methods.setPreference(pref, value);
-    // Reload preferences so extension-updated summaries (e.g. Custom Base URL
-    // sanitization / default reset) are immediately reflected in the UI.
-    await loadPreferences();
+    // Sync the live baseUrl immediately (even if the user navigates back
+    // before preferences finish reloading) so Extensions, Browser, and Checker
+    // reflect the new Custom Base URL right away.
     if (Get.isRegistered<SourceController>()) {
       await Get.find<SourceController>().syncSourceBaseUrl(widget.source);
     }
+    // Reload preferences so extension-updated summaries (e.g. Custom Base URL
+    // sanitization / default reset) are immediately reflected in the UI.
+    await loadPreferences();
     if (mounted) setState(() {});
   }
 

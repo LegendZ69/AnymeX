@@ -56,6 +56,13 @@ class _FakeExtension extends Extension {
   @override
   final String name;
 
+  int savedInstalledCount = 0;
+
+  @override
+  void saveCachedInstalled(ItemType type, List<Source> sources) {
+    savedInstalledCount++;
+  }
+
   @override
   String get icon => '';
 
@@ -505,5 +512,95 @@ void main() {
       expect(find.byIcon(Iconsax.trash), findsNWidgets(3));
       expect(find.byIcon(Iconsax.setting), findsNWidgets(3));
     });
+
+    testWidgets(
+      'updates Open in Browser tooltip immediately on Available and Installed tabs when custom baseUrl changes on a shared Source instance',
+      (tester) async {
+        final installedBlacktoon = ASource(
+          id: '7080800841003944426',
+          name: '블랙툰',
+          lang: 'ko',
+          pkgName: 'eu.kanade.tachiyomi.extension.ko.blacktoon',
+          version: '1.6.3',
+          baseUrl: 'https://blacktoon426.com',
+          itemType: ItemType.manga,
+        )..managerId = 'aniyomi-desktop';
+
+        final availableBlacktoon = ASource(
+          id: '7080800841003944426',
+          name: 'BlackToon',
+          lang: 'ko',
+          pkgName: 'eu.kanade.tachiyomi.extension.ko.blacktoon',
+          version: '1.6.3',
+          baseUrl: 'https://blacktoon426.com',
+          repo: 'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json',
+          itemType: ItemType.manga,
+        )..managerId = 'aniyomi-desktop';
+
+        // Same `installedBlacktoon` instance shared across manager Rx and aggregated Rx,
+        // matching real runtime state when SourcePreferenceScreen is opened from ExtensionItem.
+        aniyomiManager.getInstalledRx(ItemType.manga).value = [installedBlacktoon];
+        srcController.installedMangaExtensions.assignAll([installedBlacktoon]);
+        srcController.availableMangaExtensions.assignAll([availableBlacktoon]);
+
+        await tester.pumpWidget(
+          wrap(
+            const ExtensionList(
+              installed: false,
+              query: 'blacktoo',
+              itemType: ItemType.manga,
+              selectedLanguage: 'all',
+              selectedSourceType: 'all',
+              showRecommended: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byTooltip('Open in Browser (blacktoon426.com)'),
+          findsOneWidget,
+        );
+
+        final savedBefore = aniyomiManager.savedInstalledCount;
+        final updated = extManager.updateInstalledSourceBaseUrl(
+          installedBlacktoon,
+          'https://001.blacktoon573.com',
+        );
+        expect(updated, isTrue);
+        expect(aniyomiManager.savedInstalledCount, greaterThan(savedBefore));
+
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byTooltip('Open in Browser (001.blacktoon573.com)'),
+          findsOneWidget,
+        );
+        expect(
+          find.byTooltip('Open in Browser (blacktoon426.com)'),
+          findsNothing,
+        );
+
+        // Also verify pre-mutated shared instance + forceNotify still persists and rebuilds UI.
+        installedBlacktoon.baseUrl = 'https://002.blacktoon574.com';
+        final savedBeforeForced = aniyomiManager.savedInstalledCount;
+        final forcedUpdated = extManager.updateInstalledSourceBaseUrl(
+          installedBlacktoon,
+          'https://002.blacktoon574.com',
+          forceNotify: true,
+        );
+        expect(forcedUpdated, isTrue);
+        expect(
+          aniyomiManager.savedInstalledCount,
+          greaterThan(savedBeforeForced),
+        );
+
+        await tester.pumpAndSettle();
+        expect(
+          find.byTooltip('Open in Browser (002.blacktoon574.com)'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

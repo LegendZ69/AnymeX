@@ -131,7 +131,11 @@ object AniyomiSourceMethods {
             lower.contains("host") ||
             lower.contains("server") ||
             lower.contains("endpoint") ||
-            lower.contains("site")
+            lower.contains("site") ||
+            lower.contains("address") ||
+            lower.contains("origin") ||
+            lower.contains("proxy") ||
+            lower.contains("portal")
     }
 
     fun getSourceBaseUrl(sourceId: String, isAnime: Any?): String {
@@ -1399,9 +1403,10 @@ object AniyomiSourceMethods {
             is String -> isAnime.toBoolean()
             else -> false
         }
+        val prefTitle = sourcePreferences[sourceId]?.get(key)?.pref?.title?.toString().orEmpty()
         val status = savePreference(sourceId, key, value, anime)
         val ok = status == "success"
-        if (ok && isUrlAffectingPreferenceKey(key)) {
+        if (ok && (isUrlAffectingPreferenceKey(key) || isUrlAffectingPreferenceKey(prefTitle))) {
             val jarPath = jarPathBySourceId[sourceId]
             if (!jarPath.isNullOrBlank()) {
                 val jarFile = java.io.File(jarPath)
@@ -1842,6 +1847,9 @@ object AniyomiSourceMethods {
             }
 
             if (registeredIds.isNotEmpty()) {
+                for (reloadedId in registeredIds) {
+                    sourcePreferences.remove(reloadedId)
+                }
                 val jarKey = jar.absolutePath
                 val previousIds = loadedSourceIdsByJar.put(jarKey, registeredIds)
                 if (previousIds != null) {

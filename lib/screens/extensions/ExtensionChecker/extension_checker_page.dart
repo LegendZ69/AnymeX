@@ -929,10 +929,6 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
                       color: colors.onSurfaceVariant,
                     ),
                   ),
-                  TextButton(
-                    onPressed: () => _openUrl(entry.primaryUrl),
-                    child: const Text('Open Site'),
-                  ),
                 ],
               ),
             )

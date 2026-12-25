@@ -389,6 +389,15 @@ class ExtensionCheckerController extends GetxController {
     );
   }
 
+  /// Rebuilds the in-memory report from current installed sources (e.g. after a
+  /// Custom Base URL change in Extension Settings) without refetching network lists.
+  void refreshReportFromInstalledSources() {
+    if (_lastCuratedEntries.isEmpty || report.value == null) return;
+    report.value = _buildReportFromCurrentSources(
+      previousSnapshot: _latestStatefulSnapshot,
+    );
+  }
+
   void _rebuildReportAfterAction({
     required String trigger,
     required List<HistoryChangeItem> actionChanges,

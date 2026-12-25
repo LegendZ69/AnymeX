@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
+import 'package:get/get.dart';
 
+import '../../ExtensionManager.dart';
 import '../../Extensions/SourceMethods.dart';
 import '../../Logger.dart';
 import '../../Models/DEpisode.dart';
@@ -315,6 +317,23 @@ class MangayomiSourceMethods implements SourceMethods {
       data.multiSelectListPreference?.values = value;
     }
     setPreferenceSetting(data, source);
+    if (source.id != null && source.id!.isNotEmpty) {
+      evictCachedExtensionService(source.id!);
+    }
+    try {
+      final liveUrl = getExtensionService(source).sourceBaseUrl.trim();
+      if (liveUrl.isNotEmpty) {
+        if (Get.isRegistered<ExtensionManager>()) {
+          Get.find<ExtensionManager>().updateInstalledSourceBaseUrl(
+            source,
+            liveUrl,
+            forceNotify: true,
+          );
+        } else {
+          source.baseUrl = liveUrl;
+        }
+      }
+    } catch (_) {}
     return true;
   }
 

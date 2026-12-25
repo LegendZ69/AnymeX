@@ -1004,11 +1004,18 @@ object RuntimeBridge {
             value
         }
 
-        if (actualAction == "click") {
+        val shouldSave = if (actualAction == "click") {
             handler.click?.onPreferenceClick(pref)
+            true
         } else {
-            handler.change?.onPreferenceChange(pref, actualValue)
+            try {
+                handler.change?.onPreferenceChange(pref, actualValue) ?: true
+            } catch (_: Exception) {
+                true
+            }
         }
+
+        if (!shouldSave) return@runBlocking true
 
         val prefs = context.getSharedPreferences("source_$sourceId", Context.MODE_PRIVATE)
         val editor = prefs.edit()

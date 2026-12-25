@@ -19,6 +19,7 @@ import 'package:anymex/utils/logger.dart';
 import 'package:anymex/widgets/common/search_bar.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex/screens/extensions/widgets/plugin_manager.dart';
+import 'package:anymex/services/extensions/extension_checker_service.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart'
     hide isar;
 import 'package:anymex_extension_runtime_bridge/Services/Aniyomi/Models/Source.dart';
@@ -499,6 +500,26 @@ class SourceController extends GetxController implements BaseService {
     }
   }
 
+  void _syncActiveSourceBaseUrl(Source updated) {
+    final targetId = updated.id?.trim() ?? '';
+    final nextUrl = updated.baseUrl?.trim() ?? '';
+    if (targetId.isEmpty || nextUrl.isEmpty) return;
+
+    void syncRx(Rxn<Source> rx) {
+      final cur = rx.value;
+      if (cur == null) return;
+      if ((cur.id?.trim() ?? '') == targetId ||
+          isSameExtensionSource(cur, updated)) {
+        cur.baseUrl = nextUrl;
+        rx.refresh();
+      }
+    }
+
+    syncRx(activeSource);
+    syncRx(activeMangaSource);
+    syncRx(activeNovelSource);
+  }
+
   /// Syncs a source's live [baseUrl] from the runtime bridge (for example after
   /// saving a Custom Base URL or Mirror preference) into [ExtensionManager] and
   /// [SourceController] so UI tooltips, built-in browser, and cookie sync
@@ -513,11 +534,49 @@ class SourceController extends GetxController implements BaseService {
         final live =
             await methods.syncLiveBaseUrlFromSidecar(reloadJar: reloadJar);
         if (live != null && live.trim().isNotEmpty) {
-          _bridge.updateInstalledSourceBaseUrl(source, live);
+          _bridge.updateInstalledSourceBaseUrl(
+            source,
+            live,
+            forceNotify: true,
+          );
+          _syncActiveSourceBaseUrl(source);
+          if (source.itemType == ItemType.manga &&
+              Get.isRegistered<ExtensionCheckerController>()) {
+            ExtensionCheckerController.to.refreshReportFromInstalledSources();
+          }
+          return live;
+        }
+      } else if (source is MSource) {
+        final live = source.baseUrl?.trim() ?? '';
+        if (live.isNotEmpty) {
+          _bridge.updateInstalledSourceBaseUrl(
+            source,
+            live,
+            forceNotify: true,
+          );
+          _syncActiveSourceBaseUrl(source);
+          if (source.itemType == ItemType.manga &&
+              Get.isRegistered<ExtensionCheckerController>()) {
+            ExtensionCheckerController.to.refreshReportFromInstalledSources();
+          }
           return live;
         }
       }
       await refreshSourceState(source);
+      final type = source.itemType;
+      if (type != null) {
+        final refreshed =
+            findMatchingInstalledSource(source, _installedFor(type));
+        if (refreshed != null &&
+            (refreshed.baseUrl?.trim().isNotEmpty ?? false)) {
+          source.baseUrl = refreshed.baseUrl;
+        }
+      }
+      _syncActiveSourceBaseUrl(source);
+      if (source.itemType == ItemType.manga &&
+          Get.isRegistered<ExtensionCheckerController>()) {
+        ExtensionCheckerController.to.refreshReportFromInstalledSources();
+      }
     } catch (e) {
       Logger.w('Failed to sync live baseUrl for ${source.name}: $e');
     }

@@ -26,6 +26,7 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
   final Set<String> _repairAttemptedKeys = <String>{};
   final Map<String, Set<String>> _loadedJarPathsByPkg = <String, Set<String>>{};
   final Map<String, Set<String>> _loadedJarPathsById = <String, Set<String>>{};
+  Future<List<dynamic>>? _inFlightLoadExtensions;
   bool _isRepairingDamaged = false;
   bool _repairRepoRefreshTriggered = false;
 
@@ -401,28 +402,42 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
   @override
   Future<void> fetchInstalledNovelExtensions() async {}
 
-  Future<List<Source>> _loadInstalled(ItemType type) async {
-    try {
-      final extPath = await _getExtensionsPath();
+  Future<List<dynamic>> _invokeLoadExtensions(String extPath) {
+    final existing = _inFlightLoadExtensions;
+    if (existing != null) return existing;
+
+    final future = () async {
       final result = await BridgeDispatcher().invokeMethod('loadExtensions', {
         'folderPath': extPath,
       });
-
-      List<dynamic> list = [];
-      if (result is List) {
-        list = result;
-      } else if (result is String) {
+      if (result is List) return result;
+      if (result is String) {
         try {
           final decoded = jsonDecode(result);
-          if (decoded is List) {
-            list = decoded;
-          } else if (decoded is Map && decoded['data'] is List) {
-            list = decoded['data'] as List;
+          if (decoded is List) return decoded;
+          if (decoded is Map && decoded['data'] is List) {
+            return decoded['data'] as List;
           }
         } catch (_) {}
       } else if (result is Map && result['data'] is List) {
-        list = result['data'] as List;
+        return result['data'] as List;
       }
+      return const <dynamic>[];
+    }();
+
+    _inFlightLoadExtensions = future;
+    future.whenComplete(() {
+      if (identical(_inFlightLoadExtensions, future)) {
+        _inFlightLoadExtensions = null;
+      }
+    });
+    return future;
+  }
+
+  Future<List<Source>> _loadInstalled(ItemType type) async {
+    try {
+      final extPath = await _getExtensionsPath();
+      final list = await _invokeLoadExtensions(extPath);
 
       final parsedById =
           <String, ({ASource source, String rawVersion, bool needsRepair, String? jarStem})>{};

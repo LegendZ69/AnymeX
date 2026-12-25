@@ -18,13 +18,22 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
 
   bool get isAnime => source.itemType == ItemType.anime;
 
-  void _syncLiveBaseUrl(dynamic rawBaseUrl) {
+  void _syncLiveBaseUrl(dynamic rawBaseUrl, {bool forceNotify = false}) {
     final live = rawBaseUrl?.toString().trim() ?? '';
     if (live.isEmpty) return;
-    if ((source.baseUrl?.trim() ?? '') == live) return;
-    source.baseUrl = live;
+    final unchanged = (source.baseUrl?.trim() ?? '') == live;
+    if (unchanged && !forceNotify) return;
+    // Propagate via ExtensionManager BEFORE mutating `source.baseUrl` so shared
+    // object references still detect the transition, persist to cache, and
+    // trigger reactive UI refreshes across Installed and Available tabs.
     if (Get.isRegistered<ExtensionManager>()) {
-      Get.find<ExtensionManager>().updateInstalledSourceBaseUrl(source, live);
+      Get.find<ExtensionManager>().updateInstalledSourceBaseUrl(
+        source,
+        live,
+        forceNotify: forceNotify || !unchanged,
+      );
+    } else {
+      source.baseUrl = live;
     }
   }
 
@@ -43,7 +52,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
       if (result is Map) {
         final live = result['baseUrl']?.toString().trim() ?? '';
         if (live.isNotEmpty) {
-          _syncLiveBaseUrl(live);
+          _syncLiveBaseUrl(live, forceNotify: true);
           return live;
         }
       }
@@ -51,6 +60,29 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
       Logger.log(
         'AnymeX Bridge: Failed to query live baseUrl for ${source.name}: $e',
       );
+      // Fallback for older sidecar builds that do not expose getSourceBaseUrl.
+      final jarPath = source.jarPath?.trim() ?? '';
+      if (jarPath.isNotEmpty) {
+        try {
+          final reloaded = await BridgeDispatcher().invokeMethod(
+            'reloadExtensionJar',
+            {'jarPath': jarPath},
+          );
+          final list = reloaded is String ? jsonDecode(reloaded) : reloaded;
+          if (list is List) {
+            for (final item in list) {
+              if (item is Map &&
+                  item['id']?.toString() == source.id?.toString()) {
+                final live = item['baseUrl']?.toString().trim() ?? '';
+                if (live.isNotEmpty) {
+                  _syncLiveBaseUrl(live, forceNotify: true);
+                  return live;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
     }
     return source.baseUrl;
   }
