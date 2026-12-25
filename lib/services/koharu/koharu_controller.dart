@@ -543,6 +543,16 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
   KoharuTransferTask? getTransfer(String taskId) =>
       transfers.firstWhereOrNull((t) => t.id == taskId);
 
+  KoharuTransferTask? activeTransferForChapter(
+    String mangaTitle,
+    Chapter chapter,
+  ) {
+    final key = koharuChapterKey(mangaTitle, chapter);
+    return transfers.firstWhereOrNull(
+      (t) => t.isActive && t.chapterKeys.contains(key),
+    );
+  }
+
   Future<KoharuTransferTask>? transferFuture(String taskId) =>
       _transferCompleters[taskId]?.future;
 
@@ -699,6 +709,11 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
             : 'Chapter ${chapters.first.formattedNumber}')
         : '${chapters.length} chapters';
 
+    final chapterKeys = chapters
+        .map((c) => koharuChapterKey(mangaTitle, c))
+        .toSet()
+        .toList(growable: false);
+
     final task = KoharuTransferTask(
       id: id,
       kind: KoharuTransferKind.sendToKoharu,
@@ -709,6 +724,7 @@ class KoharuController extends GetxController with WidgetsBindingObserver {
       poster: resolvedPoster,
       extensionName: resolvedSource?.name,
       chapterCount: chapters.length,
+      chapterKeys: chapterKeys,
       status: KoharuTransferStatus.running,
       statusText: 'Preparing pages...',
       isBackgrounded: startInBackground,

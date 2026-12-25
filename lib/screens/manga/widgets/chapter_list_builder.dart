@@ -21,6 +21,7 @@ import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/screens/downloads/controller/downloads_sidebar_controller.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
 import 'package:anymex/screens/downloads/nested_screens/active_downloads/active_downloads.dart';
+import 'package:anymex/screens/downloads/widgets/download_permission_dialog.dart';
 import 'package:anymex/screens/downloads/widgets/manga_chapter_download_confirm.dart';
 import 'package:anymex/utils/media_downloader.dart';
 import 'package:anymex/screens/koharu/koharu_actions.dart';
@@ -951,7 +952,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                   extName: extName,
                   mediaTitle: mediaTitle,
                   onDownloadChapter: () =>
-                      _startMangaDownload(context, [chapter]),
+                      _startMangaDownload(context, [chapter], confirm: false),
                   downloadButton: _buildChapterDownloadButton(
                     context,
                     chapter,
@@ -975,7 +976,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                   extName: extName,
                   mediaTitle: mediaTitle,
                   onDownloadChapter: () =>
-                      _startMangaDownload(context, [chapter]),
+                      _startMangaDownload(context, [chapter], confirm: false),
                   downloadButton: _buildChapterDownloadButton(
                     context,
                     chapter,
@@ -1075,12 +1076,78 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         if (hasKoharu) ...[
           Obx(() {
             final koharu = KoharuController.to;
-            // Observe project list so highlight updates live.
+            // Observe project list and active transfers so state updates live.
             koharu.projects.length;
+            koharu.transfers.length;
+            final chapForKoharu = localPath != null &&
+                    (chapter.localPath == null || chapter.localPath!.isEmpty)
+                ? Chapter(
+                    number: chapter.number,
+                    title: chapter.title,
+                    link: chapter.link,
+                    localPath: localPath,
+                    sourceName: chapter.sourceName,
+                    scanlator: chapter.scanlator,
+                  )
+                : chapter;
+            final activeTransfer =
+                koharu.activeTransferForChapter(mediaTitle, chapForKoharu);
+            if (activeTransfer != null) {
+              final pct = activeTransfer.progress != null
+                  ? ' (${(activeTransfer.progress! * 100).round().clamp(0, 100)}%)'
+                  : '';
+              return Tooltip(
+                message: 'Sending to Better Koharu$pct · Tap to cancel',
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () => koharu.cancelTransfer(activeTransfer.id),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: colors.primary.opaque(0.1, iReallyMeanIt: true),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color:
+                              colors.primary.opaque(0.25, iReallyMeanIt: true),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              value: activeTransfer.progress != null &&
+                                      activeTransfer.progress! > 0
+                                  ? activeTransfer.progress
+                                  : null,
+                              strokeWidth: 2,
+                              color: colors.primary,
+                            ),
+                          ),
+                          Icon(
+                            Icons.close_rounded,
+                            size: 12,
+                            color: colors.primary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }
             final KoharuProjectInfo? matched =
-                koharu.matchForChapter(mediaTitle, chapter);
+                koharu.matchForChapter(mediaTitle, chapForKoharu);
             final tooltip = matched != null
-                ? 'Better Koharu: ${matched.name} (${matched.translationPercent}%)'
+                ? (matched.translatedPageCount > 0
+                    ? 'Read Better Koharu translation: ${matched.name} (${matched.translationPercent}%)'
+                    : 'Open in Better Koharu: ${matched.name}')
                 : 'Send Chapter to Better Koharu';
             return buildCompactActionIcon(
               icon: Icons.translate_rounded,
@@ -1088,35 +1155,12 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
               highlighted: matched != null,
               onTap: () {
                 if (matched != null) {
-                  showChapterKoharuAndFinderSheet(
-                    context: context,
-                    mangaTitle: mediaTitle,
-                    mediaId: mediaId,
-                    chapter: chapter,
-                    isManga: true,
-                    localPath: localPath,
-                    remoteSource: activeSource,
-                    poster: widget.anilistData?.poster,
-                    media: widget.anilistData?.toOfflineMedia(),
-                  );
+                  openMatchedKoharuProjectDirectly(koharu, matched);
                 } else {
-                  final chapForSend = localPath != null &&
-                          (chapter.localPath == null ||
-                              chapter.localPath!.isEmpty)
-                      ? Chapter(
-                          number: chapter.number,
-                          title: chapter.title,
-                          link: chapter.link,
-                          localPath: localPath,
-                          sourceName: chapter.sourceName,
-                          scanlator: chapter.scanlator,
-                        )
-                      : chapter;
-                  sendChaptersToKoharuWithUi(
-                    context: context,
+                  sendChaptersToKoharuDirectly(
                     mangaTitle: mediaTitle,
                     mediaId: mediaId,
-                    chapters: [chapForSend],
+                    chapters: [chapForKoharu],
                     remoteSource: activeSource,
                     poster: widget.anilistData?.poster,
                     media: widget.anilistData?.toOfflineMedia(),
@@ -1661,7 +1705,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                     state.errorMessage!.isNotEmpty) {
                   snackBar(context.l10n.downloadFailed2(state.errorMessage.toString()));
                 }
-                _startMangaDownload(context, [chapter]);
+                _startMangaDownload(context, [chapter], confirm: false);
               },
               child: Tooltip(
                 message: state.errorMessage != null &&
@@ -1678,7 +1722,8 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
             );
           case DownloadItemStatus.notDownloaded:
             return GestureDetector(
-              onTap: () => _startMangaDownload(context, [chapter]),
+              onTap: () =>
+                  _startMangaDownload(context, [chapter], confirm: false),
               child: Icon(
                 Icons.download_for_offline_outlined,
                 size: 12,
@@ -1775,35 +1820,46 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
         case DownloadItemStatus.queued:
           return Tooltip(
             message: context.l10n.queuedForDownload,
-            child: Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: colors.surfaceContainerHighest
-                    .opaque(0.3, iReallyMeanIt: true),
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: colors.outline.opaque(0.12, iReallyMeanIt: true),
-                  width: 0.8,
-                ),
-              ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 1.8,
-                      color: colors.primary.opaque(0.6),
+                onTap: () {
+                  if (state.taskId != null) {
+                    _downloadController.cancelMangaDownload(state.taskId!);
+                  }
+                },
+                child: Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainerHighest
+                        .opaque(0.3, iReallyMeanIt: true),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: colors.outline.opaque(0.12, iReallyMeanIt: true),
+                      width: 0.8,
                     ),
                   ),
-                  Icon(
-                    Icons.access_time_rounded,
-                    size: 11,
-                    color: colors.primary.opaque(0.6),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.8,
+                          color: colors.primary.opaque(0.6),
+                        ),
+                      ),
+                      Icon(
+                        Icons.access_time_rounded,
+                        size: 11,
+                        color: colors.primary.opaque(0.6),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
           );
@@ -1823,7 +1879,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
                       state.errorMessage!.isNotEmpty) {
                     snackBar(context.l10n.downloadFailed2(state.errorMessage.toString()));
                   }
-                  _startMangaDownload(context, [chapter]);
+                  _startMangaDownload(context, [chapter], confirm: false);
                 },
                 child: Container(
                   width: 32,
@@ -1853,7 +1909,7 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: () {
-                  _startMangaDownload(context, [chapter]);
+                  _startMangaDownload(context, [chapter], confirm: false);
                 },
                 child: Container(
                   width: 32,
@@ -1880,7 +1936,11 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
     });
   }
 
-  void _startMangaDownload(BuildContext context, List<Chapter> chapters) {
+  Future<void> _startMangaDownload(
+    BuildContext context,
+    List<Chapter> chapters, {
+    bool confirm = true,
+  }) async {
     final isNovel = widget.anilistData?.mediaType == ItemType.novel;
     final activeSrc = isNovel
         ? _sourceController.activeNovelSource.value
@@ -1889,12 +1949,29 @@ class _ChapterListBuilderState extends State<ChapterListBuilder>
       snackBar(context.l10n.noActiveSourceOrMediaFound);
       return;
     }
-    MangaChapterDownloadConfirm.show(
-      context,
+    final offlineMedia = widget.anilistData!.toOfflineMedia();
+    if (confirm) {
+      await MangaChapterDownloadConfirm.show(
+        context,
+        chapters: chapters,
+        source: activeSrc,
+        media: offlineMedia,
+      );
+      return;
+    }
+    if (!await DownloadPermissionDialog.checkAndPrompt(context)) {
+      return;
+    }
+    if (!context.mounted) return;
+    final downloadingMessage =
+        context.l10n.downloadingChaptersCount(chapters.length);
+    await _downloadController.enqueueMangaDownloadBatch(
       chapters: chapters,
       source: activeSrc,
-      media: widget.anilistData!.toOfflineMedia(),
+      media: offlineMedia,
+      isFromMetadataPage: true,
     );
+    snackBar(downloadingMessage);
   }
 
   Future<void> _playDownloadedChapter(

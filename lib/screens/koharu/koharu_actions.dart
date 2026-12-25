@@ -27,6 +27,75 @@ enum _SendDialogAction { cancel, send, sendInBackground }
 
 enum KoharuProgressDialogExit { finished, backgrounded, openSidebar, cancelled }
 
+/// Sends [chapters] to Better Koharu immediately in the background without
+/// showing confirmation or progress popups.
+KoharuTransferTask? sendChaptersToKoharuDirectly({
+  required String mangaTitle,
+  required String mediaId,
+  required List<Chapter> chapters,
+  Source? remoteSource,
+  String? poster,
+  OfflineMedia? media,
+}) {
+  if (chapters.isEmpty) {
+    errorSnackBar('No chapters selected.');
+    return null;
+  }
+  final koharu = KoharuController.to;
+  final existingMatch = chapters.length == 1
+      ? koharu.matchForChapter(mangaTitle, chapters.first)
+      : koharu.matcher.matchProjectByTitle(mangaTitle, koharu.projects);
+
+  final suggested = existingMatch?.name ??
+      koharu.matcher.suggestProjectName(
+        mangaTitle,
+        chapter: chapters.length == 1 ? chapters.first : null,
+      );
+
+  final existingByName = existingMatch ??
+      koharu.projects.firstWhereOrNull(
+        (p) => KoharuMatcher.fold(p.name) == KoharuMatcher.fold(suggested),
+      );
+
+  final task = koharu.startSendChaptersTransfer(
+    mangaTitle: mangaTitle,
+    mediaId: mediaId,
+    chapters: chapters,
+    projectName: suggested,
+    appendIfExists: existingByName != null,
+    skipDuplicates: koharu.settings.value.skipDuplicatePagesOnSend,
+    openKoharuAfter: koharu.settings.value.autoOpenKoharuOnSend,
+    remoteSource: remoteSource,
+    poster: poster,
+    media: media,
+    startInBackground: true,
+  );
+
+  snackBar(
+    'Sending "$suggested" to Better Koharu in background. Track progress in Downloads.',
+  );
+  return task;
+}
+
+/// Performs the direct quick-action for a chapter already linked or matched to
+/// a Better Koharu project without opening a modal sheet.
+Future<void> openMatchedKoharuProjectDirectly(
+  KoharuController koharu,
+  KoharuProjectInfo matched,
+) async {
+  if (matched.translatedPageCount > 0) {
+    await koharu.openProjectInNativeReader(matched);
+  } else {
+    final launched = await koharu.bridge.launchKoharu(
+      koharu.settings.value,
+      projectPath: matched.path,
+    );
+    if (!launched) {
+      errorSnackBar('Could not open "${matched.name}" in Better Koharu.');
+    }
+  }
+}
+
 Future<void> sendChaptersToKoharuWithUi({
   required BuildContext context,
   required String mangaTitle,

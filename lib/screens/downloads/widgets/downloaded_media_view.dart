@@ -1494,13 +1494,66 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
                 Obx(() {
                   final koharu = KoharuController.to;
                   koharu.projects.length;
+                  koharu.transfers.length;
+                  final activeTransfer = koharu.activeTransferForChapter(
+                    _currentSummary.title,
+                    chapterWithLocal,
+                  );
+                  if (activeTransfer != null) {
+                    final pct = activeTransfer.progress != null
+                        ? ' (${(activeTransfer.progress! * 100).round().clamp(0, 100)}%)'
+                        : '';
+                    return Tooltip(
+                      message: 'Sending to Better Koharu$pct · Tap to cancel',
+                      child: IconButton(
+                        icon: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              CircularProgressIndicator(
+                                value: activeTransfer.progress != null &&
+                                        activeTransfer.progress! > 0
+                                    ? activeTransfer.progress
+                                    : null,
+                                strokeWidth: 2,
+                                color: theme.primary,
+                              ),
+                              Icon(
+                                Icons.close_rounded,
+                                size: 10,
+                                color: theme.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                        onPressed: () =>
+                            koharu.cancelTransfer(activeTransfer.id),
+                        style: IconButton.styleFrom(
+                          backgroundColor: theme.primary.withOpacity(0.12),
+                          padding: const EdgeInsets.all(8),
+                          minimumSize: const Size(36, 36),
+                          side: BorderSide(
+                            color: theme.primary.withOpacity(0.3),
+                            width: 1,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
                   final matched = koharu.matchForChapter(
                     _currentSummary.title,
                     chapterWithLocal,
                   );
                   return Tooltip(
                     message: matched != null
-                        ? 'Better Koharu: ${matched.name} (${matched.translationPercent}%)'
+                        ? (matched.translatedPageCount > 0
+                            ? 'Read Better Koharu translation: ${matched.name} (${matched.translationPercent}%)'
+                            : 'Open in Better Koharu: ${matched.name}')
                         : 'Send Chapter to Better Koharu',
                     child: IconButton(
                       icon: const Icon(Icons.translate_rounded, size: 16),
@@ -1509,19 +1562,9 @@ class _DownloadedMediaViewState extends State<DownloadedMediaView> {
                           : theme.onSurface.withOpacity(0.8),
                       onPressed: () {
                         if (matched != null) {
-                          showChapterKoharuAndFinderSheet(
-                            context: context,
-                            mangaTitle: _currentSummary.title,
-                            mediaId: _currentSummary.folderName,
-                            chapter: chapterWithLocal,
-                            isManga: true,
-                            localPath: chapter.imageDir,
-                            poster: _currentSummary.poster,
-                            onDeleteDownload: onDelete,
-                          );
+                          openMatchedKoharuProjectDirectly(koharu, matched);
                         } else {
-                          sendChaptersToKoharuWithUi(
-                            context: context,
+                          sendChaptersToKoharuDirectly(
                             mangaTitle: _currentSummary.title,
                             mediaId: _currentSummary.folderName,
                             chapters: [chapterWithLocal],

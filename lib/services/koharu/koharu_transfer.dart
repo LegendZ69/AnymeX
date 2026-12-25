@@ -79,6 +79,7 @@ class KoharuTransferTask {
     this.poster,
     this.extensionName,
     this.chapterCount = 1,
+    this.chapterKeys = const [],
     this.status = KoharuTransferStatus.running,
     this.statusText = 'Preparing...',
     this.completedUnits = 0,
@@ -108,6 +109,7 @@ class KoharuTransferTask {
   final String? poster;
   final String? extensionName;
   final int chapterCount;
+  final List<String> chapterKeys;
   final DateTime createdAt;
   final KoharuTransferCancellationToken cancelToken;
 
