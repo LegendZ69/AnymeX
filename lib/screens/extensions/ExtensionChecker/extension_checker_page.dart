@@ -940,7 +940,11 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
             Column(
               children: [
                 for (var i = 0; i < result.matches.length; i++) ...[
-                  _buildExtensionMatchRow(colors, result.matches[i]),
+                  _buildExtensionMatchRow(
+                    colors,
+                    result.matches[i],
+                    siteEntry: entry,
+                  ),
                   if (i < result.matches.length - 1) const SizedBox(height: 6),
                 ],
               ],
@@ -1007,10 +1011,143 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
     );
   }
 
+  Future<void> _showSyncUrlDialog(
+    MatchedExtensionRecord ext,
+    CuratedSiteEntry siteEntry,
+  ) async {
+    final candidates = rankCandidateSiteUrlsForExtension(
+      currentBaseUrl: ext.baseUrl,
+      entry: siteEntry,
+    );
+    if (candidates.isEmpty) return;
+
+    var selectedUrl = candidates.first.url;
+    final customController = TextEditingController(text: selectedUrl);
+    final colors = context.colors;
+
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) => AnymeXDialog(
+            title: 'Update ${ext.name} URL',
+            confirmText: 'Apply URL',
+            cancelText: 'Cancel',
+            onConfirm: () {
+              final target = customController.text.trim().isNotEmpty
+                  ? customController.text.trim()
+                  : selectedUrl;
+              unawaited(_controller.syncExtensionUrl(ext, target));
+            },
+            contentWidget: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AnymeXText.regular(
+                  'Current: ${ext.baseUrl ?? 'Unknown'}',
+                  size: 11.5,
+                  color: colors.onSurfaceVariant,
+                ),
+                const SizedBox(height: 10),
+                for (final candidate in candidates) ...[
+                  InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: () {
+                      setDialogState(() {
+                        selectedUrl = candidate.url;
+                        customController.text = candidate.url;
+                      });
+                    },
+                    child: Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 6),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selectedUrl == candidate.url
+                            ? colors.primary.opaque(0.16, iReallyMeanIt: true)
+                            : colors.surfaceContainer.opaque(
+                                0.5,
+                                iReallyMeanIt: true,
+                              ),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: selectedUrl == candidate.url
+                              ? colors.primary
+                              : colors.outlineVariant.opaque(
+                                  0.3,
+                                  iReallyMeanIt: true,
+                                ),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            selectedUrl == candidate.url
+                                ? Icons.radio_button_checked_rounded
+                                : Icons.radio_button_off_rounded,
+                            size: 16,
+                            color: selectedUrl == candidate.url
+                                ? colors.primary
+                                : colors.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                AnymeXText.semiBold(
+                                  candidate.url,
+                                  size: 12,
+                                  color: colors.onSurface,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                AnymeXText.regular(
+                                  candidate.label,
+                                  size: 10.5,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                TextField(
+                  controller: customController,
+                  style: TextStyle(fontSize: 12, color: colors.onSurface),
+                  decoration: InputDecoration(
+                    labelText: 'Custom Base URL',
+                    isDense: true,
+                    filled: true,
+                    fillColor:
+                        colors.surfaceContainerHighest.opaque(0.35, iReallyMeanIt: true),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      customController.dispose();
+    }
+  }
+
   Widget _buildExtensionMatchRow(
     ColorScheme colors,
-    MatchedExtensionRecord ext,
-  ) {
+    MatchedExtensionRecord ext, {
+    CuratedSiteEntry? siteEntry,
+  }) {
     final busy = _controller.busyExtensionKeys.contains(ext.stableKey);
     final repoCreator = (ext.repoUrl != null && ext.repoUrl!.isNotEmpty)
         ? formatExtensionRepoCreator(ext.repoUrl!)
@@ -1082,7 +1219,7 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
             ),
           ),
           const SizedBox(width: 8),
-          _buildActionButtons(colors, ext, busy),
+          _buildActionButtons(colors, ext, busy, siteEntry: siteEntry),
         ],
       ),
     );
@@ -1255,8 +1392,9 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
   Widget _buildActionButtons(
     ColorScheme colors,
     MatchedExtensionRecord ext,
-    bool busy,
-  ) {
+    bool busy, {
+    CuratedSiteEntry? siteEntry,
+  }) {
     if (busy) {
       return SizedBox(
         width: 22,
@@ -1287,6 +1425,20 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
             onPressed: () => unawaited(_controller.updateExtension(ext)),
             icon: const Icon(Icons.system_update_alt_rounded, size: 15),
             label: const Text('Update'),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              textStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+              visualDensity: VisualDensity.compact,
+            ),
+          )
+        else if (ext.isInstalled &&
+            ext.domainDrifted &&
+            ext.installedSource != null &&
+            siteEntry != null)
+          FilledButton.tonalIcon(
+            onPressed: () => unawaited(_showSyncUrlDialog(ext, siteEntry)),
+            icon: const Icon(Icons.link_rounded, size: 15),
+            label: const Text('Update URL'),
             style: FilledButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               textStyle: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
@@ -1814,6 +1966,7 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
     return switch (trigger) {
       'install' || 'install_all' => Colors.green.shade400,
       'update' || 'update_all' => Colors.amber.shade500,
+      'url_sync' => Colors.cyan.shade400,
       'uninstall' => colors.error,
       'baseline' => colors.secondary,
       _ => colors.primary,
@@ -1834,7 +1987,10 @@ class _ExtensionCheckerPageState extends State<ExtensionCheckerPage> {
           Icons.arrow_circle_up_rounded,
           Colors.amber.shade500,
         ),
-      'site_domain_changed' => (Icons.swap_horiz_rounded, Colors.cyan.shade400),
+      'ext_url_updated' || 'site_domain_changed' => (
+          Icons.swap_horiz_rounded,
+          Colors.cyan.shade400,
+        ),
       _ => (Icons.info_outline_rounded, colors.primary),
     };
     return Padding(

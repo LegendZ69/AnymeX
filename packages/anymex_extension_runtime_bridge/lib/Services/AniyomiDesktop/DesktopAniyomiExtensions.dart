@@ -329,15 +329,37 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
   }
 
   static String _sourceDedupeKey(Source source) {
+    final normRepo = (source.repo ?? '')
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'/+$'), '');
     if (source is ASource &&
         source.pkgName != null &&
         source.pkgName!.isNotEmpty) {
-      return 'pkg:${source.pkgName}';
+      return 'pkg:${source.pkgName}|repo:$normRepo';
     }
     if (source.id != null && source.id!.isNotEmpty) {
-      return 'id:${source.id}';
+      return 'id:${source.id}|repo:$normRepo';
     }
-    return 'name:${source.name ?? ''}_${source.repo ?? ''}';
+    return 'name:${source.name ?? ''}|repo:$normRepo';
+  }
+
+  /// Merges [existing] and [incoming] repo entries without letting a duplicate
+  /// from an older/different repo overwrite a higher-version release.
+  static List<Source> mergeRawAvailableSources(
+    Iterable<Source> existing,
+    Iterable<Source> incoming,
+  ) {
+    final merged = <String, Source>{};
+    for (final s in [...existing, ...incoming]) {
+      final key = _sourceDedupeKey(s);
+      final prev = merged[key];
+      if (prev == null ||
+          compareVersionStrings(s.version, prev.version) >= 0) {
+        merged[key] = s;
+      }
+    }
+    return List<Source>.unmodifiable(merged.values);
   }
 
   static bool _isInstalledSource(
@@ -489,13 +511,12 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
         if (existing == null) {
           parsedById[sourceId] = (
             source: aSource,
-            rawVersion: effectiveRawVersion,
+            rawVersion: version,
             needsRepair: needsRepair,
             jarStem: jarStem,
           );
         } else {
-          final verCmp =
-              compareVersions(effectiveRawVersion, existing.rawVersion);
+          final verCmp = compareVersionStrings(version, existing.rawVersion);
           final candidateCanonical = jarStem == pkgName;
           final existingCanonical = existing.jarStem == existing.source.pkgName;
           final shouldReplace = verCmp > 0 ||
@@ -507,7 +528,7 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           if (shouldReplace) {
             parsedById[sourceId] = (
               source: aSource,
-              rawVersion: effectiveRawVersion,
+              rawVersion: version,
               needsRepair: needsRepair,
               jarStem: jarStem,
             );
@@ -593,7 +614,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
   Future<List<Source>> _fetchRepo(Repo repo, ItemType type) async {
     try {
-      final res = await _client.get(Uri.parse(repo.url));
+      final res = await _client.get(
+        Uri.parse(repo.url),
+        headers: Extension.repoNoCacheHeaders,
+      );
       if (res.statusCode != 200) return const [];
       return await compute(_parseExtensions, (res.bodyBytes, repo.url, type));
     } catch (e) {
@@ -864,7 +888,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           Object? lastDownloadError;
           for (var attempt = 1; attempt <= 3; attempt++) {
             try {
-              final apkRes = await _client.get(Uri.parse(apkUrl));
+              final apkRes = await _client.get(
+                Uri.parse(apkUrl),
+                headers: Extension.repoNoCacheHeaders,
+              );
               if (apkRes.statusCode == 200 && apkRes.bodyBytes.isNotEmpty) {
                 apkBytes = apkRes.bodyBytes;
                 break;
@@ -1033,12 +1060,27 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           ..hasUpdate = true
           ..apkName = repo.apkName
           ..repo = repo.repo
-          ..iconUrl = repo.iconUrl
+          ..iconUrl = repo.iconUrl ?? inst.iconUrl
           ..versionLast = repo.version;
         if (didChange) changed = true;
-      } else if (inst.hasUpdate == true) {
-        installed[i] = inst..hasUpdate = false;
-        changed = true;
+      } else {
+        final nextRepo = repo?.repo ?? inst.repo;
+        final nextIcon = (inst.iconUrl == null ||
+                inst.iconUrl!.isEmpty ||
+                inst.iconUrl == 'https://aniyomi.org/img/logo-128px.png')
+            ? (repo?.iconUrl ?? inst.iconUrl)
+            : inst.iconUrl;
+        final didChange = inst.hasUpdate == true ||
+            inst.repo != nextRepo ||
+            inst.iconUrl != nextIcon;
+        if (didChange) {
+          installed[i] = inst
+            ..hasUpdate = false
+            ..versionLast = null
+            ..repo = nextRepo
+            ..iconUrl = nextIcon;
+          changed = true;
+        }
       }
     }
 
@@ -1097,7 +1139,7 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
       }
 
       var effectiveUrl = normalizedUrl;
-      var res = await _client.get(uri);
+      var res = await _client.get(uri, headers: Extension.repoNoCacheHeaders);
       if (res.statusCode != 200 &&
           effectiveUrl.endsWith('/main/index.min.json')) {
         // Fallback to /repo/index.pb or /repo/index.min.json for bare GitHub repo URLs.
@@ -1107,7 +1149,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
               '/main/index.min.json', '/repo/index.min.json'),
           effectiveUrl.replaceFirst('/main/index.min.json', '/main/index.pb'),
         ]) {
-          final tryRes = await _client.get(Uri.parse(candidate));
+          final tryRes = await _client.get(
+            Uri.parse(candidate),
+            headers: Extension.repoNoCacheHeaders,
+          );
           if (tryRes.statusCode == 200) {
             effectiveUrl = candidate;
             res = tryRes;
@@ -1133,11 +1178,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
       );
 
       final rawRx = getRawAvailableRx(type);
-      final mergedRaw = {
-        for (final s in rawRx.value) _sourceDedupeKey(s): s,
-        for (final s in parsed) _sourceDedupeKey(s): s,
-      }.values.toList(growable: false);
-      rawRx.value = List.unmodifiable(mergedRaw);
+      final mergedRaw = mergeRawAvailableSources(rawRx.value, parsed);
+      rawRx.value = mergedRaw;
+
+      _detectUpdates(mergedRaw.whereType<ASource>().toList(), type);
 
       final installed = getInstalledRx(type).value;
       final installedIds = installed.map((e) => e.id).toSet();
@@ -1296,23 +1340,29 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
   @override
   Future<void> installSource(Source source, {String? customPath}) async {
-    var aSource = source as ASource;
-    if (aSource.apkUrl == null || aSource.apkUrl!.isEmpty) {
-      final type = aSource.itemType ?? ItemType.manga;
-      final available = [
-        ...getRawAvailableRx(type).value.whereType<ASource>(),
-        ...getAvailableRx(type).value.whereType<ASource>(),
-      ];
-      final repoMatch = pickHighestVersionRepoMatch(
-        available,
-        pkgName: aSource.pkgName,
-        id: aSource.id,
-        name: aSource.name,
-        requireApkUrl: true,
-      );
-      if (repoMatch != null) {
+    final original =
+        source is ASource ? source : ASource.fromJson(source.toJson());
+    final aSource = ASource.fromJson(original.toJson())
+      ..managerId = original.managerId;
+    final type = aSource.itemType ?? ItemType.manga;
+    final available = [
+      ...getRawAvailableRx(type).value.whereType<ASource>(),
+      ...getAvailableRx(type).value.whereType<ASource>(),
+    ];
+    final repoMatch = pickHighestVersionRepoMatch(
+      available,
+      pkgName: aSource.pkgName,
+      id: aSource.id,
+      name: aSource.name,
+      requireApkUrl: true,
+    );
+    if (repoMatch != null) {
+      final currentTargetVersion =
+          aSource.hasUpdate == true ? aSource.versionLast : aSource.version;
+      if ((aSource.apkUrl?.isEmpty ?? true) ||
+          compareVersionStrings(repoMatch.version, currentTargetVersion) > 0) {
         aSource.apkName = repoMatch.apkName;
-        aSource.iconUrl = repoMatch.iconUrl;
+        aSource.iconUrl = repoMatch.iconUrl ?? aSource.iconUrl;
         aSource.repo = repoMatch.repo;
         if (repoMatch.version != null && repoMatch.version!.isNotEmpty) {
           aSource.versionLast = repoMatch.version;
@@ -1335,7 +1385,10 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
           Directory.systemTemp.path,
           '${pkgName}_${DateTime.now().millisecondsSinceEpoch}.apk'));
 
-      final apkRes = await _client.get(Uri.parse(aSource.apkUrl!));
+      final apkRes = await _client.get(
+        Uri.parse(aSource.apkUrl!),
+        headers: Extension.repoNoCacheHeaders,
+      );
       if (apkRes.statusCode != 200) {
         throw Exception(
             'Failed to download extension APK: HTTP ${apkRes.statusCode}');
@@ -1343,13 +1396,39 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
       await tempZipFile.writeAsBytes(apkRes.bodyBytes);
 
       final outJarPath = p.join(extDir, '$pkgName.jar');
+      final tempJarPath = '$outJarPath.install.tmp';
       Logger.log("Converting Aniyomi APK to JAR via sidecar (embedded dex2jar)...");
 
       try {
         await BridgeDispatcher().invokeMethod('convertApk', {
           'apkPath': tempZipFile.path,
-          'outJarPath': outJarPath,
+          'outJarPath': tempJarPath,
         });
+
+        final tempJarFile = File(tempJarPath);
+        if (!await tempJarFile.exists() || await tempJarFile.length() == 0) {
+          throw Exception(
+            "Conversion finished but output JAR was not created at $tempJarPath",
+          );
+        }
+
+        final targetFile = File(outJarPath);
+        if (Platform.isWindows) {
+          if (await targetFile.exists()) {
+            try {
+              await targetFile.delete();
+            } catch (_) {}
+          }
+          await tempJarFile.rename(outJarPath);
+        } else {
+          await tempJarFile.rename(outJarPath);
+        }
+      } catch (_) {
+        try {
+          final tmpJar = File(tempJarPath);
+          if (await tmpJar.exists()) await tmpJar.delete();
+        } catch (_) {}
+        rethrow;
       } finally {
         try {
           if (await tempZipFile.exists()) await tempZipFile.delete();
@@ -1358,6 +1437,17 @@ class DesktopAniyomiExtensions extends DesktopExtensionBase {
 
       if (!File(outJarPath).existsSync()) {
         throw Exception("Conversion finished but output JAR was not created at $outJarPath");
+      }
+
+      // Atomically hot-swap the newly installed/updated JAR inside the sidecar
+      // so the running ClassLoader immediately picks up the new version and
+      // updated defaultBaseUrl without waiting for a full folder reload.
+      try {
+        await BridgeDispatcher().invokeMethod('reloadExtensionJar', {
+          'jarPath': outJarPath,
+        });
+      } catch (e) {
+        Logger.log('Warning: live reloadExtensionJar failed for $pkgName: $e');
       }
 
       // Remove any older mismatched-filename JARs belonging to the same package

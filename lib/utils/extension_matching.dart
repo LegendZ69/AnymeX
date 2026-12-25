@@ -272,9 +272,28 @@ class InstalledSourceMatcher {
   }
 }
 
+int _compareExtensionVersionStrings(String? a, String? b) {
+  final cleanA = (a ?? '').toLowerCase().replaceAll(RegExp(r'[^0-9.]'), '');
+  final cleanB = (b ?? '').toLowerCase().replaceAll(RegExp(r'[^0-9.]'), '');
+  if (cleanA.isEmpty && cleanB.isEmpty) return 0;
+  if (cleanA.isEmpty) return -1;
+  if (cleanB.isEmpty) return 1;
+
+  final partsA = cleanA.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+  final partsB = cleanB.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+  final maxLen = partsA.length > partsB.length ? partsA.length : partsB.length;
+  for (var i = 0; i < maxLen; i++) {
+    final pa = i < partsA.length ? partsA[i] : 0;
+    final pb = i < partsB.length ? partsB[i] : 0;
+    if (pa != pb) return pa.compareTo(pb);
+  }
+  return 0;
+}
+
 class ExtensionRepoLookup {
-  final Map<String, List<({String norm, String raw})>> _entries = {};
-  final Map<String, String> _baseUrls = {};
+  final Map<String, List<({String norm, String raw, String? version})>>
+      _entries = {};
+  final Map<String, ({String url, String? version})> _baseUrls = {};
 
   ExtensionRepoLookup(Iterable<Source> availableSources) {
     for (final s in availableSources) {
@@ -283,11 +302,16 @@ class ExtensionRepoLookup {
       final raw = s.repo?.trim() ?? '';
       final norm = normalizeExtensionRepoUrl(raw);
       if (norm.isNotEmpty) {
-        final entry = (norm: norm, raw: raw);
+        final entry = (norm: norm, raw: raw, version: s.version);
         for (final key in keys) {
           final list = _entries.putIfAbsent(key, () => []);
-          if (!list.any((existing) => existing.norm == norm)) {
+          final existingIdx = list.indexWhere((existing) => existing.norm == norm);
+          if (existingIdx < 0) {
             list.add(entry);
+          } else if (_compareExtensionVersionStrings(
+                  s.version, list[existingIdx].version) >
+              0) {
+            list[existingIdx] = entry;
           }
         }
       }
@@ -295,7 +319,11 @@ class ExtensionRepoLookup {
       final browserUrl = resolveExtensionBrowserUrl(s);
       if (browserUrl != null) {
         for (final key in keys) {
-          _baseUrls.putIfAbsent(key, () => browserUrl);
+          final existing = _baseUrls[key];
+          if (existing == null ||
+              _compareExtensionVersionStrings(s.version, existing.version) > 0) {
+            _baseUrls[key] = (url: browserUrl, version: s.version);
+          }
         }
       }
     }
@@ -339,7 +367,14 @@ class ExtensionRepoLookup {
     for (final key in _keysForSource(source)) {
       final list = _entries[key];
       if (list != null && list.isNotEmpty) {
-        return list.first.raw;
+        var best = list.first;
+        for (var i = 1; i < list.length; i++) {
+          if (_compareExtensionVersionStrings(list[i].version, best.version) >
+              0) {
+            best = list[i];
+          }
+        }
+        return best.raw;
       }
     }
     return null;
@@ -350,8 +385,8 @@ class ExtensionRepoLookup {
     if (direct != null) return direct;
     for (final key in _keysForSource(source)) {
       final matched = _baseUrls[key];
-      if (matched != null && matched.isNotEmpty) {
-        return matched;
+      if (matched != null && matched.url.isNotEmpty) {
+        return matched.url;
       }
     }
     return null;
@@ -395,7 +430,8 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
   String? Function(Source source)? resolveBaseUrl,
 }) {
   final matcher = InstalledSourceMatcher(installedSources);
-  final emittedInstalled = Set<Source>.identity();
+  final emittedInstalledIndex = Map<Source, int>.identity();
+  final emittedInstalledVersion = Map<Source, String?>.identity();
   final emittedAvailableKeys = <String>{};
   final entries = <AvailableExtensionEntry>[];
 
@@ -415,7 +451,10 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
     );
 
     if (installedMatch != null) {
-      if (emittedInstalled.add(installedMatch)) {
+      final existingIdx = emittedInstalledIndex[installedMatch];
+      if (existingIdx == null) {
+        emittedInstalledIndex[installedMatch] = entries.length;
+        emittedInstalledVersion[installedMatch] = avail.version;
         entries.add(
           AvailableExtensionEntry(
             source: installedMatch,
@@ -423,6 +462,16 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
             resolvedBaseUrl: baseUrl,
             isInstalled: true,
           ),
+        );
+      } else if (_compareExtensionVersionStrings(
+              avail.version, emittedInstalledVersion[installedMatch]) >
+          0) {
+        emittedInstalledVersion[installedMatch] = avail.version;
+        entries[existingIdx] = AvailableExtensionEntry(
+          source: installedMatch,
+          resolvedRepoUrl: repoUrl,
+          resolvedBaseUrl: baseUrl,
+          isInstalled: true,
         );
       }
     } else {
@@ -442,7 +491,8 @@ List<AvailableExtensionEntry> buildAvailableExtensionEntries({
   }
 
   for (final inst in filteredInstalled) {
-    if (emittedInstalled.add(inst)) {
+    if (!emittedInstalledIndex.containsKey(inst)) {
+      emittedInstalledIndex[inst] = entries.length;
       entries.add(
         AvailableExtensionEntry(
           source: inst,

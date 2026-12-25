@@ -134,7 +134,7 @@ class _ExtensionListState extends State<ExtensionList>
   }
 
   Future<void> _refreshData() async {
-    await sourceController.fetchRepos();
+    await sourceController.fetchRepos(refreshInstalled: true);
   }
 
   List<AvailableExtensionEntry> _buildAvailableEntries(
@@ -421,6 +421,7 @@ class _ExtensionListState extends State<ExtensionList>
                 ? _buildInstalledView(installed, updates, repoLookup)
                 : CustomScrollView(
                     controller: _controller,
+                    physics: const AlwaysScrollableScrollPhysics(),
                     slivers: [
                       if (widget.showRecommended && recommended.isNotEmpty)
                         _buildSection('Recommended', recommended),
@@ -463,19 +464,29 @@ class _ExtensionListState extends State<ExtensionList>
     final hasInstalled = installed.isNotEmpty;
 
     if (!hasUpdates && !hasInstalled) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(20.0),
-          child: AnymeXText(
-            context.l10n.noExtensionsFound,
-            style: const TextStyle(fontSize: 16, color: Colors.grey),
+      return CustomScrollView(
+        controller: _controller,
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20.0),
+                child: AnymeXText(
+                  context.l10n.noExtensionsFound,
+                  style: const TextStyle(fontSize: 16, color: Colors.grey),
+                ),
+              ),
+            ),
           ),
-        ),
+        ],
       );
     }
 
     return CustomScrollView(
       controller: _controller,
+      physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         if (hasUpdates) _buildUpdateSection(updates, repoLookup),
         if (hasInstalled) ...[

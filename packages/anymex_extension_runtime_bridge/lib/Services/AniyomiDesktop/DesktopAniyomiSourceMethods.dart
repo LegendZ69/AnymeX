@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:get/get.dart';
 import '../../Logger.dart';
 import '../../anymex_extension_runtime_bridge.dart';
 import '../Aniyomi/Models/Source.dart';
@@ -16,6 +17,43 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
   DesktopAniyomiSourceMethods(Source source) : source = source as ASource;
 
   bool get isAnime => source.itemType == ItemType.anime;
+
+  void _syncLiveBaseUrl(dynamic rawBaseUrl) {
+    final live = rawBaseUrl?.toString().trim() ?? '';
+    if (live.isEmpty) return;
+    if ((source.baseUrl?.trim() ?? '') == live) return;
+    source.baseUrl = live;
+    if (Get.isRegistered<ExtensionManager>()) {
+      Get.find<ExtensionManager>().updateInstalledSourceBaseUrl(source, live);
+    }
+  }
+
+  /// Queries the sidecar for this source's current live `baseUrl` (optionally
+  /// reloading its JAR first so lazy URL fields/interceptors refresh) and syncs
+  /// it back into the in-memory installed extension state.
+  Future<String?> syncLiveBaseUrlFromSidecar({bool reloadJar = false}) async {
+    try {
+      final result = await BridgeDispatcher().invokeMethod(
+        reloadJar ? 'refreshSourceBaseUrl' : 'getSourceBaseUrl',
+        {
+          'sourceId': source.id,
+          'isAnime': isAnime,
+        },
+      );
+      if (result is Map) {
+        final live = result['baseUrl']?.toString().trim() ?? '';
+        if (live.isNotEmpty) {
+          _syncLiveBaseUrl(live);
+          return live;
+        }
+      }
+    } catch (e) {
+      Logger.log(
+        'AnymeX Bridge: Failed to query live baseUrl for ${source.name}: $e',
+      );
+    }
+    return source.baseUrl;
+  }
 
   String _sanitizeUrl(String? raw) {
     if (raw == null || raw.trim().isEmpty) return '';
@@ -74,6 +112,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
     });
 
     if (result is Map) {
+      _syncLiveBaseUrl(result['baseUrl']);
       final err = result['error']?.toString().trim();
       if (err != null && err.isNotEmpty) {
         Logger.log('AnymeX Bridge: getDetail failed: $err');
@@ -93,6 +132,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
 
   Future<Pages> _parsePagesResult(dynamic result, String operation) async {
     if (result is Map) {
+      _syncLiveBaseUrl(result['baseUrl']);
       final err = result['error']?.toString().trim();
       if (err != null && err.isNotEmpty) {
         Logger.log('AnymeX Bridge: $operation failed: $err');
@@ -454,7 +494,13 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
         'value': value,
         'isAnime': isAnime,
       });
-      return result ?? false;
+      if (result is Map) {
+        _syncLiveBaseUrl(result['baseUrl']);
+        return result['success'] == true;
+      }
+      if (result is bool) return result;
+      if (result is String) return result.toLowerCase() == 'true';
+      return false;
     } catch (e) {
       Logger.log("AnymeX Bridge: Failed to save desktop preference ${pref.key} for ${source.name}: $e");
       return false;

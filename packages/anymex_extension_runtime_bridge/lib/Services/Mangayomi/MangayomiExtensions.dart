@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:http_interceptor/http_interceptor.dart';
 
-import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../Extensions/Extensions.dart';
@@ -98,7 +97,10 @@ class MangayomiExtensions extends Extension {
 
   Future<List<Source>> _fetchRepoSources(Repo repo, ItemType type) async {
     try {
-      final res = await _client.get(Uri.parse(repo.url));
+      final res = await _client.get(
+        Uri.parse(repo.url),
+        headers: Extension.repoNoCacheHeaders,
+      );
       if (res.statusCode != 200) {
         throw Exception("Failed to fetch repo");
       }
@@ -141,10 +143,12 @@ class MangayomiExtensions extends Extension {
       MSource? remote;
       for (final t in ItemType.values) {
         final list = getRawAvailableRx(t).value;
-        final found = list.firstWhereOrNull((e) => e.id == m.id);
-        if (found != null) {
-          remote = found as MSource;
-          break;
+        for (final e in list) {
+          if (e.id != m.id || e is! MSource) continue;
+          if (remote == null ||
+              compareVersions(e.version ?? '0', remote.version ?? '0') > 0) {
+            remote = e;
+          }
         }
       }
 
@@ -154,7 +158,10 @@ class MangayomiExtensions extends Extension {
         throw Exception("Extension source URL is required for installation.");
       }
 
-      final res = await _client.get(Uri.parse(target.sourceCodeUrl!));
+      final res = await _client.get(
+        Uri.parse(target.sourceCodeUrl!),
+        headers: Extension.repoNoCacheHeaders,
+      );
 
       print("Installing source: ${target.id} => ${target.sourceCodeUrl}");
 
@@ -228,7 +235,14 @@ class MangayomiExtensions extends Extension {
   void _detectUpdates(List<Source> available, ItemType type) {
     final installed = _loadInstalled(type);
 
-    final repoMap = {for (var s in available) s.id: s};
+    final repoMap = <String?, Source>{};
+    for (final s in available) {
+      final prev = repoMap[s.id];
+      if (prev == null ||
+          compareVersions(s.version ?? '0', prev.version ?? '0') > 0) {
+        repoMap[s.id] = s;
+      }
+    }
 
     bool changed = false;
 
@@ -239,9 +253,16 @@ class MangayomiExtensions extends Extension {
       if (repo == null) continue;
 
       if (compareVersions(repo.version ?? "0", inst.version ?? "0") > 0) {
+        if (inst.hasUpdate != true || inst.versionLast != repo.version) {
+          installed[i] = inst
+            ..hasUpdate = true
+            ..versionLast = repo.version;
+          changed = true;
+        }
+      } else if (inst.hasUpdate == true) {
         installed[i] = inst
-          ..hasUpdate = true
-          ..versionLast = repo.version;
+          ..hasUpdate = false
+          ..versionLast = null;
         changed = true;
       }
     }
@@ -266,7 +287,7 @@ class MangayomiExtensions extends Extension {
         return;
       }
 
-      final res = await _client.get(uri);
+      final res = await _client.get(uri, headers: Extension.repoNoCacheHeaders);
       if (res.statusCode != 200) {
         throw Exception("Failed to fetch repo");
       }
@@ -282,23 +303,28 @@ class MangayomiExtensions extends Extension {
         (body, repoUrl, type, id),
       );
 
+      String dedupeKey(Source s) {
+        final normRepo =
+            (s.repo ?? '').trim().toLowerCase().replaceAll(RegExp(r'/+$'), '');
+        return '${s.id ?? s.name ?? ''}|repo:$normRepo';
+      }
+
       final rawRx = getRawAvailableRx(type);
-      final mergedRaw = {
-        for (final s in rawRx.value) s.id: s,
-        for (final s in parsed) s.id: s,
+      final mergedRaw = <String, Source>{
+        for (final s in rawRx.value) dedupeKey(s): s,
+        for (final s in parsed) dedupeKey(s): s,
       }.values.toList(growable: false);
       rawRx.value = List.unmodifiable(mergedRaw);
       saveCachedSources(type, mergedRaw, raw: true);
 
-      final rx = getAvailableRx(type);
-      final existing = rx.value;
+      _detectUpdates(mergedRaw, type);
 
-      final merged = {
-        for (final s in existing) s.id: s,
-        for (final s in parsed) s.id: s,
-      }.values.toList(growable: false);
+      final installedIds = _loadInstalled(type).map((e) => e.id).toSet();
+      final merged = mergedRaw
+          .where((s) => !installedIds.contains(s.id))
+          .toList(growable: false);
 
-      rx.value = List.unmodifiable(merged);
+      getAvailableRx(type).value = List.unmodifiable(merged);
       saveCachedSources(type, merged);
       getReposRx(type).value = updatedRepos;
     } catch (e) {

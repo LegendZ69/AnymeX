@@ -81,7 +81,7 @@ class DesktopKotatsuExtensions extends DesktopExtensionBase {
       }
 
       final client = MClient.init();
-      final res = await client.get(uri);
+      final res = await client.get(uri, headers: Extension.repoNoCacheHeaders);
       if (res.statusCode != 200) {
         throw Exception("Failed to download plugin jar");
       }
@@ -168,7 +168,10 @@ class DesktopKotatsuExtensions extends DesktopExtensionBase {
           Logger.log(
               'Kotatsu plugin.jar missing but repo exists. Downloading...');
           final client = MClient.init();
-          final res = await client.get(Uri.parse(repos.first.url));
+          final res = await client.get(
+            Uri.parse(repos.first.url),
+            headers: Extension.repoNoCacheHeaders,
+          );
           if (res.statusCode == 200) {
             final dir = Directory(extPath);
             if (!await dir.exists()) {
@@ -224,6 +227,43 @@ class DesktopKotatsuExtensions extends DesktopExtensionBase {
     }
   }
 
+  Future<void> _refreshPluginJar(String extPath, String repoUrl) async {
+    final jarFile = File(p.join(extPath, 'plugin.jar'));
+    final tmpFile = File('${jarFile.path}.refresh.tmp');
+    try {
+      final client = MClient.init();
+      final res = await client.get(
+        Uri.parse(repoUrl),
+        headers: Extension.repoNoCacheHeaders,
+      );
+      if (res.statusCode == 200 && res.bodyBytes.isNotEmpty) {
+        final dir = Directory(extPath);
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        await tmpFile.writeAsBytes(res.bodyBytes);
+        if (Platform.isWindows && await jarFile.exists()) {
+          try {
+            await jarFile.delete();
+          } catch (_) {}
+        }
+        await tmpFile.rename(jarFile.path);
+        final cacheFile = File(p.join(extPath, 'kotatsu_extensions_cache.json'));
+        if (await cacheFile.exists()) {
+          try {
+            await cacheFile.delete();
+          } catch (_) {}
+        }
+        Logger.log('Refreshed Desktop Kotatsu plugin.jar from $repoUrl');
+      }
+    } catch (e) {
+      Logger.log('Warning: Failed to refresh Kotatsu plugin.jar: $e');
+      try {
+        if (await tmpFile.exists()) await tmpFile.delete();
+      } catch (_) {}
+    }
+  }
+
   @override
   Future<void> fetchMangaExtensions() async {
     try {
@@ -239,6 +279,7 @@ class DesktopKotatsuExtensions extends DesktopExtensionBase {
       }
 
       final extPath = await _getExtensionsPath();
+      await _refreshPluginJar(extPath, repos.first.url);
       final jarFile = File(p.join(extPath, 'plugin.jar'));
       if (!await jarFile.exists()) {
         getAvailableRx(ItemType.manga).value = const [];
@@ -270,6 +311,10 @@ class DesktopKotatsuExtensions extends DesktopExtensionBase {
 
       final activeIds = getVal<List<String>>('kotatsu_active_sources') ?? [];
       final activeSet = activeIds.toSet();
+
+      final installedSources =
+          allSources.where((s) => activeSet.contains(s.id)).toList();
+      await setInstalled(ItemType.manga, installedSources);
 
       final availableSources =
           allSources.where((s) => !activeSet.contains(s.id)).toList();

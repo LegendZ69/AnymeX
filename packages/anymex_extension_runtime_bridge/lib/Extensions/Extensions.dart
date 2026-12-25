@@ -52,7 +52,12 @@ abstract class Extension {
   String _repoFetchTsKey(ItemType type) =>
       'ext_repo_fetch_ts_${id}_${type.name}';
 
-  static const Duration defaultRepoRefreshCooldown = Duration(hours: 6);
+  static const Duration defaultRepoRefreshCooldown = Duration(minutes: 15);
+
+  static const Map<String, String> repoNoCacheHeaders = {
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    'Pragma': 'no-cache',
+  };
 
   bool get shouldFetchInstalledOnInit => true;
 
@@ -226,6 +231,8 @@ abstract class Extension {
   bool shouldRefreshCachedAvailable(ItemType type, List<Source> cached) =>
       false;
 
+  bool isRepoStale(ItemType type) => _shouldFetchRepoOnInit(type);
+
   bool _shouldFetchRepoOnInit(ItemType type) {
     final cached = getAvailableRx(type).value;
     if (cached.isEmpty) {
@@ -321,6 +328,36 @@ abstract class Extension {
 
   Future<void> setInstalled(ItemType type, List<Source> sources) async {
     getInstalledRx(type).value = sources;
+  }
+
+  /// Updates an installed source's live [baseUrl] in-place (for example after
+  /// saving a Custom Base URL preference or when a KeiSource dynamically
+  /// resolves a rotated domain) and persists the installed snapshot.
+  bool updateInstalledSourceBaseUrl(
+    String sourceId,
+    ItemType type,
+    String newBaseUrl,
+  ) {
+    final trimmedId = sourceId.trim();
+    final trimmedUrl = newBaseUrl.trim();
+    if (trimmedId.isEmpty || trimmedUrl.isEmpty) return false;
+
+    final rx = getInstalledRx(type);
+    final list = rx.value;
+    bool updated = false;
+    for (final s in list) {
+      if ((s.id?.trim() ?? '') == trimmedId) {
+        if ((s.baseUrl?.trim() ?? '') != trimmedUrl) {
+          s.baseUrl = trimmedUrl;
+          updated = true;
+        }
+      }
+    }
+    if (updated) {
+      rx.value = List<Source>.unmodifiable(list);
+      saveCachedInstalled(type, rx.value);
+    }
+    return updated;
   }
 
   int compareVersions(String v1, String v2) {

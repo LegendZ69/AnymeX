@@ -51,6 +51,7 @@ class SourceController extends GetxController implements BaseService {
   final lastUpdatedSource = ''.obs;
   final RxInt extensionUpdatesCount = 0.obs;
   final RxSet<String> updatingSourceIds = <String>{}.obs;
+  final RxBool isRefreshingRepos = false.obs;
 
   final Map<String, String> _activeTokens = {};
 
@@ -452,14 +453,14 @@ class SourceController extends GetxController implements BaseService {
     return null;
   }
 
-  Future<void> fetchRepos() async {
+  Future<void> fetchRepos({bool refreshInstalled = false}) async {
     final activeTask = _repoRefreshTask;
     if (activeTask != null) {
       await activeTask;
       return;
     }
 
-    final task = _refreshRepos();
+    final task = _refreshRepos(refreshInstalled: refreshInstalled);
     _repoRefreshTask = task;
 
     try {
@@ -471,9 +472,56 @@ class SourceController extends GetxController implements BaseService {
     }
   }
 
-  Future<void> _refreshRepos() async {
-    await _bridge.refreshExtensions(refreshAvailableSource: true);
-    await initExtensions();
+  Future<void> _refreshRepos({bool refreshInstalled = false}) async {
+    isRefreshingRepos.value = true;
+    try {
+      await _bridge.refreshExtensions(
+        refreshAvailableSource: true,
+        refreshInstalledSource: refreshInstalled,
+      );
+      await initExtensions();
+    } finally {
+      isRefreshingRepos.value = false;
+    }
+  }
+
+  /// Refreshes extension repositories in the background if any enabled manager's
+  /// repo cooldown has expired.
+  Future<void> refreshReposIfStale({ItemType? type}) async {
+    if (isRefreshingRepos.value || _repoRefreshTask != null) return;
+    final typesToCheck = type != null ? [type] : ItemType.values;
+    final needsRefresh = _bridge.managers.any((m) {
+      if (!_bridge.isManagerEnabled(m.id)) return false;
+      return typesToCheck.any((t) => m.supportsType(t) && m.isRepoStale(t));
+    });
+    if (needsRefresh) {
+      await fetchRepos();
+    }
+  }
+
+  /// Syncs a source's live [baseUrl] from the runtime bridge (for example after
+  /// saving a Custom Base URL or Mirror preference) into [ExtensionManager] and
+  /// [SourceController] so UI tooltips, built-in browser, and cookie sync
+  /// immediately use the new URL.
+  Future<String?> syncSourceBaseUrl(
+    Source source, {
+    bool reloadJar = false,
+  }) async {
+    try {
+      final methods = source.methods;
+      if (methods is DesktopAniyomiSourceMethods) {
+        final live =
+            await methods.syncLiveBaseUrlFromSidecar(reloadJar: reloadJar);
+        if (live != null && live.trim().isNotEmpty) {
+          _bridge.updateInstalledSourceBaseUrl(source, live);
+          return live;
+        }
+      }
+      await refreshSourceState(source);
+    } catch (e) {
+      Logger.w('Failed to sync live baseUrl for ${source.name}: $e');
+    }
+    return source.baseUrl;
   }
 
   Future<void> refreshSourceState(

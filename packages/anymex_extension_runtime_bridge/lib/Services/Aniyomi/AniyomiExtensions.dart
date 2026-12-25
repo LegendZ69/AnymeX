@@ -274,7 +274,10 @@ class AniyomiExtensions extends Extension {
 
   Future<List<Source>> _fetchRepo(Repo repo, ItemType type) async {
     try {
-      final res = await _client.get(Uri.parse(repo.url));
+      final res = await _client.get(
+        Uri.parse(repo.url),
+        headers: Extension.repoNoCacheHeaders,
+      );
       if (res.statusCode != 200) return const [];
       return await compute(_parseExtensions, (res.bodyBytes, repo.url, type, id));
     } catch (e) {
@@ -467,6 +470,62 @@ class AniyomiExtensions extends Extension {
     }
   }
 
+  ASource? _pickHighestVersionRepoMatch(
+    Iterable<ASource> available, {
+    String? pkgName,
+    String? id,
+    String? name,
+    String? managerId,
+    bool requireApkUrl = false,
+  }) {
+    final cleanPkg = pkgName?.trim().toLowerCase() ?? '';
+    final cleanId = id?.trim() ?? '';
+    final cleanName = name?.trim().toLowerCase() ?? '';
+
+    ASource? pickBest(Iterable<ASource> matches) {
+      ASource? best;
+      for (final cand in matches) {
+        if (requireApkUrl && (cand.apkUrl?.trim().isEmpty ?? true)) continue;
+        if (best == null) {
+          best = cand;
+          continue;
+        }
+        final cmp = compareVersions(cand.version ?? '0', best.version ?? '0');
+        if (cmp > 0) {
+          best = cand;
+        } else if (cmp == 0) {
+          final candHasApk = cand.apkUrl?.trim().isNotEmpty ?? false;
+          final bestHasApk = best.apkUrl?.trim().isNotEmpty ?? false;
+          if (candHasApk && !bestHasApk) best = cand;
+        }
+      }
+      return best;
+    }
+
+    if (cleanPkg.isNotEmpty) {
+      final byPkg = pickBest(
+        available.where((s) => (s.pkgName?.trim().toLowerCase() ?? '') == cleanPkg),
+      );
+      if (byPkg != null) return byPkg;
+    }
+    if (cleanId.isNotEmpty) {
+      final byId = pickBest(available.where((s) => (s.id?.trim() ?? '') == cleanId));
+      if (byId != null) return byId;
+    }
+    if (cleanName.isNotEmpty) {
+      return pickBest(
+        available.where((s) {
+          if ((s.name?.trim().toLowerCase() ?? '') != cleanName) return false;
+          if (s.managerId != null && managerId != null) {
+            return s.managerId == managerId;
+          }
+          return true;
+        }),
+      );
+    }
+    return null;
+  }
+
   void _detectUpdates(List<ASource> available, ItemType type) {
     final installed = getInstalledRx(type).value.whereType<ASource>().toList();
 
@@ -474,19 +533,13 @@ class AniyomiExtensions extends Extension {
 
     for (var i = 0; i < installed.length; i++) {
       final inst = installed[i];
-      final repo = available.firstWhereOrNull((s) {
-        if (inst.pkgName != null && inst.pkgName!.isNotEmpty) {
-          return s.pkgName == inst.pkgName;
-        }
-        if (s.id != null && s.id!.isNotEmpty && s.id == inst.id) return true;
-        if (s.name == inst.name) {
-          final sId = s.managerId;
-          final iId = inst.managerId;
-          if (sId != null && iId != null) return sId == iId;
-          return true;
-        }
-        return false;
-      });
+      final repo = _pickHighestVersionRepoMatch(
+        available,
+        pkgName: inst.pkgName,
+        id: inst.id,
+        name: inst.name,
+        managerId: inst.managerId,
+      );
 
       if (repo == null) continue;
 
@@ -494,10 +547,20 @@ class AniyomiExtensions extends Extension {
         installed[i] = inst
           ..hasUpdate = true
           ..apkName = repo.apkName
-          ..iconUrl = repo.iconUrl
+          ..repo = repo.repo
+          ..iconUrl = repo.iconUrl ?? inst.iconUrl
           ..versionLast = repo.version;
 
         changed = true;
+      } else {
+        final nextRepo = repo.repo ?? inst.repo;
+        if (inst.hasUpdate == true || inst.repo != nextRepo) {
+          installed[i] = inst
+            ..hasUpdate = false
+            ..versionLast = null
+            ..repo = nextRepo;
+          changed = true;
+        }
       }
     }
 
@@ -517,19 +580,26 @@ class AniyomiExtensions extends Extension {
       ...getAvailableRx(ItemType.manga).value.whereType<ASource>(),
     ];
 
-    final repoMatch = allAvailable.firstWhereOrNull((s) {
-      if (aSource.pkgName != null && aSource.pkgName!.isNotEmpty) {
-        return s.pkgName == aSource.pkgName;
-      }
-      return s.id == aSource.id || s.name == aSource.name;
-    });
+    final repoMatch = _pickHighestVersionRepoMatch(
+      allAvailable,
+      pkgName: aSource.pkgName,
+      id: aSource.id,
+      name: aSource.name,
+      managerId: aSource.managerId,
+      requireApkUrl: true,
+    );
 
     if (repoMatch != null) {
-      aSource.apkName = repoMatch.apkName;
-      aSource.iconUrl = repoMatch.iconUrl;
-      aSource.repo = repoMatch.repo;
-      aSource.itemType ??= repoMatch.itemType;
-      aSource.pkgName ??= repoMatch.pkgName;
+      final currentTargetVersion =
+          aSource.hasUpdate == true ? aSource.versionLast : aSource.version;
+      if ((aSource.apkUrl?.isEmpty ?? true) ||
+          compareVersions(repoMatch.version ?? '0', currentTargetVersion ?? '0') >= 0) {
+        aSource.apkName = repoMatch.apkName;
+        aSource.iconUrl = repoMatch.iconUrl ?? aSource.iconUrl;
+        aSource.repo = repoMatch.repo;
+        aSource.itemType ??= repoMatch.itemType;
+        aSource.pkgName ??= repoMatch.pkgName;
+      }
     }
 
     if (aSource.apkUrl == null || aSource.apkUrl!.isEmpty) {
@@ -540,7 +610,10 @@ class AniyomiExtensions extends Extension {
       final packageName =
           aSource.apkUrl!.split('/').last.replaceAll('.apk', '');
 
-      final res = await _client.get(Uri.parse(aSource.apkUrl!));
+      final res = await _client.get(
+        Uri.parse(aSource.apkUrl!),
+        headers: Extension.repoNoCacheHeaders,
+      );
 
       if (res.statusCode != 200) {
         throw Exception('Failed to download APK: HTTP ${res.statusCode}');
@@ -773,7 +846,7 @@ class AniyomiExtensions extends Extension {
       final repos = _loadRepos(type);
       if (repos.any((r) => r.url == repoUrl)) return;
 
-      final res = await _client.get(uri);
+      final res = await _client.get(uri, headers: Extension.repoNoCacheHeaders);
       if (res.statusCode != 200) {
         throw Exception("Failed to fetch repo");
       }
@@ -791,14 +864,32 @@ class AniyomiExtensions extends Extension {
         (res.bodyBytes, repoUrl, type, id),
       );
 
-      final rx = getAvailableRx(type);
-      final existing = rx.value;
-      final merged = {
-        for (final s in existing) s.id: s,
-        for (final s in parsed) s.id: s,
-      }.values.toList(growable: false);
+      String dedupeKey(Source s) {
+        final normRepo =
+            (s.repo ?? '').trim().toLowerCase().replaceAll(RegExp(r'/+$'), '');
+        if (s is ASource && (s.pkgName?.isNotEmpty ?? false)) {
+          return 'pkg:${s.pkgName}|repo:$normRepo';
+        }
+        return 'id:${s.id ?? s.name ?? ''}|repo:$normRepo';
+      }
 
-      rx.value = List.unmodifiable(merged);
+      final rawRx = getRawAvailableRx(type);
+      final mergedRaw = <String, Source>{
+        for (final s in rawRx.value) dedupeKey(s): s,
+        for (final s in parsed) dedupeKey(s): s,
+      }.values.toList(growable: false);
+      rawRx.value = List.unmodifiable(mergedRaw);
+      saveCachedSources(type, mergedRaw, raw: true);
+
+      _detectUpdates(mergedRaw.whereType<ASource>().toList(), type);
+
+      final installedIds = getInstalledRx(type).value.map((e) => e.id).toSet();
+      final available = mergedRaw
+          .where((s) => !installedIds.contains(s.id))
+          .toList(growable: false);
+
+      getAvailableRx(type).value = List.unmodifiable(available);
+      saveCachedSources(type, available);
       getReposRx(type).value = updatedRepos;
     } catch (e) {
       Logger.log("Failed to add repo $repoUrl: $e");

@@ -202,7 +202,10 @@ class SoraExtensions extends Extension {
 
   Future<List<Source>> _fetchRepo(Repo repo, ItemType type) async {
     try {
-      final res = await _client.get(Uri.parse(repo.url));
+      final res = await _client.get(
+        Uri.parse(repo.url),
+        headers: Extension.repoNoCacheHeaders,
+      );
       if (res.statusCode != 200) return const [];
 
       return compute(
@@ -293,7 +296,10 @@ class SoraExtensions extends Extension {
         throw Exception("Missing sourceCodeUrl");
       }
 
-      final res = await _client.get(Uri.parse(target.sourceCodeUrl!));
+      final res = await _client.get(
+        Uri.parse(target.sourceCodeUrl!),
+        headers: Extension.repoNoCacheHeaders,
+      );
       if (res.statusCode != 200) {
         throw Exception("Failed to download extension");
       }
@@ -365,9 +371,16 @@ class SoraExtensions extends Extension {
       if (repo == null) continue;
 
       if (compareVersions(repo.version ?? "0", inst.version ?? "0") > 0) {
+        if (inst.hasUpdate != true || inst.versionLast != repo.version) {
+          installed[i] = inst
+            ..hasUpdate = true
+            ..versionLast = repo.version;
+          changed = true;
+        }
+      } else if (inst.hasUpdate == true) {
         installed[i] = inst
-          ..hasUpdate = true
-          ..versionLast = repo.version;
+          ..hasUpdate = false
+          ..versionLast = null;
         changed = true;
       }
     }

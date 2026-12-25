@@ -1,6 +1,7 @@
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/controllers/services/storage/anymex_cache_manager.dart';
+import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/screens/other_features.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_dialog.dart';
@@ -44,9 +45,11 @@ class _SourcePreferenceScreenState extends State<SourcePreferenceScreen> {
 
   Future<void> _savePreference(SourcePreference pref, dynamic value) async {
     await widget.source.methods.setPreference(pref, value);
-    final currentPreferences = preference.value;
-    if (currentPreferences != null) {
-      preference.value = List<SourcePreference>.from(currentPreferences);
+    // Reload preferences so extension-updated summaries (e.g. Custom Base URL
+    // sanitization / default reset) are immediately reflected in the UI.
+    await loadPreferences();
+    if (Get.isRegistered<SourceController>()) {
+      await Get.find<SourceController>().syncSourceBaseUrl(widget.source);
     }
     if (mounted) setState(() {});
   }

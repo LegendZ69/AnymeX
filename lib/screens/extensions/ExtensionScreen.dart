@@ -26,6 +26,7 @@ import 'package:get/get.dart';
 import 'package:hugeicons/hugeicons.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_dialog.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_tile_builder.dart';
+import 'package:anymex/widgets/non_widgets/snackbar.dart';
 
 class ExtensionScreen extends StatefulWidget {
   const ExtensionScreen({
@@ -63,6 +64,88 @@ class _ExtensionScreenState extends State<ExtensionScreen>
     super.initState();
     _appBarScrollController = ScrollController();
     _checkPermission();
+    if (Get.isRegistered<SourceController>()) {
+      unawaited(sourceController.refreshReposIfStale());
+    }
+  }
+
+  Future<void> _handleRefreshRepos() async {
+    if (!Get.isRegistered<SourceController>()) return;
+    if (sourceController.isRefreshingRepos.value) return;
+    await sourceController.fetchRepos(refreshInstalled: true);
+    if (!mounted) return;
+    final updates = sourceController.extensionUpdatesCount.value;
+    snackBar(
+      updates > 0
+          ? 'Repositories refreshed · $updates extension ${updates == 1 ? 'update' : 'updates'} available'
+          : 'Repositories refreshed · all extensions are up to date',
+    );
+  }
+
+  Widget _buildDesktopRefreshButton(ColorScheme theme) {
+    return Obx(() {
+      final refreshing = Get.isRegistered<SourceController>() &&
+          sourceController.isRefreshingRepos.value;
+      return Tooltip(
+        message: refreshing
+            ? 'Refreshing repositories…'
+            : 'Refresh repositories & check for updates',
+        child: GestureDetector(
+          onTap: refreshing ? null : _handleRefreshRepos,
+          child: Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: theme.secondaryContainer.opaque(0.5),
+              shape: BoxShape.circle,
+            ),
+            child: Center(
+              child: refreshing
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: theme.primary,
+                      ),
+                    )
+                  : Icon(
+                      Icons.refresh_rounded,
+                      size: 18,
+                      color: theme.onSurface,
+                    ),
+            ),
+          ),
+        ),
+      );
+    });
+  }
+
+  Widget _buildCompactRefreshButton(ColorScheme theme) {
+    return Obx(() {
+      final refreshing = Get.isRegistered<SourceController>() &&
+          sourceController.isRefreshingRepos.value;
+      return IconButton(
+        icon: refreshing
+            ? SizedBox(
+                width: 17,
+                height: 17,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: theme.primary,
+                ),
+              )
+            : Icon(Icons.refresh_rounded, color: theme.primary, size: 20),
+        onPressed: refreshing ? null : _handleRefreshRepos,
+        tooltip: refreshing
+            ? 'Refreshing repositories…'
+            : 'Refresh repositories & check for updates',
+        style: IconButton.styleFrom(
+          padding: const EdgeInsets.all(6),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      );
+    });
   }
 
   @override
@@ -102,6 +185,7 @@ class _ExtensionScreenState extends State<ExtensionScreen>
               title: context.l10n.extensions,
               subtitle: context.l10n.managePluginsSources,
               actions: [
+                _buildDesktopRefreshButton(theme),
                 HeaderActionButton(
                   icon: Icons.fact_check_outlined,
                   onTap: () => navigate(() => const ExtensionCheckerPage()),
@@ -130,6 +214,8 @@ class _ExtensionScreenState extends State<ExtensionScreen>
             action: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                _buildCompactRefreshButton(theme),
+                const SizedBox(width: 4),
                 IconButton(
                   icon: Icon(Icons.fact_check_outlined,
                       color: theme.primary, size: 20),
@@ -210,6 +296,7 @@ class _ExtensionScreenState extends State<ExtensionScreen>
                   title: context.l10n.extensions,
                   subtitle: context.l10n.managePluginsSources,
                   actions: [
+                    _buildDesktopRefreshButton(theme),
                     HeaderActionButton(
                       icon: Icons.fact_check_outlined,
                       onTap: () =>

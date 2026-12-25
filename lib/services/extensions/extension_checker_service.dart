@@ -7,12 +7,149 @@ import 'package:anymex/services/extensions/curated_lists_parser.dart';
 import 'package:anymex/services/extensions/extension_checker_models.dart';
 import 'package:anymex/services/extensions/extension_matcher_engine.dart';
 import 'package:anymex/services/koharu/koharu_settings_store.dart';
+import 'package:anymex/utils/extension_browser_url.dart';
 import 'package:anymex/utils/logger.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
+
+/// Normalizes a candidate site URL to a clean origin (`scheme://host[:port]`)
+/// matching Keiyoushi `CustomUrlPreferences` expectations.
+String? normalizeBaseUrlOrigin(String? rawUrl) {
+  final normalized = normalizeExtensionBrowserUrl(rawUrl);
+  if (normalized == null) return null;
+  final uri = Uri.tryParse(normalized);
+  if (uri == null || uri.host.isEmpty) return null;
+  final scheme = uri.scheme.toLowerCase();
+  final defaultPort = scheme == 'https' ? 443 : 80;
+  final portStr =
+      (uri.hasPort && uri.port != defaultPort) ? ':${uri.port}' : '';
+  return '$scheme://${uri.host}$portStr';
+}
+
+/// Returns unique active candidate origins for [entry], ranked so domains
+/// sharing the extension's rotating stem (e.g. `001.blacktoon573.com` for
+/// `blacktoon426.com`) appear before generic link hubs (e.g. `blackurls.com`).
+List<({String label, String url})> rankCandidateSiteUrlsForExtension({
+  required String? currentBaseUrl,
+  required CuratedSiteEntry entry,
+}) {
+  final currentInfo = parseHostInfo(currentBaseUrl);
+  final seen = <String>{};
+  final rawCandidates = <({String label, String url, bool isPrimary})>[];
+
+  void addCandidate(String label, String rawUrl, {required bool isPrimary}) {
+    final origin = normalizeBaseUrlOrigin(rawUrl);
+    if (origin == null) return;
+    final key = origin.toLowerCase();
+    if (!seen.add(key)) return;
+    rawCandidates.add((label: label, url: origin, isPrimary: isPrimary));
+  }
+
+  addCandidate('Primary', entry.primaryUrl, isPrimary: true);
+  for (final mirror in entry.activeMirrors) {
+    addCandidate(
+      mirror.label.trim().isNotEmpty ? mirror.label.trim() : 'Mirror',
+      mirror.url,
+      isPrimary: false,
+    );
+  }
+
+  int score(({String label, String url, bool isPrimary}) item) {
+    final info = parseHostInfo(item.url);
+    if (currentInfo != null && info != null) {
+      if (currentInfo.rotatingStem != null &&
+          info.rotatingStem != null &&
+          currentInfo.rotatingStem == info.rotatingStem) {
+        return 0;
+      }
+      if (currentInfo.rotatingStem != null &&
+          info.sld.contains(currentInfo.rotatingStem!)) {
+        return 1;
+      }
+      if (currentInfo.sld == info.sld) {
+        return 2;
+      }
+    }
+    return item.isPrimary ? 3 : 4;
+  }
+
+  final indexed = rawCandidates.asMap().entries.toList(growable: false);
+  indexed.sort((a, b) {
+    final s = score(a.value).compareTo(score(b.value));
+    return s != 0 ? s : a.key.compareTo(b.key);
+  });
+
+  return indexed
+      .map((e) => (label: e.value.label, url: e.value.url))
+      .toList(growable: false);
+}
+
+/// Locates an extension's editable base-URL preference (such as Keiyoushi's
+/// `overrideBaseUrl` "Custom Base URL") or a matching mirror list preference.
+({SourcePreference pref, dynamic valueToSave})? resolveUrlPreferenceUpdate(
+  List<SourcePreference> prefs,
+  String targetUrl,
+) {
+  final normalizedTarget = normalizeBaseUrlOrigin(targetUrl);
+  if (normalizedTarget == null) return null;
+  final targetHost = Uri.tryParse(normalizedTarget)?.host.toLowerCase() ?? '';
+
+  // 1. Prefer exact Keiyoushi / standard overrideBaseUrl text preference.
+  for (final pref in prefs) {
+    if ((pref.type ?? '').toLowerCase() != 'text') continue;
+    final key = (pref.key ?? '').trim().toLowerCase();
+    if (key == 'overridebaseurl' ||
+        key == 'override_base_url' ||
+        key == 'base_url' ||
+        key == 'baseurl' ||
+        key == 'custom_base_url' ||
+        key == 'pref_base_url') {
+      return (pref: pref, valueToSave: normalizedTarget);
+    }
+  }
+
+  // 2. Fallback to any EditTextPreference whose key or title mentions base URL / domain.
+  for (final pref in prefs) {
+    if ((pref.type ?? '').toLowerCase() != 'text') continue;
+    final key = (pref.key ?? '').trim().toLowerCase();
+    final title =
+        (pref.editTextPreference?.title ?? pref.title ?? '').toLowerCase();
+    if (key.contains('baseurl') ||
+        key.contains('base_url') ||
+        key.contains('domain') ||
+        title.contains('base url') ||
+        title.contains('custom url') ||
+        title.contains('domain') ||
+        title.contains('mirror url')) {
+      return (pref: pref, valueToSave: normalizedTarget);
+    }
+  }
+
+  // 3. Fallback to a ListPreference (e.g. preferred_mirror) that contains targetHost.
+  if (targetHost.isNotEmpty) {
+    for (final pref in prefs) {
+      if ((pref.type ?? '').toLowerCase() != 'list') continue;
+      final lp = pref.listPreference;
+      if (lp == null) continue;
+      final entries = lp.entries ?? const <String>[];
+      final entryValues = lp.entryValues ?? const <String>[];
+      for (var i = 0; i < entries.length; i++) {
+        final entryText = entries[i].toLowerCase();
+        final entryVal =
+            i < entryValues.length ? entryValues[i] : entries[i];
+        if (entryText.contains(targetHost) ||
+            entryVal.toLowerCase().contains(targetHost)) {
+          return (pref: pref, valueToSave: entryVal);
+        }
+      }
+    }
+  }
+
+  return null;
+}
 
 class ExtensionCheckerController extends GetxController {
   static ExtensionCheckerController get to {
@@ -357,6 +494,63 @@ class ExtensionCheckerController extends GetxController {
     } catch (e) {
       Logger.e('ExtensionChecker: update failed for ${record.name}: $e');
       errorSnackBar('Failed to update ${record.name}: $e');
+      return false;
+    } finally {
+      busyExtensionKeys.remove(record.stableKey);
+    }
+  }
+
+  Future<bool> syncExtensionUrl(
+    MatchedExtensionRecord record,
+    String targetUrl,
+  ) async {
+    final target = record.installedSource;
+    if (target == null) return false;
+    final normalizedTarget = normalizeBaseUrlOrigin(targetUrl);
+    if (normalizedTarget == null) {
+      errorSnackBar('Invalid URL: $targetUrl');
+      return false;
+    }
+    if (busyExtensionKeys.contains(record.stableKey)) return false;
+    busyExtensionKeys.add(record.stableKey);
+    final oldHost =
+        Uri.tryParse(record.baseUrl ?? '')?.host ?? (record.baseUrl ?? '?');
+    final newHost = Uri.tryParse(normalizedTarget)?.host ?? normalizedTarget;
+    try {
+      final prefs = await target.methods.getPreference();
+      final resolved = resolveUrlPreferenceUpdate(prefs, normalizedTarget);
+      if (resolved == null) {
+        errorSnackBar(
+          '${record.name} does not expose a Custom Base URL setting — check for a repo update instead.',
+        );
+        return false;
+      }
+
+      final saved =
+          await target.methods.setPreference(resolved.pref, resolved.valueToSave);
+      if (!saved) {
+        errorSnackBar('Failed to save URL for ${record.name}');
+        return false;
+      }
+
+      await sourceController.syncSourceBaseUrl(target, reloadJar: true);
+      _rebuildReportAfterAction(
+        trigger: 'url_sync',
+        actionChanges: [
+          HistoryChangeItem(
+            kind: 'ext_url_updated',
+            title: 'Updated URL: ${record.name}',
+            detail: '$oldHost → $newHost',
+            url: normalizedTarget,
+            sourceId: record.curatedSourceId?.id,
+          ),
+        ],
+      );
+      snackBar('Updated ${record.name} URL to $newHost');
+      return true;
+    } catch (e) {
+      Logger.e('ExtensionChecker: URL sync failed for ${record.name}: $e');
+      errorSnackBar('Failed to update URL for ${record.name}: $e');
       return false;
     } finally {
       busyExtensionKeys.remove(record.stableKey);

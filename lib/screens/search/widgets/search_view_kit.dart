@@ -467,8 +467,9 @@ SourceSearchErrorInfo classifySourceSearchError(Object error) {
   // 6. Unreachable / dead upstream hosts & endpoints
   if (lower.contains('nodename nor servname') ||
       lower.contains('unknownhost') ||
-      lower.contains('failed host lookup')) {
-    final hostMatch = RegExp(r'^([a-zA-Z0-9.-]+\.[a-zA-Z]{2,}):').firstMatch(cleaned);
+      lower.contains('failed host lookup') ||
+      RegExp(r'^[a-z0-9-]+(\.[a-z0-9-]+)+$').hasMatch(lower)) {
+    final hostMatch = RegExp(r'^([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::|$)').firstMatch(cleaned);
     final msg = hostMatch != null
         ? 'Site domain unreachable (${hostMatch.group(1)})'
         : 'Site domain unreachable';
@@ -499,6 +500,7 @@ SourceSearchErrorInfo classifySourceSearchError(Object error) {
   }
   if (lower.contains('sslhandshake') ||
       lower.contains('certpathvalidator') ||
+      lower.contains('not verified') ||
       lower.contains('connection refused') ||
       lower.contains('failed to connect')) {
     return SourceSearchErrorInfo(
@@ -622,7 +624,8 @@ class _SourceSearchCarouselState extends State<SourceSearchCarousel> {
         widget.onVerify != null &&
         (widget.source.baseUrl?.trim().isNotEmpty ?? false);
     final canOpenSettings =
-        errorInfo?.kind == SourceSearchErrorKind.unconfigured &&
+        (errorInfo?.kind == SourceSearchErrorKind.unconfigured ||
+                errorInfo?.kind == SourceSearchErrorKind.offline) &&
             widget.onOpenSettings != null;
 
     return Column(

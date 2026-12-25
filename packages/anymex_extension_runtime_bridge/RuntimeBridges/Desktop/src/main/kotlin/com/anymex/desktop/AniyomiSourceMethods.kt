@@ -108,6 +108,68 @@ object AniyomiSourceMethods {
     @Volatile
     private var lastExtensionsFolderPath: String? = null
     private val loadedSourceIdsByJar = ConcurrentHashMap<String, Set<String>>()
+    private val jarPathBySourceId = ConcurrentHashMap<String, String>()
+
+    private fun currentBaseUrlFor(source: Any?): String? {
+        return try {
+            when (source) {
+                is HttpSource -> source.baseUrl
+                is AnimeHttpSource -> source.baseUrl
+                else -> null
+            }?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun isUrlAffectingPreferenceKey(key: String): Boolean {
+        val lower = key.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return lower.contains("url") ||
+            lower.contains("domain") ||
+            lower.contains("mirror") ||
+            lower.contains("host") ||
+            lower.contains("server") ||
+            lower.contains("endpoint") ||
+            lower.contains("site")
+    }
+
+    fun getSourceBaseUrl(sourceId: String, isAnime: Any?): String {
+        val anime = when (isAnime) {
+            is Boolean -> isAnime
+            is String -> isAnime.toBoolean()
+            else -> false
+        }
+        awaitActiveLoadIfNeeded()
+        val source: Any? = if (anime) {
+            DesktopExtensionLoader.loadedAnimeSources[sourceId]
+        } else {
+            DesktopExtensionLoader.loadedMangaSources[sourceId]
+        }
+        return gson.toJson(mapOf("baseUrl" to (currentBaseUrlFor(source) ?: "")))
+    }
+
+    fun refreshSourceBaseUrl(sourceId: String, isAnime: Any?): String {
+        val anime = when (isAnime) {
+            is Boolean -> isAnime
+            is String -> isAnime.toBoolean()
+            else -> false
+        }
+        awaitActiveLoadIfNeeded()
+        val jarPath = jarPathBySourceId[sourceId]
+        if (!jarPath.isNullOrBlank()) {
+            val jarFile = java.io.File(jarPath)
+            if (jarFile.exists() && jarFile.isFile) {
+                reloadExtensionJar(jarPath)
+            }
+        }
+        val source: Any? = if (anime) {
+            DesktopExtensionLoader.loadedAnimeSources[sourceId]
+        } else {
+            DesktopExtensionLoader.loadedMangaSources[sourceId]
+        }
+        return gson.toJson(mapOf("baseUrl" to (currentBaseUrlFor(source) ?: "")))
+    }
 
     private fun awaitActiveLoadIfNeeded() {
         val latch = activeLoadLatch ?: return
@@ -290,7 +352,11 @@ object AniyomiSourceMethods {
                         return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getPopularAnime(page)
-                val map = mapOf("list" to result.animes.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage)
+                val map = mutableMapOf<String, Any?>(
+                    "list" to result.animes.map { it.toDetailsMap() },
+                    "hasNextPage" to result.hasNextPage,
+                )
+                currentBaseUrlFor(source)?.let { map["baseUrl"] = it }
                 gson.toJson(map)
             } else {
                 val source = DesktopExtensionLoader.loadedMangaSources[className] as? CatalogueSource
@@ -299,17 +365,32 @@ object AniyomiSourceMethods {
                         return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getPopularManga(page)
-                val map = mapOf("list" to result.mangas.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage)
+                val map = mutableMapOf<String, Any?>(
+                    "list" to result.mangas.map { it.toDetailsMap() },
+                    "hasNextPage" to result.hasNextPage,
+                )
+                currentBaseUrlFor(source)?.let { map["baseUrl"] = it }
                 gson.toJson(map)
             }
         } catch (e: Exception) {
+            val source: Any? = if (anime) DesktopExtensionLoader.loadedAnimeSources[className] else DesktopExtensionLoader.loadedMangaSources[className]
+            val liveUrl = currentBaseUrlFor(source)
             if (isRawSpaEmptyPagiError(e)) {
                 System.err.println("[INFO] fetchPopular for rawspa source '$className' returned empty pagi without button; returning empty list")
-                return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false))
+                return gson.toJson(buildMap<String, Any?> {
+                    put("list", emptyList<Any>())
+                    put("hasNextPage", false)
+                    if (liveUrl != null) put("baseUrl", liveUrl)
+                })
             }
             System.err.println("[ERROR] fetchPopular failed for source '$className' (page $page, isAnime: $anime): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
-            gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to (e.message ?: e.javaClass.simpleName)))
+            gson.toJson(buildMap<String, Any?> {
+                put("list", emptyList<Any>())
+                put("hasNextPage", false)
+                put("error", e.message ?: e.javaClass.simpleName)
+                if (liveUrl != null) put("baseUrl", liveUrl)
+            })
         }
     }
 
@@ -329,7 +410,11 @@ object AniyomiSourceMethods {
                         return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getLatestUpdates(page)
-                gson.toJson(mapOf("list" to result.animes.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
+                gson.toJson(buildMap<String, Any?> {
+                    put("list", result.animes.map { it.toDetailsMap() })
+                    put("hasNextPage", result.hasNextPage)
+                    currentBaseUrlFor(source)?.let { put("baseUrl", it) }
+                })
             } else {
                 val source = DesktopExtensionLoader.loadedMangaSources[className] as? CatalogueSource
                     ?: run {
@@ -337,16 +422,31 @@ object AniyomiSourceMethods {
                         return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to "Source not loaded: $className"))
                     }
                 val result = source.getLatestUpdates(page)
-                gson.toJson(mapOf("list" to result.mangas.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
+                gson.toJson(buildMap<String, Any?> {
+                    put("list", result.mangas.map { it.toDetailsMap() })
+                    put("hasNextPage", result.hasNextPage)
+                    currentBaseUrlFor(source)?.let { put("baseUrl", it) }
+                })
             }
         } catch (e: Exception) {
+            val source: Any? = if (anime) DesktopExtensionLoader.loadedAnimeSources[className] else DesktopExtensionLoader.loadedMangaSources[className]
+            val liveUrl = currentBaseUrlFor(source)
             if (isRawSpaEmptyPagiError(e)) {
                 System.err.println("[INFO] fetchLatestUpdates for rawspa source '$className' returned empty pagi without button; returning empty list")
-                return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false))
+                return gson.toJson(buildMap<String, Any?> {
+                    put("list", emptyList<Any>())
+                    put("hasNextPage", false)
+                    if (liveUrl != null) put("baseUrl", liveUrl)
+                })
             }
             System.err.println("[ERROR] fetchLatestUpdates failed for source '$className' (page $page, isAnime: $anime): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
-            gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to (e.message ?: e.javaClass.simpleName)))
+            gson.toJson(buildMap<String, Any?> {
+                put("list", emptyList<Any>())
+                put("hasNextPage", false)
+                put("error", e.message ?: e.javaClass.simpleName)
+                if (liveUrl != null) put("baseUrl", liveUrl)
+            })
         }
     }
 
@@ -375,7 +475,11 @@ object AniyomiSourceMethods {
                     applyAnimeFilters(filters, filtersJson)
                 }
                 val result = source.getSearchAnime(page, query, filters)
-                gson.toJson(mapOf("list" to result.animes.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
+                gson.toJson(buildMap<String, Any?> {
+                    put("list", result.animes.map { it.toDetailsMap() })
+                    put("hasNextPage", result.hasNextPage)
+                    currentBaseUrlFor(source)?.let { put("baseUrl", it) }
+                })
             } else {
                 val source = DesktopExtensionLoader.loadedMangaSources[className] as? CatalogueSource
                     ?: run {
@@ -392,16 +496,31 @@ object AniyomiSourceMethods {
                     applyMangaFilters(filters, filtersJson)
                 }
                 val result = source.getSearchManga(page, query, filters)
-                gson.toJson(mapOf("list" to result.mangas.map { it.toDetailsMap() }, "hasNextPage" to result.hasNextPage))
+                gson.toJson(buildMap<String, Any?> {
+                    put("list", result.mangas.map { it.toDetailsMap() })
+                    put("hasNextPage", result.hasNextPage)
+                    currentBaseUrlFor(source)?.let { put("baseUrl", it) }
+                })
             }
         } catch (e: Exception) {
+            val source: Any? = if (anime) DesktopExtensionLoader.loadedAnimeSources[className] else DesktopExtensionLoader.loadedMangaSources[className]
+            val liveUrl = currentBaseUrlFor(source)
             if (isRawSpaEmptyPagiError(e)) {
                 System.err.println("[INFO] search for rawspa source '$className' (query '$query') returned empty pagi without button; returning empty list")
-                return gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false))
+                return gson.toJson(buildMap<String, Any?> {
+                    put("list", emptyList<Any>())
+                    put("hasNextPage", false)
+                    if (liveUrl != null) put("baseUrl", liveUrl)
+                })
             }
             System.err.println("[ERROR] search failed for source '$className' (query '$query', page $page, isAnime: $anime): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
-            gson.toJson(mapOf("list" to emptyList<Any>(), "hasNextPage" to false, "error" to (e.message ?: e.javaClass.simpleName)))
+            gson.toJson(buildMap<String, Any?> {
+                put("list", emptyList<Any>())
+                put("hasNextPage", false)
+                put("error", e.message ?: e.javaClass.simpleName)
+                if (liveUrl != null) put("baseUrl", liveUrl)
+            })
         }
     }
 
@@ -566,6 +685,7 @@ object AniyomiSourceMethods {
                 }
                 map.putAll(details!!.toDetailsMap())
                 map["episodes"] = episodes.map { it.toDetailsMap() }
+                currentBaseUrlFor(source)?.let { map["baseUrl"] = it }
             } else {
                 val source = DesktopExtensionLoader.loadedMangaSources[className]
                     ?: run {
@@ -626,12 +746,18 @@ object AniyomiSourceMethods {
                     persistMemosAsync()
                 }
                 map["episodes"] = chapters!!.map { it.toDetailsMap() }
+                currentBaseUrlFor(source)?.let { map["baseUrl"] = it }
             }
             gson.toJson(map)
         } catch (e: Exception) {
+            val source: Any? = if (anime) DesktopExtensionLoader.loadedAnimeSources[className] else DesktopExtensionLoader.loadedMangaSources[className]
+            val liveUrl = currentBaseUrlFor(source)
             System.err.println("[ERROR] fetchDetails failed for source '$className' (url '$url'): ${e.javaClass.simpleName}: ${e.message}")
             e.printStackTrace()
-            gson.toJson(mapOf("error" to (e.message ?: e.javaClass.simpleName)))
+            gson.toJson(buildMap<String, Any?> {
+                put("error", e.message ?: e.javaClass.simpleName)
+                if (liveUrl != null) put("baseUrl", liveUrl)
+            })
         }
     }
 
@@ -1267,6 +1393,39 @@ object AniyomiSourceMethods {
         } catch (e: Exception) { return "failure" }
     }
 
+    fun savePreferenceWithMeta(sourceId: String, key: String, value: Any?, isAnime: Any?): String {
+        val anime = when (isAnime) {
+            is Boolean -> isAnime
+            is String -> isAnime.toBoolean()
+            else -> false
+        }
+        val status = savePreference(sourceId, key, value, anime)
+        val ok = status == "success"
+        if (ok && isUrlAffectingPreferenceKey(key)) {
+            val jarPath = jarPathBySourceId[sourceId]
+            if (!jarPath.isNullOrBlank()) {
+                val jarFile = java.io.File(jarPath)
+                if (jarFile.exists() && jarFile.isFile) {
+                    try {
+                        reloadExtensionJar(jarPath)
+                    } catch (e: Throwable) {
+                        System.err.println("[WARN] Reloading JAR after URL preference '$key' change failed for $sourceId: ${e.message}")
+                    }
+                }
+            }
+        }
+        val source: Any? = if (anime) {
+            DesktopExtensionLoader.loadedAnimeSources[sourceId]
+        } else {
+            DesktopExtensionLoader.loadedMangaSources[sourceId]
+        }
+        val liveBaseUrl = currentBaseUrlFor(source)
+        return gson.toJson(buildMap<String, Any?> {
+            put("success", ok)
+            if (liveBaseUrl != null) put("baseUrl", liveBaseUrl)
+        })
+    }
+
     val classLoaders = ConcurrentHashMap<String, java.net.URLClassLoader>()
 
     private fun isAssignableByClassName(clazz: Class<*>, targetNames: List<String>): Boolean {
@@ -1399,6 +1558,7 @@ object AniyomiSourceMethods {
                 val idStr = instance.id.toString()
                 jsonArray.add(extObj)
                 DesktopExtensionLoader.loadedAnimeSources[idStr] = instance
+                if (jarFile != null) jarPathBySourceId[idStr] = jarFile.absolutePath
                 val oldLoader = classLoaders.put(idStr, classLoader)
                 if (oldLoader != null && oldLoader !== classLoader) {
                     supersededLoaders?.add(oldLoader)
@@ -1434,6 +1594,7 @@ object AniyomiSourceMethods {
                         val idStr = src.id.toString()
                         jsonArray.add(extObj)
                         DesktopExtensionLoader.loadedAnimeSources[idStr] = src
+                        if (jarFile != null) jarPathBySourceId[idStr] = jarFile.absolutePath
                         val oldLoader = classLoaders.put(idStr, classLoader)
                         if (oldLoader != null && oldLoader !== classLoader) {
                             supersededLoaders?.add(oldLoader)
@@ -1472,6 +1633,7 @@ object AniyomiSourceMethods {
                 val idStr = instance.id.toString()
                 jsonArray.add(extObj)
                 DesktopExtensionLoader.loadedMangaSources[idStr] = instance
+                if (jarFile != null) jarPathBySourceId[idStr] = jarFile.absolutePath
                 val oldLoader = classLoaders.put(idStr, classLoader)
                 if (oldLoader != null && oldLoader !== classLoader) {
                     supersededLoaders?.add(oldLoader)
@@ -1508,6 +1670,7 @@ object AniyomiSourceMethods {
                         val idStr = src.id.toString()
                         jsonArray.add(extObj)
                         DesktopExtensionLoader.loadedMangaSources[idStr] = src
+                        if (jarFile != null) jarPathBySourceId[idStr] = jarFile.absolutePath
                         val oldLoader = classLoaders.put(idStr, classLoader)
                         if (oldLoader != null && oldLoader !== classLoader) {
                             supersededLoaders?.add(oldLoader)
@@ -1686,6 +1849,7 @@ object AniyomiSourceMethods {
                         DesktopExtensionLoader.loadedAnimeSources.remove(staleId)
                         DesktopExtensionLoader.loadedMangaSources.remove(staleId)
                         sourcePreferences.remove(staleId)
+                        jarPathBySourceId.remove(staleId)
                         classLoaders.remove(staleId)?.let { supersededLoaders.add(it) }
                     }
                 }
@@ -1880,6 +2044,7 @@ object AniyomiSourceMethods {
         DesktopExtensionLoader.loadedAnimeSources.remove(sourceId)
         DesktopExtensionLoader.loadedMangaSources.remove(sourceId)
         sourcePreferences.remove(sourceId)
+        jarPathBySourceId.remove(sourceId)
         try {
             classLoaders.remove(sourceId)?.close()
             System.err.println("Successfully closed ClassLoader and unloaded extension: $sourceId")

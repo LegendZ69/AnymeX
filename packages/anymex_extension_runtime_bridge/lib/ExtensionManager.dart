@@ -324,37 +324,141 @@ class ExtensionManager extends GetxController {
     }
   }
 
-  Future<void> refreshExtensions({bool refreshAvailableSource = false}) async {
-    if (!refreshAvailableSource) {
+  Future<void> refreshExtensions({
+    bool refreshAvailableSource = false,
+    bool refreshInstalledSource = false,
+  }) async {
+    if (!refreshAvailableSource && !refreshInstalledSource) {
       _refreshAllAggregatedLists();
       return;
     }
 
     const batchSize = 3;
-    final list = managers.toList();
+    final list =
+        managers.where((m) => isManagerEnabled(m.id)).toList(growable: false);
     for (var i = 0; i < list.length; i += batchSize) {
       final batch = list.skip(i).take(batchSize).toList();
-      final futures = <Future>[];
+      final futures = <Future<void>>[];
       for (final manager in batch) {
-        if (manager.supportsAnime) {
-          futures.add(
-            manager.fetchAnimeExtensions().then((_) => manager.markRepoFetched(ItemType.anime)),
-          );
+        if (refreshInstalledSource) {
+          if (manager.supportsAnime) {
+            futures.add(
+              manager.fetchInstalledAnimeExtensions().catchError((Object e) {
+                Logger.log(
+                  'Error refreshing installed anime extensions for ${manager.id}: $e',
+                );
+              }),
+            );
+          }
+          if (manager.supportsManga) {
+            futures.add(
+              manager.fetchInstalledMangaExtensions().catchError((Object e) {
+                Logger.log(
+                  'Error refreshing installed manga extensions for ${manager.id}: $e',
+                );
+              }),
+            );
+          }
+          if (manager.supportsNovel) {
+            futures.add(
+              manager.fetchInstalledNovelExtensions().catchError((Object e) {
+                Logger.log(
+                  'Error refreshing installed novel extensions for ${manager.id}: $e',
+                );
+              }),
+            );
+          }
         }
-        if (manager.supportsManga) {
-          futures.add(
-            manager.fetchMangaExtensions().then((_) => manager.markRepoFetched(ItemType.manga)),
-          );
-        }
-        if (manager.supportsNovel) {
-          futures.add(
-            manager.fetchNovelExtensions().then((_) => manager.markRepoFetched(ItemType.novel)),
-          );
+        if (refreshAvailableSource) {
+          if (manager.supportsAnime) {
+            futures.add(
+              manager
+                  .fetchAnimeExtensions()
+                  .then((_) => manager.markRepoFetched(ItemType.anime))
+                  .catchError((Object e) {
+                Logger.log(
+                  'Error refreshing anime repos for ${manager.id}: $e',
+                );
+              }),
+            );
+          }
+          if (manager.supportsManga) {
+            futures.add(
+              manager
+                  .fetchMangaExtensions()
+                  .then((_) => manager.markRepoFetched(ItemType.manga))
+                  .catchError((Object e) {
+                Logger.log(
+                  'Error refreshing manga repos for ${manager.id}: $e',
+                );
+              }),
+            );
+          }
+          if (manager.supportsNovel) {
+            futures.add(
+              manager
+                  .fetchNovelExtensions()
+                  .then((_) => manager.markRepoFetched(ItemType.novel))
+                  .catchError((Object e) {
+                Logger.log(
+                  'Error refreshing novel repos for ${manager.id}: $e',
+                );
+              }),
+            );
+          }
         }
       }
       await Future.wait(futures);
     }
     _refreshAllAggregatedLists();
+  }
+
+  /// Propagates a live [baseUrl] update (from Custom Base URL settings or
+  /// dynamic domain resolution) across both the owning manager and the
+  /// aggregated installed extension lists so UI and cookie sync stay current.
+  bool updateInstalledSourceBaseUrl(Source source, String newBaseUrl) {
+    final trimmedUrl = newBaseUrl.trim();
+    final sourceId = source.id?.trim() ?? '';
+    final type = source.itemType;
+    if (trimmedUrl.isEmpty || sourceId.isEmpty || type == null) return false;
+
+    bool changed = false;
+    if ((source.baseUrl?.trim() ?? '') != trimmedUrl) {
+      source.baseUrl = trimmedUrl;
+      changed = true;
+    }
+
+    final manager = getSourceManager(source);
+    if (manager.updateInstalledSourceBaseUrl(sourceId, type, trimmedUrl)) {
+      changed = true;
+    }
+
+    final aggregated = switch (type) {
+      ItemType.anime => installedAnimeExtensions,
+      ItemType.manga => installedMangaExtensions,
+      ItemType.novel => installedNovelExtensions,
+    };
+    bool aggChanged = false;
+    for (final s in aggregated) {
+      if ((s.id?.trim() ?? '') == sourceId &&
+          (s.baseUrl?.trim() ?? '') != trimmedUrl) {
+        s.baseUrl = trimmedUrl;
+        aggChanged = true;
+      }
+      if (s is ASource && s.langs != null) {
+        for (final sub in s.langs!) {
+          if ((sub.id?.trim() ?? '') == sourceId &&
+              (sub.baseUrl?.trim() ?? '') != trimmedUrl) {
+            sub.baseUrl = trimmedUrl;
+            aggChanged = true;
+          }
+        }
+      }
+    }
+    if (changed || aggChanged) {
+      aggregated.refresh();
+    }
+    return changed || aggChanged;
   }
 
   Future<void> refreshManagerType(

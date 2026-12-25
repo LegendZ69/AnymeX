@@ -149,6 +149,16 @@ object DesktopExtensionLoader {
                 val jarPath = getSafeString("jarPath")
                 AniyomiSourceMethods.reloadExtensionJar(jarPath)
             }
+            "getSourceBaseUrl" -> {
+                val sourceId = getSafeString("sourceId")
+                val isAnime = getSafeBoolean("isAnime", false)
+                AniyomiSourceMethods.getSourceBaseUrl(sourceId, isAnime)
+            }
+            "refreshSourceBaseUrl" -> {
+                val sourceId = getSafeString("sourceId")
+                val isAnime = getSafeBoolean("isAnime", false)
+                AniyomiSourceMethods.refreshSourceBaseUrl(sourceId, isAnime)
+            }
             "getPopular" -> {
                 val sourceId = getSafeString("sourceId")
                 val page = getSafeInt("page", 1)
@@ -262,8 +272,7 @@ object DesktopExtensionLoader {
                 } else {
                     value.toString()
                 }
-                val result = AniyomiSourceMethods.savePreference(sourceId, key, actualValue, isAnime)
-                if (result == "success") "true" else "false"
+                AniyomiSourceMethods.savePreferenceWithMeta(sourceId, key, actualValue, isAnime)
             }
             "csLoadExtensions" -> {
                 val path = getSafeString("folderPath")
