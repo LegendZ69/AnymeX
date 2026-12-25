@@ -440,6 +440,7 @@ class EpisodeSection extends StatelessWidget {
                 isManga: false,
                 isNovel: false,
                 mediaId: media.id.toString(),
+                posterUrl: media.poster,
               );
             },
           ),

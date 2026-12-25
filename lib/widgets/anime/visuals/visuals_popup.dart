@@ -2,7 +2,10 @@ import 'package:anymex/l10n/l10n_extension.dart';
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:anymex/screens/settings/misc/sauce_finder_view.dart';
+import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/logger.dart';
+import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/liquid_glass.dart';
@@ -424,10 +427,29 @@ class _VisualsPopupState extends State<VisualsPopup> {
                         ),
                       ),
                     if (currentImage != null)
-                      _buildCircleButton(
-                        memberId: 'visuals_download',
-                        icon: Icons.download_rounded,
-                        onTap: () => _saveImage(currentImage),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _buildCircleButton(
+                            memberId: 'visuals_image_search',
+                            icon: Icons.image_search_rounded,
+                            onTap: () => navigate(
+                              () => SauceFinderView(
+                                initialImageUrl: currentImage,
+                                seriesTitle: widget.animeTitle,
+                                initialMediaType: widget.isAnime
+                                    ? ItemType.anime
+                                    : ItemType.manga,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          _buildCircleButton(
+                            memberId: 'visuals_download',
+                            icon: Icons.download_rounded,
+                            onTap: () => _saveImage(currentImage),
+                          ),
+                        ],
                       ),
                   ],
                 ),

@@ -1,5 +1,7 @@
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'dart:io';
+import 'package:anymex/screens/settings/misc/sauce_finder_view.dart';
+import 'package:anymex/utils/function.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:flutter/material.dart';
@@ -252,6 +254,15 @@ class _FullscreenImageViewerState extends State<AnymeXFullscreenImageViewer> {
                   ),
                   Row(
                     children: [
+                      _buildCircleButton(
+                        icon: Icons.image_search_rounded,
+                        onTap: () => navigate(
+                          () => SauceFinderView(
+                            initialImageUrl: widget.imageUrl,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
                       _buildCircleButton(
                         icon: Icons.share_rounded,
                         onTap: () => _shareImage(widget.imageUrl),

@@ -8,8 +8,11 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/manga/controller/reader_controller.dart';
+import 'package:anymex/screens/settings/misc/sauce_finder_view.dart';
 import 'package:anymex/utils/extension_utils.dart';
+import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 
@@ -81,8 +84,10 @@ class _ReaderPageActionsSheet extends StatelessWidget {
                 ),
           ),
           const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          Wrap(
+            alignment: WrapAlignment.center,
+            spacing: 10,
+            runSpacing: 10,
             children: [
               _ActionButton(
                 icon: Icons.save_alt_rounded,
@@ -103,6 +108,11 @@ class _ReaderPageActionsSheet extends StatelessWidget {
                 icon: Icons.translate_rounded,
                 label: 'Koharu',
                 onTap: () => _sendToKoharu(context),
+              ),
+              _ActionButton(
+                icon: Icons.image_search_rounded,
+                label: 'Image Search',
+                onTap: () => _imageSearchPage(context),
               ),
             ],
           ),
@@ -144,6 +154,20 @@ class _ReaderPageActionsSheet extends StatelessWidget {
       mediaId: mediaId,
       imageBytes: bytes,
       pageLabel: pageLabel,
+    );
+  }
+
+  Future<void> _imageSearchPage(BuildContext context) async {
+    Navigator.pop(context);
+    final bytes = await _fetchImageBytes();
+    navigate(
+      () => SauceFinderView(
+        initialImageBytes: bytes,
+        initialImageUrl: pageUrl,
+        initialImageHeaders: headers,
+        seriesTitle: mangaTitle,
+        initialMediaType: ItemType.manga,
+      ),
     );
   }
 

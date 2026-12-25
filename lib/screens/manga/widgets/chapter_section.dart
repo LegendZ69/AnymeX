@@ -229,6 +229,7 @@ class ChapterSection extends StatelessWidget {
                 isManga: !isNovel,
                 isNovel: isNovel,
                 mediaId: media.id.toString(),
+                posterUrl: media.poster,
               );
             },
           ),

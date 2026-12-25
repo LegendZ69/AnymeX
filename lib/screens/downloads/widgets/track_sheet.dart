@@ -8,6 +8,7 @@ import 'package:anymex/models/Anilist/anilist_media_user.dart';
 import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/anime/widgets/list_editor.dart';
 import 'package:anymex/screens/downloads/model/download_models.dart';
+import 'package:anymex/screens/settings/misc/sauce_finder_view.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_accounts.dart';
 import 'package:anymex/screens/downloads/controller/download_controller.dart';
 import 'package:anymex/utils/function.dart';
@@ -666,6 +667,24 @@ class _TrackSheetState extends State<_TrackSheet> {
                     color: theme.onSurface.withOpacity(0.4), fontSize: 13),
                 prefixIcon: Icon(Icons.search_rounded,
                     size: 20, color: theme.onSurface.withOpacity(0.5)),
+                suffixIcon: IconButton(
+                  tooltip: 'Image Search',
+                  icon: Icon(Icons.image_search_rounded,
+                      size: 19, color: theme.primary.withOpacity(0.85)),
+                  onPressed: () => navigate(
+                    () => SauceFinderView(
+                      initialImageUrl: widget.poster,
+                      seriesTitle: widget.title,
+                      initialMediaType:
+                          _isManga ? ItemType.manga : ItemType.anime,
+                      onTitleSelected: (title) {
+                        if (!mounted) return;
+                        _searchCtrl.text = title;
+                        _runSearch(tracker, title);
+                      },
+                    ),
+                  ),
+                ),
                 filled: true,
                 fillColor: theme.surfaceContainer.withOpacity(0.4),
                 isDense: true,

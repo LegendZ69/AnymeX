@@ -4,6 +4,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_bottomsheet.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/controllers/source/source_mapper.dart';
+import 'package:anymex/screens/settings/misc/sauce_finder_view.dart';
 import 'package:anymex/widgets/common/search_bar.dart';
 import 'package:anymex/widgets/helper/platform_builder.dart';
 import 'package:anymex/widgets/helper/tv_wrapper.dart';
@@ -26,12 +27,14 @@ class WrongTitleModal extends StatefulWidget {
     required this.isManga,
     this.isNovel = false,
     this.mediaId,
+    this.posterUrl,
   });
   final String initialText;
   final Function(DMedia) onTap;
   final bool isManga;
   final bool isNovel;
   final String? mediaId;
+  final String? posterUrl;
 
   @override
   State<WrongTitleModal> createState() => _WrongTitleModalState();
@@ -128,8 +131,8 @@ class _WrongTitleModalState extends State<WrongTitleModal> {
                     borderRadius: const BorderRadius.only(
                       topLeft: Radius.circular(5),
                       bottomLeft: Radius.circular(5),
-                      topRight: Radius.circular(22),
-                      bottomRight: Radius.circular(22),
+                      topRight: Radius.circular(5),
+                      bottomRight: Radius.circular(5),
                     ),
                     border: Border.all(
                       color: Theme.of(context)
@@ -157,6 +160,59 @@ class _WrongTitleModalState extends State<WrongTitleModal> {
                     tooltip: _isCardView
                         ? context.l10n.switchToListView
                         : context.l10n.switchToCardView,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Container(
+                  height: 48,
+                  width: 48,
+                  decoration: BoxDecoration(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerHighest
+                        .opaque(0.35),
+                    borderRadius: const BorderRadius.only(
+                      topLeft: Radius.circular(5),
+                      bottomLeft: Radius.circular(5),
+                      topRight: Radius.circular(22),
+                      bottomRight: Radius.circular(22),
+                    ),
+                    border: Border.all(
+                      color: Theme.of(context)
+                          .colorScheme
+                          .onSurface
+                          .opaque(0.08, iReallyMeanIt: true),
+                      width: 0.5,
+                    ),
+                  ),
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    onPressed: () => navigate(
+                      () => SauceFinderView(
+                        initialImageUrl: widget.posterUrl,
+                        seriesTitle: controller.text.trim().isNotEmpty
+                            ? controller.text.trim()
+                            : widget.initialText,
+                        initialMediaType: widget.isNovel
+                            ? ItemType.novel
+                            : (widget.isManga
+                                ? ItemType.manga
+                                : ItemType.anime),
+                        onTitleSelected: (title) {
+                          if (!mounted) return;
+                          controller.text = title;
+                          setState(() {
+                            searchFuture = performSearch();
+                          });
+                        },
+                      ),
+                    ),
+                    icon: Icon(
+                      Icons.image_search_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                      size: 20,
+                    ),
+                    tooltip: 'Image Search',
                   ),
                 ),
               ],
@@ -326,7 +382,10 @@ class _WrongTitleModalState extends State<WrongTitleModal> {
 
 Future<void> showWrongTitleModal(
     BuildContext context, String initialText, Function(DMedia) onTap,
-    {bool isManga = false, bool isNovel = false, String? mediaId}) {
+    {bool isManga = false,
+    bool isNovel = false,
+    String? mediaId,
+    String? posterUrl}) {
   final isDesktop = MediaQuery.sizeOf(context).width > 600;
 
   return AnymeXSheet.custom(
@@ -343,7 +402,8 @@ Future<void> showWrongTitleModal(
               onTap: onTap,
               isManga: isManga,
               isNovel: isNovel,
-              mediaId: mediaId),
+              mediaId: mediaId,
+              posterUrl: posterUrl),
         ),
       ),
       context);

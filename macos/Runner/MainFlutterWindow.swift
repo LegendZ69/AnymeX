@@ -95,6 +95,9 @@ class MainFlutterWindow: NSWindow {
     NativeHeadlessWebViewPlugin.register(
       with: flutterViewController.registrar(forPlugin: "NativeHeadlessWebViewPlugin")
     )
+    NativeImageSearchPlugin.register(
+      with: flutterViewController.registrar(forPlugin: "NativeImageSearchPlugin")
+    )
 
     let channel = FlutterMethodChannel(
       name: "anymex/liquid_glass_window",

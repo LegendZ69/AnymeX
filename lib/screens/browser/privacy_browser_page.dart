@@ -14,6 +14,7 @@ import 'package:anymex/services/browser/native_browser_privacy_bridge.dart';
 import 'package:anymex/services/browser/privacy_shield_scripts.dart';
 import 'package:anymex/services/browser/ublock_engine.dart';
 import 'package:anymex/services/browser/web_translator_service.dart';
+import 'package:anymex/services/image_search/image_search_service.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/liquid_glass.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
@@ -98,6 +99,9 @@ class PrivacyBrowserPage extends StatefulWidget {
     this.initialUrl,
     this.autoCloseOnClearance = false,
     this.startPrivate = false,
+    this.uploadImageBytes,
+    this.uploadImageName,
+    this.uploadEngine,
   });
 
   final String? initialUrl;
@@ -110,6 +114,12 @@ class PrivacyBrowserPage extends StatefulWidget {
 
   final bool startPrivate;
 
+  /// Optional local image payload to auto-attach into a reverse-image-search
+  /// engine page once it finishes loading (no third-party image host needed).
+  final Uint8List? uploadImageBytes;
+  final String? uploadImageName;
+  final ReverseImageEngine? uploadEngine;
+
   @override
   State<PrivacyBrowserPage> createState() => _PrivacyBrowserPageState();
 }
@@ -118,6 +128,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
   final List<_BrowserTab> _tabs = [];
   int _activeIndex = 0;
   int _tabCounter = 0;
+  bool _didInjectImageUpload = false;
   int _sessionBlockedCount = 0;
   bool _isClosing = false;
   bool _anySynced = false;
@@ -772,6 +783,31 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
           tab.isChallengeActive = isChallenging;
           final cleared = await _syncCookiesAndUserAgent(tab);
           tab.initialLoad = false;
+
+          // Auto-attach local image into reverse-image-search engine once ready.
+          if (!isChallenging &&
+              !_didInjectImageUpload &&
+              widget.uploadImageBytes != null &&
+              widget.uploadImageBytes!.isNotEmpty &&
+              widget.uploadEngine != null &&
+              tab.id == _tabs.first.id) {
+            _didInjectImageUpload = true;
+            final bytes = widget.uploadImageBytes!;
+            final mime = ImageSearchService.detectMimeType(bytes);
+            final ext = mime.split('/').last == 'jpeg' ? 'jpg' : mime.split('/').last;
+            final filename = (widget.uploadImageName?.trim().isNotEmpty == true)
+                ? widget.uploadImageName!.trim()
+                : 'anymex_search.$ext';
+            final script = ImageSearchService.buildAutoUploadScript(
+              engine: widget.uploadEngine!,
+              base64Image: base64Encode(bytes),
+              filename: filename,
+              mimeType: mime,
+            );
+            try {
+              await controller.runJavaScript(script);
+            } catch (_) {}
+          }
 
           // Keep translation active across pages until manually turned off.
           if (!isChallenging && _shouldAutoTranslateTab(tab)) {

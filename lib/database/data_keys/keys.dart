@@ -58,6 +58,7 @@ enum General {
   installedCommitSha,
   installedCommitVersion,
   dismissedCommitSha,
+  sauceNaoApiKey,
 }
 
 enum ThemeKeys {

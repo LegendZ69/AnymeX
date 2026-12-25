@@ -130,6 +130,7 @@ class SearchPage extends StatefulWidget {
   final ItemType? type;
   final Map<String, dynamic>? initialFilters;
   final bool autoFocus;
+  final ServicesType? initialServiceType;
 
   const SearchPage({
     super.key,
@@ -139,6 +140,7 @@ class SearchPage extends StatefulWidget {
     this.source,
     this.initialFilters,
     this.autoFocus = false,
+    this.initialServiceType,
   });
 
   @override
@@ -242,7 +244,12 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
     _selectedSource = widget.source is Source ? widget.source as Source : null;
     final initialType =
         widget.type ?? (widget.isManga ? ItemType.manga : ItemType.anime);
-    if (_selectedSource != null || initialType == ItemType.novel) {
+    if (widget.initialServiceType != null) {
+      if (_serviceHandler.serviceType.value != widget.initialServiceType) {
+        _previousNonNovelService = _serviceHandler.serviceType.value;
+      }
+      _searchServiceType = widget.initialServiceType!;
+    } else if (_selectedSource != null || initialType == ItemType.novel) {
       if (_serviceHandler.serviceType.value != ServicesType.extensions) {
         _previousNonNovelService = _serviceHandler.serviceType.value;
       }
@@ -1486,18 +1493,28 @@ class _SearchPageState extends State<SearchPage> with TickerProviderStateMixin {
         });
       },
       trailing: [
-        if (!isExtensionMode &&
-            !isManga &&
-            _searchServiceType == ServicesType.anilist)
-          IconButton(
-            onPressed: () => navigate(() => const SauceFinderView()),
-            visualDensity: VisualDensity.compact,
-            icon: Icon(
-              Icons.image_search_rounded,
-              size: 18,
-              color: colors.onSurface.opaque(0.7, iReallyMeanIt: true),
+        IconButton(
+          tooltip: 'Image Search',
+          onPressed: () => navigate(
+            () => SauceFinderView(
+              initialMediaType: effectiveType,
+              seriesTitle: _searchController.text.trim().isNotEmpty
+                  ? _searchController.text.trim()
+                  : null,
+              onTitleSelected: (title) {
+                if (!mounted) return;
+                _searchController.text = title;
+                _performSearch(query: title);
+              },
             ),
           ),
+          visualDensity: VisualDensity.compact,
+          icon: Icon(
+            Icons.image_search_rounded,
+            size: 18,
+            color: colors.onSurface.opaque(0.7, iReallyMeanIt: true),
+          ),
+        ),
         if (canFilterService)
           IconButton(
             onPressed: _showFilterBottomSheet,

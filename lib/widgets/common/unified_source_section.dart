@@ -129,6 +129,7 @@ class UnifiedSourceSection extends StatelessWidget {
                 isManga: !isNovel && isManga,
                 isNovel: isNovel,
                 mediaId: media.id.toString(),
+                posterUrl: media.poster,
               );
             },
             child: Padding(

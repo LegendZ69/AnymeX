@@ -18,6 +18,7 @@ import 'package:anymex/widgets/common/policy_sheet.dart';
 import 'package:anymex/screens/anime/widgets/episode_section.dart';
 import 'package:anymex/screens/koharu/koharu_actions.dart';
 import 'package:anymex/screens/manga/widgets/chapter_section.dart';
+import 'package:anymex/screens/settings/misc/sauce_finder_view.dart';
 import 'package:anymex/services/koharu/koharu_controller.dart';
 import 'package:anymex/utils/reveal_in_file_manager.dart';
 import 'package:anymex/utils/theme_extensions.dart';
@@ -633,6 +634,19 @@ class _MediaDetailsPageState extends State<MediaDetailsPage>
                                 extensionName:
                                     controller.activeSource.value?.name,
                                 remoteSource: controller.activeSource.value,
+                              )
+                          : null,
+                      onImageSearch: m.poster.trim().isNotEmpty
+                          ? () => navigate(
+                                () => SauceFinderView(
+                                  initialImageUrl: m.poster,
+                                  sourceBaseUrl:
+                                      controller.activeSource.value?.baseUrl,
+                                  seriesTitle: m.displayTitle.isNotEmpty
+                                      ? m.displayTitle
+                                      : m.title,
+                                  initialMediaType: m.mediaType,
+                                ),
                               )
                           : null,
                       onShare: () => MediaShare.showOptions(

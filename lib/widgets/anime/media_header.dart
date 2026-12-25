@@ -34,6 +34,7 @@ class MediaHeader extends StatelessWidget {
     this.onShare,
     this.onShowInFinder,
     this.onKoharu,
+    this.onImageSearch,
     this.userStatus,
     this.userProgress,
     this.extendBehindTitleBar = false,
@@ -47,6 +48,7 @@ class MediaHeader extends StatelessWidget {
   final VoidCallback? onShare;
   final VoidCallback? onShowInFinder;
   final VoidCallback? onKoharu;
+  final VoidCallback? onImageSearch;
   final String? userStatus;
   final String? userProgress;
   final bool extendBehindTitleBar;
@@ -478,6 +480,7 @@ class MediaHeader extends StatelessWidget {
                 onShare: onShare,
                 onShowInFinder: onShowInFinder,
                 onKoharu: onKoharu,
+                onImageSearch: onImageSearch,
               ),
             ),
         ],
@@ -556,6 +559,7 @@ class MediaHeaderTopBar extends StatelessWidget {
   final VoidCallback? onShare;
   final VoidCallback? onShowInFinder;
   final VoidCallback? onKoharu;
+  final VoidCallback? onImageSearch;
   final bool showTitle;
 
   const MediaHeaderTopBar({
@@ -564,6 +568,7 @@ class MediaHeaderTopBar extends StatelessWidget {
     this.onShare,
     this.onShowInFinder,
     this.onKoharu,
+    this.onImageSearch,
     this.showTitle = false,
   });
 
@@ -730,6 +735,23 @@ class MediaHeaderTopBar extends StatelessWidget {
                           Icons.translate_rounded,
                           size: 17,
                           color: colors.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (onImageSearch != null)
+                  Tooltip(
+                    message: 'Image Search',
+                    child: AnymexOnTap(
+                      onTap: onImageSearch,
+                      margin: 0,
+                      child: SizedBox(
+                        width: 34,
+                        height: 32,
+                        child: Icon(
+                          Icons.image_search_rounded,
+                          size: 17,
+                          color: colors.onSurface,
                         ),
                       ),
                     ),

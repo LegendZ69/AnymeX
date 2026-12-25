@@ -357,6 +357,7 @@ class _ChapterSliverSectionState extends State<ChapterSliverSection> {
                       },
                       isNovel: true,
                       mediaId: controller.initialMedia.id.toString(),
+                      posterUrl: controller.initialMedia.poster,
                     );
                   },
                   child: Container(
