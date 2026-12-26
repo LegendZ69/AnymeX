@@ -2,28 +2,34 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:anymex/controllers/service_handler/service_handler.dart';
+import 'package:anymex/controllers/source/source_controller.dart';
 import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/models/sauce/sauce_result.dart';
 import 'package:anymex/screens/anime/details_page.dart';
 import 'package:anymex/screens/browser/privacy_browser_page.dart';
+import 'package:anymex/screens/extensions/ExtensionSettings/ExtensionSettings.dart';
 import 'package:anymex/screens/manga/details_page.dart';
 import 'package:anymex/screens/search/search_view.dart';
+import 'package:anymex/screens/search/widgets/search_view_kit.dart';
 import 'package:anymex/services/image_search/image_search_service.dart';
 import 'package:anymex/services/image_search/native_image_search_bridge.dart';
+import 'package:anymex/utils/extension_utils.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/sauce_finder.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_image.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/anymex_scaffold.dart';
+import 'package:anymex/widgets/common/cloudflare_webview.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:expressive_loading_indicator/expressive_loading_indicator.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart';
 import 'package:iconsax/iconsax.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -56,15 +62,26 @@ class SauceFinderView extends StatefulWidget {
 }
 
 class _SauceFinderViewState extends State<SauceFinderView> {
+  static const int _extensionMaxConcurrent = 8;
+  static const int _extensionAltRetryMaxConcurrent = 4;
+  static const Duration _extensionPerSourceTimeout = Duration(seconds: 25);
+
   final TextEditingController _urlController = TextEditingController();
   final TextEditingController _lookupController = TextEditingController();
   final FocusNode _shortcutFocusNode = FocusNode(debugLabel: 'ImageSearchRoot');
+  final ScrollController _resultsScrollController = ScrollController();
+  final GlobalKey _extensionSectionKey = GlobalKey();
+
+  VoidCallback? _unregisterDropTarget;
+  bool _isDraggingOver = false;
 
   late _ImageSearchMode _mode;
   bool _openInBuiltInBrowser = true;
   bool _preferDirectUpload = false;
   bool _showUrlInput = false;
   bool _includeAdult = false;
+  bool _hasUserEditedLookup = false;
+  bool _showAllDatabaseMatches = false;
 
   Uint8List? _imageBytes;
   String? _imageUrl;
@@ -83,11 +100,29 @@ class _SauceFinderViewState extends State<SauceFinderView> {
   String? _sauceNaoError;
   int _lookupGeneration = 0;
 
+  // Live all-extensions search state
+  List<ExtensionSearchItem> _extensionSearchItems = [];
+  String _activeExtensionQuery = '';
+  String? _activeExtensionAltQuery;
+  int _extensionSearchGeneration = 0;
+  int _extensionTokenSeq = 0;
+  final Map<String, Source> _activeExtensionTokens = {};
+  final Set<String> _altRetriedSourceKeys = {};
+  Timer? _extensionResortTimer;
+  bool _showEmptyExtensions = false;
+  bool _showFailedExtensions = false;
+
   bool get _hasImage =>
       (_imageBytes != null && _imageBytes!.isNotEmpty) ||
       (_imageUrl != null && _imageUrl!.trim().isNotEmpty);
 
   bool get _isMangaMode => _mode == _ImageSearchMode.mangaCover;
+
+  ItemType get _targetItemType {
+    if (_mode == _ImageSearchMode.animeScene) return ItemType.anime;
+    if (widget.initialMediaType == ItemType.novel) return ItemType.novel;
+    return ItemType.manga;
+  }
 
   String get _sauceNaoApiKey =>
       General.sauceNaoApiKey.get<String>('').trim();
@@ -126,7 +161,71 @@ class _SauceFinderViewState extends State<SauceFinderView> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncNativeDropRegistration();
+  }
+
+  void _syncNativeDropRegistration() {
+    if (!NativeImageSearchBridge.isSupported) return;
+    final isCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    if (isCurrent) {
+      _unregisterDropTarget ??= NativeImageSearchBridge.registerDropTarget(
+        onDragStateChanged: _handleDragStateChanged,
+        onImageDropped: _handleDroppedImage,
+      );
+    } else if (_unregisterDropTarget != null) {
+      _unregisterDropTarget?.call();
+      _unregisterDropTarget = null;
+      if (_isDraggingOver && mounted) {
+        setState(() => _isDraggingOver = false);
+      }
+    }
+  }
+
+  void _handleDragStateChanged(bool dragging) {
+    if (!mounted || _isDraggingOver == dragging) return;
+    setState(() => _isDraggingOver = dragging);
+  }
+
+  void _handleDroppedImage(DroppedImagePayload payload) {
+    if (!mounted || payload.isEmpty) return;
+    if (_isDraggingOver) {
+      setState(() => _isDraggingOver = false);
+    }
+
+    if (payload.hasBytes) {
+      final name = payload.filename ?? 'dropped_image.png';
+      _setImage(
+        bytes: payload.bytes,
+        url: payload.url,
+        filename: name,
+        autoScan: true,
+        resetLookup: true,
+      );
+      snackBar(payload.filename != null
+          ? 'Loaded "${payload.filename}"'
+          : 'Loaded dropped image');
+      return;
+    }
+
+    if (payload.hasUrl) {
+      unawaited(_loadImageFromUrl(payload.url!, resetLookup: true));
+      return;
+    }
+
+    if (payload.hasPath) {
+      unawaited(_loadImageFromUrl(payload.path!, resetLookup: true));
+    }
+  }
+
+  @override
   void dispose() {
+    _unregisterDropTarget?.call();
+    _unregisterDropTarget = null;
+    _cancelActiveExtensionSearches();
+    _extensionResortTimer?.cancel();
+    _resultsScrollController.dispose();
     _urlController.dispose();
     _lookupController.dispose();
     _shortcutFocusNode.dispose();
@@ -189,7 +288,14 @@ class _SauceFinderViewState extends State<SauceFinderView> {
     String? url,
     String filename = 'image.jpg',
     bool autoScan = true,
+    bool resetLookup = false,
   }) {
+    if (resetLookup) {
+      _cancelActiveExtensionSearches();
+      ++_lookupGeneration;
+      ++_extensionSearchGeneration;
+      _lookupController.clear();
+    }
     setState(() {
       _imageBytes = bytes;
       _imageUrl = url?.trim().isNotEmpty == true ? url!.trim() : null;
@@ -200,6 +306,16 @@ class _SauceFinderViewState extends State<SauceFinderView> {
       _scanError = null;
       _sauceNaoError = null;
       _showUrlInput = false;
+      if (resetLookup) {
+        _hasUserEditedLookup = false;
+        _isLookingUpSeries = false;
+        _showAllDatabaseMatches = false;
+        _seriesMatches = const [];
+        _extensionSearchItems = [];
+        _activeExtensionQuery = '';
+        _activeExtensionAltQuery = null;
+        _altRetriedSourceKeys.clear();
+      }
     });
     if (autoScan) {
       unawaited(_runAutomaticScan());
@@ -225,6 +341,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         bytes: bytes,
         filename: file.name.isNotEmpty ? file.name : 'image.jpg',
         autoScan: true,
+        resetLookup: true,
       );
     } catch (e) {
       if (!mounted) return;
@@ -243,6 +360,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         bytes: clipImage,
         filename: 'clipboard_${DateTime.now().millisecondsSinceEpoch}.png',
         autoScan: true,
+        resetLookup: true,
       );
       snackBar('Pasted image from clipboard');
       return;
@@ -260,16 +378,20 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         text.startsWith('https://') ||
         text.startsWith('file://') ||
         File(text).existsSync()) {
-      await _loadImageFromUrl(text);
+      await _loadImageFromUrl(text, resetLookup: true);
     } else {
-      // Plain text — treat as a series title lookup!
+      // Plain text — treat as a series title lookup across databases & extensions!
+      _hasUserEditedLookup = true;
       _lookupController.text = text;
       await _runSeriesLookup(text);
-      snackBar('Searching series for "$text"');
+      snackBar('Searching databases & extensions for "$text"');
     }
   }
 
-  Future<void> _loadImageFromUrl(String rawUrl) async {
+  Future<void> _loadImageFromUrl(
+    String rawUrl, {
+    bool resetLookup = false,
+  }) async {
     final trimmed = rawUrl.trim();
     if (trimmed.isEmpty) return;
     setState(() {
@@ -287,11 +409,16 @@ class _SauceFinderViewState extends State<SauceFinderView> {
       return;
     }
     setState(() => _isLoadingImage = false);
+    final parsedUri = Uri.tryParse(trimmed);
+    final lastSeg = (parsedUri != null && parsedUri.pathSegments.isNotEmpty)
+        ? parsedUri.pathSegments.last.trim()
+        : '';
     _setImage(
       bytes: bytes,
       url: ImageSearchService.isPublicHttpUrl(trimmed) ? trimmed : null,
-      filename: 'url_image.jpg',
+      filename: lastSeg.isNotEmpty ? lastSeg : 'url_image.jpg',
       autoScan: true,
+      resetLookup: resetLookup,
     );
   }
 
@@ -325,6 +452,35 @@ class _SauceFinderViewState extends State<SauceFinderView> {
     });
   }
 
+  String? _bestAutoDetectedTitle() {
+    if (_mode == _ImageSearchMode.animeScene) {
+      if (_traceMoeResults.isNotEmpty &&
+          _traceMoeResults.first.similarity >= 0.70 &&
+          _traceMoeResults.first.displayTitle.trim().isNotEmpty) {
+        return _traceMoeResults.first.displayTitle.trim();
+      }
+      if (_sauceNaoResults.isNotEmpty &&
+          _sauceNaoResults.first.similarity >= 70.0 &&
+          _sauceNaoResults.first.title.trim().isNotEmpty) {
+        return _sauceNaoResults.first.title.trim();
+      }
+      if (_ocrCandidates.isNotEmpty) {
+        return _ocrCandidates.first;
+      }
+      return null;
+    }
+
+    if (_sauceNaoResults.isNotEmpty &&
+        _sauceNaoResults.first.similarity >= 75.0 &&
+        _sauceNaoResults.first.title.trim().isNotEmpty) {
+      return _sauceNaoResults.first.title.trim();
+    }
+    if (_ocrCandidates.isNotEmpty) {
+      return _ocrCandidates.first;
+    }
+    return null;
+  }
+
   Future<void> _runAutomaticScan() async {
     if (!_hasImage) return;
 
@@ -346,22 +502,29 @@ class _SauceFinderViewState extends State<SauceFinderView> {
 
     await Future.wait(tasks);
 
-    // If OCR found a title and user hasn't typed a manual lookup yet, auto-query databases!
+    // Auto-query databases AND all installed extensions from the best detected
+    // title (trace.moe / SauceNAO / Apple Vision OCR) unless the user manually
+    // entered a different query.
     if (!mounted) return;
     final currentQuery = _lookupController.text.trim();
-    if (_ocrCandidates.isNotEmpty &&
-        (currentQuery.isEmpty || currentQuery == (widget.seriesTitle ?? '').trim())) {
-      final best = _ocrCandidates.first;
-      if (_seriesMatches.isEmpty) {
-        _lookupController.text = best;
-        await _runSeriesLookup(best);
-      }
-    } else if (currentQuery.isNotEmpty && _seriesMatches.isEmpty) {
+    final best = _bestAutoDetectedTitle();
+    final canAutoFill = !_hasUserEditedLookup &&
+        (currentQuery.isEmpty ||
+            currentQuery == (widget.seriesTitle ?? '').trim());
+
+    if (best != null &&
+        canAutoFill &&
+        (_seriesMatches.isEmpty && _extensionSearchItems.isEmpty)) {
+      _lookupController.text = best;
+      await _runSeriesLookup(best);
+    } else if (currentQuery.isNotEmpty &&
+        _seriesMatches.isEmpty &&
+        _extensionSearchItems.isEmpty) {
       await _runSeriesLookup(currentQuery);
     }
   }
 
-  Future<void> _runOcrScan() async {
+  Future<void> _runOcrScan({bool autoLookupIfEmpty = false}) async {
     final bytes = _imageBytes;
     if (bytes == null || bytes.isEmpty || !NativeImageSearchBridge.isSupported) {
       return;
@@ -375,12 +538,19 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         _ocrCandidates = candidates;
         _isRunningOcr = false;
       });
+      if (autoLookupIfEmpty &&
+          candidates.isNotEmpty &&
+          _lookupController.text.trim().isEmpty &&
+          !_hasUserEditedLookup) {
+        _lookupController.text = candidates.first;
+        unawaited(_runSeriesLookup(candidates.first));
+      }
     } catch (_) {
       if (mounted) setState(() => _isRunningOcr = false);
     }
   }
 
-  Future<void> _runTraceMoeSearch() async {
+  Future<void> _runTraceMoeSearch({bool autoLookupIfEmpty = false}) async {
     if (!_hasImage) return;
     setState(() {
       _isScanning = true;
@@ -402,6 +572,26 @@ class _SauceFinderViewState extends State<SauceFinderView> {
               'No anime scene match found on trace.moe. Try Google Lens, Yandex, or SauceNAO for covers & manga.';
         }
       });
+      if (autoLookupIfEmpty &&
+          results.isNotEmpty &&
+          results.first.similarity >= 0.70 &&
+          results.first.displayTitle.trim().isNotEmpty &&
+          _lookupController.text.trim().isEmpty &&
+          !_hasUserEditedLookup) {
+        final top = results.first;
+        _lookupController.text = top.displayTitle.trim();
+        final alt = (top.nativeTitle != null &&
+                top.nativeTitle!.trim().isNotEmpty &&
+                top.nativeTitle!.trim() != top.displayTitle.trim())
+            ? top.nativeTitle!.trim()
+            : null;
+        unawaited(
+          _runSeriesLookup(
+            top.displayTitle.trim(),
+            preferredAltQuery: alt,
+          ),
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -411,7 +601,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
     }
   }
 
-  Future<void> _runSauceNaoApiSearch() async {
+  Future<void> _runSauceNaoApiSearch({bool autoLookupIfEmpty = false}) async {
     final key = _sauceNaoApiKey;
     if (key.isEmpty || !_hasImage) return;
     setState(() => _sauceNaoError = null);
@@ -424,6 +614,15 @@ class _SauceFinderViewState extends State<SauceFinderView> {
       );
       if (!mounted) return;
       setState(() => _sauceNaoResults = matches);
+      if (autoLookupIfEmpty &&
+          matches.isNotEmpty &&
+          matches.first.similarity >= 70.0 &&
+          matches.first.title.trim().isNotEmpty &&
+          _lookupController.text.trim().isEmpty &&
+          !_hasUserEditedLookup) {
+        _lookupController.text = matches.first.title.trim();
+        unawaited(_runSeriesLookup(matches.first.title.trim()));
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -432,14 +631,39 @@ class _SauceFinderViewState extends State<SauceFinderView> {
     }
   }
 
-  Future<void> _runSeriesLookup(String query) async {
+  Future<void> _runSeriesLookup(
+    String query, {
+    String? preferredAltQuery,
+    bool searchExtensions = true,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
-      setState(() => _seriesMatches = const []);
+      _cancelActiveExtensionSearches();
+      ++_lookupGeneration;
+      ++_extensionSearchGeneration;
+      setState(() {
+        _isLookingUpSeries = false;
+        _seriesMatches = const [];
+        _extensionSearchItems = [];
+        _activeExtensionQuery = '';
+        _activeExtensionAltQuery = null;
+        _altRetriedSourceKeys.clear();
+        _showAllDatabaseMatches = false;
+      });
       return;
     }
+
     final gen = ++_lookupGeneration;
-    setState(() => _isLookingUpSeries = true);
+    setState(() {
+      _isLookingUpSeries = true;
+      _showAllDatabaseMatches = false;
+    });
+
+    // Immediately search all installed extensions in parallel with database lookup!
+    if (searchExtensions) {
+      _startAllExtensionsSearch(trimmed, altQuery: preferredAltQuery);
+    }
+
     try {
       final matches = await ImageSearchService.searchAllDatabases(
         trimmed,
@@ -451,11 +675,347 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         _seriesMatches = matches;
         _isLookingUpSeries = false;
       });
+
+      final verifiedAlt = preferredAltQuery ??
+          ImageSearchService.pickVerifiedCrossScriptTitle(trimmed, matches);
+      if (verifiedAlt != null &&
+          verifiedAlt.isNotEmpty &&
+          _activeExtensionQuery == trimmed) {
+        _applyCrossScriptAltQuery(verifiedAlt);
+      }
     } catch (_) {
       if (mounted && gen == _lookupGeneration) {
         setState(() => _isLookingUpSeries = false);
       }
     }
+  }
+
+  // MARK: - Live All-Extensions Search Engine
+
+  List<Source> _installedExtensionsForMode() {
+    if (!Get.isRegistered<SourceController>()) return const [];
+    return _targetItemType.extensions.toList(growable: false);
+  }
+
+  String _sourceUniqueKey(Source source) {
+    final id = source.id?.trim() ?? '';
+    if (id.isNotEmpty) return id;
+    return '${source.name ?? ''}|${source.lang ?? ''}';
+  }
+
+  void _scheduleExtensionResort() {
+    if (!mounted) return;
+    if (_extensionResortTimer?.isActive ?? false) return;
+    _extensionResortTimer = Timer(const Duration(milliseconds: 120), () {
+      if (!mounted) return;
+      setState(() {});
+    });
+  }
+
+  void _cancelActiveExtensionSearches() {
+    if (_activeExtensionTokens.isEmpty) return;
+    final pending = Map<String, Source>.from(_activeExtensionTokens);
+    _activeExtensionTokens.clear();
+    for (final entry in pending.entries) {
+      unawaited(
+        entry.value.methods.cancelRequest(entry.key).catchError((_) {}),
+      );
+    }
+  }
+
+  Future<List<dynamic>> _executeSingleSourceSearch(
+    Source source,
+    String query,
+    int extGen,
+  ) async {
+    final token = 'img_ext_${extGen}_${++_extensionTokenSeq}';
+    _activeExtensionTokens[token] = source;
+    try {
+      final res = await source.methods
+          .search(
+            query,
+            1,
+            [],
+            parameters: SourceParams(cancelToken: token),
+          )
+          .timeout(
+            _extensionPerSourceTimeout,
+            onTimeout: () {
+              unawaited(source.methods.cancelRequest(token).catchError((_) {}));
+              throw TimeoutException(
+                'Request timed out after ${_extensionPerSourceTimeout.inSeconds}s',
+                _extensionPerSourceTimeout,
+              );
+            },
+          );
+      return res.list;
+    } finally {
+      _activeExtensionTokens.remove(token);
+    }
+  }
+
+  Future<List<dynamic>> _runExtensionSourceRequest(
+    Source source,
+    String primaryQuery,
+    int extGen,
+  ) async {
+    final plan = ImageSearchService.selectExtensionQueriesForLang(
+      primaryQuery: primaryQuery,
+      altQuery: _activeExtensionAltQuery,
+      sourceLang: source.lang,
+    );
+
+    if (plan.primary != primaryQuery) {
+      _altRetriedSourceKeys.add(_sourceUniqueKey(source));
+    }
+
+    final first = await _executeSingleSourceSearch(source, plan.primary, extGen);
+    if (first.isNotEmpty || plan.fallback == null) {
+      return first;
+    }
+    if (!mounted || extGen != _extensionSearchGeneration) {
+      return first;
+    }
+
+    _altRetriedSourceKeys.add(_sourceUniqueKey(source));
+    return _executeSingleSourceSearch(source, plan.fallback!, extGen);
+  }
+
+  void _startAllExtensionsSearch(
+    String query, {
+    String? altQuery,
+    bool scrollToSection = false,
+  }) {
+    final trimmed = query.trim();
+    _cancelActiveExtensionSearches();
+    final extGen = ++_extensionSearchGeneration;
+    _altRetriedSourceKeys.clear();
+
+    if (trimmed.isEmpty) {
+      setState(() {
+        _extensionSearchItems = [];
+        _activeExtensionQuery = '';
+        _activeExtensionAltQuery = null;
+      });
+      return;
+    }
+
+    final installed = ImageSearchService.prioritizeExtensionSources(
+      _installedExtensionsForMode(),
+      trimmed,
+      (s) => s.lang,
+    );
+
+    final entries = <({Source source, Completer<List<dynamic>> completer})>[];
+    final items = <ExtensionSearchItem>[];
+    for (final s in installed) {
+      final completer = Completer<List<dynamic>>();
+      entries.add((source: s, completer: completer));
+      items.add(ExtensionSearchItem(
+        source: s,
+        future: completer.future,
+        onStatusChanged: _scheduleExtensionResort,
+      ));
+    }
+
+    setState(() {
+      _extensionSearchItems = items;
+      _activeExtensionQuery = trimmed;
+      _activeExtensionAltQuery =
+          (altQuery?.trim().isNotEmpty == true) ? altQuery!.trim() : null;
+    });
+
+    if (scrollToSection) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _scrollToExtensionSection();
+      });
+    }
+
+    if (entries.isEmpty) return;
+
+    int nextIdx = 0;
+    final workerCount = entries.length < _extensionMaxConcurrent
+        ? entries.length
+        : _extensionMaxConcurrent;
+
+    Future<void> runWorker() async {
+      while (true) {
+        if (!mounted || extGen != _extensionSearchGeneration) return;
+        if (nextIdx >= entries.length) return;
+        final current = entries[nextIdx++];
+        try {
+          final list = await _runExtensionSourceRequest(
+            current.source,
+            trimmed,
+            extGen,
+          );
+          if (!current.completer.isCompleted) {
+            current.completer.complete(list);
+          }
+        } catch (e) {
+          if (!current.completer.isCompleted) {
+            current.completer.completeError(e);
+          }
+        }
+      }
+    }
+
+    for (var i = 0; i < workerCount; i++) {
+      unawaited(runWorker());
+    }
+  }
+
+  void _applyCrossScriptAltQuery(String verifiedAlt) {
+    final cleanedAlt = verifiedAlt.trim();
+    if (cleanedAlt.isEmpty) return;
+    final primaryQuery = _activeExtensionQuery;
+    if (primaryQuery.isEmpty) return;
+    if (_activeExtensionAltQuery == cleanedAlt) return;
+
+    final extGen = _extensionSearchGeneration;
+    setState(() {
+      _activeExtensionAltQuery = cleanedAlt;
+    });
+
+    // Re-query any already-completed 0-result sources whose language benefits
+    // from the verified cross-script title (e.g. EN or ALL extensions after
+    // MangaBaka resolves "人形の傷跡" -> "Ningyo no Kizuato").
+    final retries = <({ExtensionSearchItem item, String query})>[];
+    for (final item in _extensionSearchItems) {
+      if (!item.isCompleted || item.error != null) continue;
+      if (item.resolvedData != null && item.resolvedData!.isNotEmpty) continue;
+
+      final sourceKey = _sourceUniqueKey(item.source);
+      if (_altRetriedSourceKeys.contains(sourceKey)) continue;
+
+      final plan = ImageSearchService.selectExtensionQueriesForLang(
+        primaryQuery: primaryQuery,
+        altQuery: cleanedAlt,
+        sourceLang: item.source.lang,
+      );
+      final secondary =
+          plan.primary != primaryQuery ? plan.primary : plan.fallback;
+      if (secondary == null || secondary.isEmpty) continue;
+
+      _altRetriedSourceKeys.add(sourceKey);
+      retries.add((item: item, query: secondary));
+    }
+
+    if (retries.isEmpty) return;
+
+    int nextIdx = 0;
+    final workerCount = retries.length < _extensionAltRetryMaxConcurrent
+        ? retries.length
+        : _extensionAltRetryMaxConcurrent;
+
+    Future<void> runRetryWorker() async {
+      while (true) {
+        if (!mounted || extGen != _extensionSearchGeneration) return;
+        if (nextIdx >= retries.length) return;
+        final task = retries[nextIdx++];
+        final retryFuture = _executeSingleSourceSearch(
+          task.item.source,
+          task.query,
+          extGen,
+        );
+        task.item.retry(retryFuture);
+        try {
+          await retryFuture;
+        } catch (_) {
+          // Error is captured by ExtensionSearchItem._attachFuture.
+        }
+      }
+    }
+
+    for (var i = 0; i < workerCount; i++) {
+      unawaited(runRetryWorker());
+    }
+  }
+
+  void _scrollToExtensionSection() {
+    final ctx = _extensionSectionKey.currentContext;
+    if (ctx == null) return;
+    Scrollable.ensureVisible(
+      ctx,
+      duration: const Duration(milliseconds: 280),
+      curve: Curves.easeOutCubic,
+      alignment: 0.05,
+    );
+  }
+
+  Future<List<dynamic>> _retryExtensionItem(ExtensionSearchItem item) {
+    final extGen = _extensionSearchGeneration;
+    final retryFuture = _runExtensionSourceRequest(
+      item.source,
+      _activeExtensionQuery,
+      extGen,
+    );
+    item.retry(retryFuture);
+    return retryFuture;
+  }
+
+  String? _normalizedHostForSource(Source source) {
+    final raw = source.baseUrl?.trim();
+    if (raw == null || raw.isEmpty) return null;
+    return Uri.tryParse(raw)?.host.toLowerCase();
+  }
+
+  Future<void> _verifyExtensionAndRetry(ExtensionSearchItem item) async {
+    final baseUrl = item.source.baseUrl?.trim();
+    if (baseUrl == null || baseUrl.isEmpty) {
+      snackBar(context.l10n.baseUrlNotAvailableForThis);
+      return;
+    }
+    await navigate(
+      () => CloudflareBypassWebView(
+        url: baseUrl,
+        autoCloseOnClearance: true,
+      ),
+    );
+    if (!mounted) return;
+    final targetHost = _normalizedHostForSource(item.source);
+    final targets = <ExtensionSearchItem>[item];
+    if (targetHost != null && targetHost.isNotEmpty) {
+      for (final other in _extensionSearchItems) {
+        if (identical(other, item)) continue;
+        if (other.error == null) continue;
+        if (_normalizedHostForSource(other.source) == targetHost) {
+          targets.add(other);
+        }
+      }
+    }
+    for (final target in targets) {
+      unawaited(_retryExtensionItem(target));
+    }
+    setState(() {});
+  }
+
+  Future<void> _openExtensionSettingsAndRetry(ExtensionSearchItem item) async {
+    await navigate(() => SourcePreferenceScreen(source: item.source));
+    if (!mounted) return;
+    unawaited(_retryExtensionItem(item));
+    setState(() {});
+  }
+
+  void _searchExtensionsInline(
+    String title, {
+    String? altQuery,
+  }) {
+    final cleaned = title.trim();
+    if (cleaned.isEmpty) return;
+    _startAllExtensionsSearch(
+      cleaned,
+      altQuery: altQuery,
+      scrollToSection: true,
+    );
+  }
+
+  void _searchExtensionsForMatch(SeriesLookupMatch match) {
+    final alt = ImageSearchService.pickCrossScriptTitleFromMatch(
+      match,
+      primaryTitle: match.title,
+    );
+    _searchExtensionsInline(match.title, altQuery: alt);
   }
 
   Future<void> _launchReverseEngine(ReverseImageEngine engine) async {
@@ -539,8 +1099,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
       return;
     }
 
-    final targetType = widget.initialMediaType ??
-        (_isMangaMode ? ItemType.manga : ItemType.anime);
+    final targetType = _targetItemType;
     navigate(
       () => SearchPage(
         searchTerm: cleaned,
@@ -690,14 +1249,76 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         focusNode: _shortcutFocusNode,
         autofocus: true,
         child: AnymeXScaffold(
-          body: Column(
+          body: Stack(
             children: [
-              _buildAppBar(colors),
-              Expanded(
-                child: isWide
-                    ? _buildDesktopLayout(colors)
-                    : _buildCompactLayout(colors),
+              Column(
+                children: [
+                  _buildAppBar(colors),
+                  Expanded(
+                    child: isWide
+                        ? _buildDesktopLayout(colors)
+                        : _buildCompactLayout(colors),
+                  ),
+                ],
               ),
+              if (_isDraggingOver)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 140),
+                      decoration: BoxDecoration(
+                        color: colors.primary.opaque(0.06),
+                        border: Border.all(
+                          color: colors.primary.opaque(0.75),
+                          width: 2.5,
+                        ),
+                      ),
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 96),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: colors.primaryContainer,
+                              borderRadius: BorderRadius.circular(50),
+                              border: Border.all(
+                                color: colors.primary.opaque(0.55),
+                              ),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.opaque(0.28),
+                                  blurRadius: 16,
+                                  offset: const Offset(0, 6),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.file_download_rounded,
+                                  size: 18,
+                                  color: colors.onPrimaryContainer,
+                                ),
+                                const SizedBox(width: 8),
+                                AnymeXText(
+                                  'Drop image anywhere to scan & search all extensions',
+                                  size: 13,
+                                  variant: TextVariant.bold,
+                                  color: colors.onPrimaryContainer,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -783,7 +1404,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
           if (value == _ImageSearchMode.animeScene &&
               _hasImage &&
               _traceMoeResults.isEmpty) {
-            unawaited(_runTraceMoeSearch());
+            unawaited(_runTraceMoeSearch(autoLookupIfEmpty: true));
           }
           if (_lookupController.text.trim().isNotEmpty) {
             unawaited(_runSeriesLookup(_lookupController.text.trim()));
@@ -859,9 +1480,23 @@ class _SauceFinderViewState extends State<SauceFinderView> {
           color: colors.outline.opaque(0.14),
         ),
         Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 18, 20, 32),
-            child: _buildResultsAndLookupColumn(colors),
+          child: CustomScrollView(
+            controller: _resultsScrollController,
+            physics: const BouncingScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+                sliver: SliverToBoxAdapter(
+                  child: _buildResultsAndLookupColumn(colors),
+                ),
+              ),
+              ..._buildExtensionSearchSlivers(
+                colors,
+                outerHorizontalPad: 4,
+                headerHorizontalPad: 20,
+              ),
+              const SliverToBoxAdapter(child: SizedBox(height: 36)),
+            ],
           ),
         ),
       ],
@@ -869,18 +1504,32 @@ class _SauceFinderViewState extends State<SauceFinderView> {
   }
 
   Widget _buildCompactLayout(ColorScheme colors) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildImageAndEnginesColumn(colors),
-          const SizedBox(height: 24),
-          Divider(color: colors.outline.opaque(0.16)),
-          const SizedBox(height: 16),
-          _buildResultsAndLookupColumn(colors),
-        ],
-      ),
+    return CustomScrollView(
+      controller: _resultsScrollController,
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildImageAndEnginesColumn(colors),
+                const SizedBox(height: 24),
+                Divider(color: colors.outline.opaque(0.16)),
+                const SizedBox(height: 16),
+                _buildResultsAndLookupColumn(colors),
+              ],
+            ),
+          ),
+        ),
+        ..._buildExtensionSearchSlivers(
+          colors,
+          outerHorizontalPad: 0,
+          headerHorizontalPad: 16,
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 36)),
+      ],
     );
   }
 
@@ -924,51 +1573,73 @@ class _SauceFinderViewState extends State<SauceFinderView> {
     }
 
     if (!_hasImage) {
+      final supportsDrop = NativeImageSearchBridge.isSupported;
       return InkWell(
         onTap: _pickImageFile,
         borderRadius: BorderRadius.circular(18),
-        child: Container(
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
           width: double.infinity,
           height: 230,
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
-            color: colors.surfaceContainerHighest.opaque(0.22),
+            color: _isDraggingOver
+                ? colors.primary.opaque(0.14)
+                : colors.surfaceContainerHighest.opaque(0.22),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: colors.outline.opaque(0.24),
-              width: 1.5,
+              color: _isDraggingOver
+                  ? colors.primary
+                  : colors.outline.opaque(0.24),
+              width: _isDraggingOver ? 2.2 : 1.5,
             ),
           ),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Container(
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
                 width: 60,
                 height: 60,
                 decoration: BoxDecoration(
-                  color: colors.primaryContainer,
+                  color: _isDraggingOver
+                      ? colors.primary
+                      : colors.primaryContainer,
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Icon(
-                  Icons.add_photo_alternate_rounded,
+                  _isDraggingOver
+                      ? Icons.file_download_rounded
+                      : Icons.add_photo_alternate_rounded,
                   size: 30,
-                  color: colors.onPrimaryContainer,
+                  color: _isDraggingOver
+                      ? colors.onPrimary
+                      : colors.onPrimaryContainer,
                 ),
               ),
               const SizedBox(height: 14),
-              const AnymeXText(
-                'Pick cover, manga page, or screenshot',
+              AnymeXText(
+                _isDraggingOver
+                    ? 'Drop image to search'
+                    : (supportsDrop
+                        ? 'Drop or pick cover, manga page, or screenshot'
+                        : 'Pick cover, manga page, or screenshot'),
                 size: 15,
                 variant: TextVariant.bold,
+                color: _isDraggingOver ? colors.primary : colors.onSurface,
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 6),
               AnymeXText(
-                NativeImageSearchBridge.isSupported
-                    ? 'Click to browse files, paste with ⌘V, or enter an image URL'
-                    : 'Click to browse files or enter an image URL',
+                _isDraggingOver
+                    ? 'Release to scan text, databases & all extensions'
+                    : (supportsDrop
+                        ? 'Drag & drop an image, click to browse, paste with ⌘V, or enter an image URL'
+                        : 'Click to browse files or enter an image URL'),
                 size: 12,
-                color: colors.onSurface.opaque(0.6),
+                color: _isDraggingOver
+                    ? colors.primary.opaque(0.85)
+                    : colors.onSurface.opaque(0.6),
                 textAlign: TextAlign.center,
               ),
             ],
@@ -977,12 +1648,16 @@ class _SauceFinderViewState extends State<SauceFinderView> {
       );
     }
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
       width: double.infinity,
       decoration: BoxDecoration(
         color: colors.surfaceContainerHighest.opaque(0.2),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: colors.outline.opaque(0.2)),
+        border: Border.all(
+          color: _isDraggingOver ? colors.primary : colors.outline.opaque(0.2),
+          width: _isDraggingOver ? 2.2 : 1.0,
+        ),
       ),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(17),
@@ -1006,6 +1681,29 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                       radius: 0,
                     ),
             ),
+            if (_isDraggingOver)
+              Positioned.fill(
+                child: Container(
+                  color: colors.surface.opaque(0.82),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.file_download_rounded,
+                        size: 34,
+                        color: colors.primary,
+                      ),
+                      const SizedBox(height: 8),
+                      AnymeXText(
+                        'Drop image to replace & search',
+                        size: 14,
+                        variant: TextVariant.bold,
+                        color: colors.primary,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             Positioned(
               top: 10,
               right: 10,
@@ -1127,7 +1825,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
           child: TextField(
             controller: _urlController,
             textInputAction: TextInputAction.go,
-            onSubmitted: _loadImageFromUrl,
+            onSubmitted: (url) => _loadImageFromUrl(url, resetLookup: true),
             decoration: InputDecoration(
               hintText: 'https://... image URL',
               isDense: true,
@@ -1142,7 +1840,8 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         ),
         const SizedBox(width: 8),
         FilledButton(
-          onPressed: () => _loadImageFromUrl(_urlController.text),
+          onPressed: () =>
+              _loadImageFromUrl(_urlController.text, resetLookup: true),
           child: const AnymeXText('Load', size: 12.5),
         ),
       ],
@@ -1322,7 +2021,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         if (NativeImageSearchBridge.isSupported)
           FilledButton.tonalIcon(
             onPressed: (_hasImage && !_isRunningOcr && _imageBytes != null)
-                ? _runOcrScan
+                ? () => unawaited(_runOcrScan(autoLookupIfEmpty: true))
                 : null,
             icon: _isRunningOcr
                 ? const SizedBox(
@@ -1334,7 +2033,9 @@ class _SauceFinderViewState extends State<SauceFinderView> {
             label: const AnymeXText('Read Title Text (OCR)', size: 12.5),
           ),
         FilledButton.icon(
-          onPressed: (_hasImage && !_isScanning) ? _runTraceMoeSearch : null,
+          onPressed: (_hasImage && !_isScanning)
+              ? () => unawaited(_runTraceMoeSearch(autoLookupIfEmpty: true))
+              : null,
           icon: _isScanning
               ? const SizedBox(
                   width: 14,
@@ -1349,7 +2050,9 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         ),
         if (_sauceNaoApiKey.isNotEmpty)
           FilledButton.tonalIcon(
-            onPressed: _hasImage ? _runSauceNaoApiSearch : null,
+            onPressed: _hasImage
+                ? () => unawaited(_runSauceNaoApiSearch(autoLookupIfEmpty: true))
+                : null,
             icon: const Icon(Icons.auto_awesome_rounded, size: 15),
             label: const AnymeXText('Scan SauceNAO API', size: 12.5),
           ),
@@ -1410,7 +2113,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
           ),
           const SizedBox(height: 6),
           AnymeXText(
-            'Tap any detected title/author to look it up on MangaBaka, AniList & MAL, or search extensions directly.',
+            'Tap any detected title/author to search MangaBaka, AniList, MAL & all extensions automatically.',
             size: 11.5,
             color: colors.onSurface.opaque(0.6),
           ),
@@ -1422,6 +2125,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
               return InputChip(
                 label: AnymeXText(text, size: 12, variant: TextVariant.semiBold),
                 onPressed: () {
+                  _hasUserEditedLookup = true;
                   _lookupController.text = text;
                   unawaited(_runSeriesLookup(text));
                 },
@@ -1436,10 +2140,13 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                     size: 16,
                   ),
                 ),
-                onDeleted: () => _useOrSearchTitle(
-                  text,
-                  forceExtensions: widget.onTitleSelected == null,
-                ),
+                onDeleted: () {
+                  if (widget.onTitleSelected != null) {
+                    _useOrSearchTitle(text);
+                  } else {
+                    _searchExtensionsInline(text);
+                  }
+                },
               );
             }).toList(),
           ),
@@ -1623,15 +2330,19 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                         child: const AnymeXText('Use Title', size: 11.5),
                       ),
                     OutlinedButton(
-                      onPressed: () => _useOrSearchTitle(
+                      onPressed: () => _searchExtensionsInline(
                         r.displayTitle,
-                        forceExtensions: true,
+                        altQuery: (r.nativeTitle != null &&
+                                r.nativeTitle!.trim().isNotEmpty &&
+                                r.nativeTitle!.trim() != r.displayTitle.trim())
+                            ? r.nativeTitle!.trim()
+                            : null,
                       ),
                       style: OutlinedButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 10),
                       ),
-                      child: const AnymeXText('Extensions', size: 11.5),
+                      child: const AnymeXText('Search Extensions', size: 11.5),
                     ),
                   ],
                 ),
@@ -1718,6 +2429,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                         children: [
                           FilledButton.tonal(
                             onPressed: () {
+                              _hasUserEditedLookup = true;
                               _lookupController.text = m.title;
                               unawaited(_runSeriesLookup(m.title));
                             },
@@ -1728,15 +2440,12 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                             child: const AnymeXText('Lookup Series', size: 11.5),
                           ),
                           OutlinedButton(
-                            onPressed: () => _useOrSearchTitle(
-                              m.title,
-                              forceExtensions: true,
-                            ),
+                            onPressed: () => _searchExtensionsInline(m.title),
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                               padding: const EdgeInsets.symmetric(horizontal: 10),
                             ),
-                            child: const AnymeXText('Extensions', size: 11.5),
+                            child: const AnymeXText('Search Extensions', size: 11.5),
                           ),
                           if (m.primaryUrl != null)
                             OutlinedButton(
@@ -1786,7 +2495,12 @@ class _SauceFinderViewState extends State<SauceFinderView> {
               onSelected: (v) {
                 setState(() => _includeAdult = v);
                 if (_lookupController.text.trim().isNotEmpty) {
-                  unawaited(_runSeriesLookup(_lookupController.text.trim()));
+                  unawaited(
+                    _runSeriesLookup(
+                      _lookupController.text.trim(),
+                      searchExtensions: false,
+                    ),
+                  );
                 }
               },
               visualDensity: VisualDensity.compact,
@@ -1796,7 +2510,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         ),
         const SizedBox(height: 6),
         AnymeXText(
-          'Found a title via Google Lens, Yandex, or OCR? Search MangaBaka, AniList & MAL to grab alt/JP titles and jump straight to extensions.',
+          'Drop or scan an image, or enter a title to automatically search MangaBaka, AniList, MAL & all installed extensions.',
           size: 12,
           color: colors.onSurface.opaque(0.62),
         ),
@@ -1807,7 +2521,10 @@ class _SauceFinderViewState extends State<SauceFinderView> {
               child: TextField(
                 controller: _lookupController,
                 textInputAction: TextInputAction.search,
-                onSubmitted: _runSeriesLookup,
+                onSubmitted: (q) {
+                  _hasUserEditedLookup = true;
+                  unawaited(_runSeriesLookup(q));
+                },
                 decoration: InputDecoration(
                   hintText: 'Title, romaji, Japanese/Korean name, or author...',
                   prefixIcon: Icon(Icons.search_rounded,
@@ -1820,12 +2537,13 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                           tooltip: 'Clear',
                           icon: const Icon(Icons.close_rounded, size: 17),
                           onPressed: () {
+                            _hasUserEditedLookup = false;
                             _lookupController.clear();
-                            setState(() => _seriesMatches = const []);
+                            unawaited(_runSeriesLookup(''));
                           },
                         ),
                       IconButton(
-                        tooltip: 'Search all extensions directly',
+                        tooltip: 'Open in full Extensions Search',
                         icon: Icon(Icons.extension_rounded,
                             size: 18, color: colors.primary),
                         onPressed: () {
@@ -1845,12 +2563,18 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                     borderSide: BorderSide.none,
                   ),
                 ),
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) {
+                  _hasUserEditedLookup = true;
+                  setState(() {});
+                },
               ),
             ),
             const SizedBox(width: 8),
             FilledButton(
-              onPressed: () => _runSeriesLookup(_lookupController.text),
+              onPressed: () {
+                _hasUserEditedLookup = true;
+                unawaited(_runSeriesLookup(_lookupController.text));
+              },
               style: FilledButton.styleFrom(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1865,11 +2589,11 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         const SizedBox(height: 14),
         if (_isLookingUpSeries)
           const Padding(
-            padding: EdgeInsets.symmetric(vertical: 28),
+            padding: EdgeInsets.symmetric(vertical: 18),
             child: Center(
               child: SizedBox(
-                width: 32,
-                height: 32,
+                width: 28,
+                height: 28,
                 child: ExpressiveLoadingIndicator(),
               ),
             ),
@@ -1877,7 +2601,10 @@ class _SauceFinderViewState extends State<SauceFinderView> {
         else if (_seriesMatches.isEmpty)
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+            padding: EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: _lookupController.text.trim().isEmpty ? 22 : 14,
+            ),
             decoration: BoxDecoration(
               color: colors.surfaceContainer.opaque(0.25),
               borderRadius: BorderRadius.circular(16),
@@ -1885,41 +2612,439 @@ class _SauceFinderViewState extends State<SauceFinderView> {
             ),
             child: Column(
               children: [
-                Icon(Icons.auto_stories_rounded,
-                    size: 28, color: colors.onSurface.opaque(0.38)),
-                const SizedBox(height: 10),
+                if (_lookupController.text.trim().isEmpty) ...[
+                  Icon(Icons.auto_stories_rounded,
+                      size: 28, color: colors.onSurface.opaque(0.38)),
+                  const SizedBox(height: 10),
+                ],
                 AnymeXText(
                   _lookupController.text.trim().isEmpty
-                      ? 'Use Reverse Image Engines on the left or search a title above'
-                      : 'No database matches for "${_lookupController.text.trim()}"',
-                  size: 13,
+                      ? 'Drop an image on the left, use Reverse Image Engines, or search a title above'
+                      : 'No MangaBaka, AniList, or MAL match for "${_lookupController.text.trim()}" — searching all installed extensions below.',
+                  size: 12.5,
                   color: colors.onSurface.opaque(0.65),
                   textAlign: TextAlign.center,
                 ),
-                if (_lookupController.text.trim().isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  FilledButton.tonalIcon(
-                    onPressed: () => _useOrSearchTitle(
-                      _lookupController.text.trim(),
-                      forceExtensions: true,
-                    ),
-                    icon: const Icon(Icons.extension_rounded, size: 16),
-                    label: AnymeXText(
-                      'Search "${_lookupController.text.trim()}" in All Extensions',
-                      size: 12,
-                    ),
-                  ),
-                ],
               ],
             ),
           )
-        else
+        else ...[
           Column(
-            children: _seriesMatches
+            children: (_showAllDatabaseMatches
+                    ? _seriesMatches
+                    : _seriesMatches.take(3))
                 .map((m) => _buildSeriesMatchCard(colors, m))
                 .toList(),
           ),
+          if (_seriesMatches.length > 3)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(
+                  () => _showAllDatabaseMatches = !_showAllDatabaseMatches,
+                ),
+                icon: Icon(
+                  _showAllDatabaseMatches
+                      ? Icons.expand_less_rounded
+                      : Icons.expand_more_rounded,
+                  size: 18,
+                ),
+                label: AnymeXText(
+                  _showAllDatabaseMatches
+                      ? 'Show fewer database matches'
+                      : 'Show all ${_seriesMatches.length} database matches',
+                  size: 12,
+                  variant: TextVariant.semiBold,
+                ),
+              ),
+            ),
+        ],
       ],
+    );
+  }
+
+  List<Widget> _buildExtensionSearchSlivers(
+    ColorScheme colors, {
+    required double outerHorizontalPad,
+    required double headerHorizontalPad,
+  }) {
+    if (_activeExtensionQuery.isEmpty) {
+      return const [];
+    }
+
+    final sortedItems = sortExtensionSearchItems(_extensionSearchItems);
+    int foundCount = 0;
+    int pendingCount = 0;
+    int failedCount = 0;
+    int emptyCount = 0;
+    for (final item in sortedItems) {
+      switch (item.sortBucket) {
+        case 0:
+          foundCount++;
+          break;
+        case 1:
+          pendingCount++;
+          break;
+        case 2:
+          failedCount++;
+          break;
+        default:
+          emptyCount++;
+          break;
+      }
+    }
+
+    final visibleItems = sortedItems.where((e) {
+      if (e.sortBucket == 0) return true;
+      if (e.sortBucket == 2) return _showFailedExtensions;
+      if (e.sortBucket == 3) return _showEmptyExtensions;
+      return false;
+    }).toList(growable: false);
+
+    final totalCount = sortedItems.length;
+    final doneCount = totalCount - pendingCount;
+    final progress =
+        totalCount > 0 ? (doneCount / totalCount).clamp(0.0, 1.0) : 1.0;
+
+    final altSuggestions = <String>[];
+    final activeNorm =
+        ImageSearchService.normalizeTitleForComparison(_activeExtensionQuery);
+    final seenAlt = <String>{activeNorm};
+    for (final m in _seriesMatches.take(4)) {
+      for (final t in m.searchableTitles) {
+        final norm = ImageSearchService.normalizeTitleForComparison(t);
+        if (norm.isNotEmpty && seenAlt.add(norm)) {
+          altSuggestions.add(t);
+          if (altSuggestions.length >= 6) break;
+        }
+      }
+      if (altSuggestions.length >= 6) break;
+    }
+
+    final slivers = <Widget>[
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(
+          headerHorizontalPad,
+          18,
+          headerHorizontalPad,
+          8,
+        ),
+        sliver: SliverToBoxAdapter(
+          child: Column(
+            key: _extensionSectionKey,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Divider(color: colors.outline.opaque(0.16), height: 1),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Icon(Icons.extension_rounded,
+                      size: 18, color: colors.primary),
+                  const SizedBox(width: 7),
+                  const AnymeXText(
+                    'All Extensions',
+                    size: 15,
+                    variant: TextVariant.bold,
+                  ),
+                  const SizedBox(width: 8),
+                  if (totalCount > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: foundCount > 0
+                            ? colors.primary.opaque(0.18)
+                            : colors.surfaceContainerHighest.opaque(0.5),
+                        borderRadius: BorderRadius.circular(50),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (pendingCount > 0) ...[
+                            SizedBox(
+                              width: 10,
+                              height: 10,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.7,
+                                color: colors.primary,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          AnymeXText(
+                            pendingCount > 0
+                                ? '$doneCount/$totalCount · $foundCount found'
+                                : '$foundCount found',
+                            size: 11,
+                            variant: TextVariant.bold,
+                            color: foundCount > 0 || pendingCount > 0
+                                ? colors.primary
+                                : colors.onSurface.opaque(0.65),
+                          ),
+                        ],
+                      ),
+                    ),
+                  const Spacer(),
+                  InkWell(
+                    onTap: () => _useOrSearchTitle(
+                      _activeExtensionQuery,
+                      forceExtensions: true,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.surfaceContainerHighest.opaque(0.45),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.open_in_new_rounded,
+                            size: 13,
+                            color: colors.primary,
+                          ),
+                          const SizedBox(width: 4),
+                          AnymeXText(
+                            'Full View',
+                            size: 11,
+                            variant: TextVariant.semiBold,
+                            color: colors.primary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              AnymeXText(
+                _activeExtensionAltQuery != null &&
+                        _activeExtensionAltQuery!.isNotEmpty
+                    ? 'Searching "$_activeExtensionQuery" + cross-script "$_activeExtensionAltQuery"'
+                    : 'Searching all $totalCount installed ${_targetItemType.name} extensions for "$_activeExtensionQuery"',
+                size: 11.5,
+                color: colors.onSurface.opaque(0.62),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              if (pendingCount > 0 && totalCount > 0) ...[
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: progress > 0 ? progress : null,
+                    minHeight: 3,
+                    backgroundColor:
+                        colors.surfaceContainerHighest.opaque(0.4),
+                  ),
+                ),
+              ],
+              if (failedCount > 0 || emptyCount > 0) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if (failedCount > 0)
+                      _buildExtensionFilterToggle(
+                        colors: colors,
+                        label: _showFailedExtensions
+                            ? 'Hide failed ($failedCount)'
+                            : 'Show failed ($failedCount)',
+                        active: _showFailedExtensions,
+                        onTap: () => setState(
+                          () => _showFailedExtensions = !_showFailedExtensions,
+                        ),
+                      ),
+                    if (emptyCount > 0)
+                      _buildExtensionFilterToggle(
+                        colors: colors,
+                        label: _showEmptyExtensions
+                            ? 'Hide empty ($emptyCount)'
+                            : 'Show empty ($emptyCount)',
+                        active: _showEmptyExtensions,
+                        onTap: () => setState(
+                          () => _showEmptyExtensions = !_showEmptyExtensions,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+              if (totalCount == 0) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainer.opaque(0.28),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: colors.outline.opaque(0.14)),
+                  ),
+                  child: AnymeXText(
+                    'No ${_targetItemType.name} extensions installed yet. Install extensions to search them automatically here.',
+                    size: 12.5,
+                    color: colors.onSurface.opaque(0.65),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ] else if (visibleItems.isEmpty && pendingCount > 0) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainer.opaque(0.28),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: colors.outline.opaque(0.12)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: colors.primary,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: AnymeXText(
+                              'Querying installed extensions ($doneCount/$totalCount)... matching sources appear here automatically.',
+                              size: 12,
+                              color: colors.onSurface.opaque(0.72),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 158,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: 4,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(width: 10),
+                          itemBuilder: (context, _) => SizedBox(
+                            width: 102,
+                            child: buildSearchCardSkeleton(context),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ] else if (visibleItems.isEmpty && pendingCount == 0) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: colors.surfaceContainer.opaque(0.28),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: colors.outline.opaque(0.14)),
+                  ),
+                  child: Column(
+                    children: [
+                      AnymeXText(
+                        'No extension matches found across $totalCount sources for "$_activeExtensionQuery".',
+                        size: 12.5,
+                        color: colors.onSurface.opaque(0.7),
+                        textAlign: TextAlign.center,
+                      ),
+                      if (altSuggestions.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          alignment: WrapAlignment.center,
+                          children: altSuggestions
+                              .map(
+                                (title) => ActionChip(
+                                  label: AnymeXText(
+                                    'Try "$title"',
+                                    size: 11.5,
+                                    variant: TextVariant.semiBold,
+                                  ),
+                                  onPressed: () =>
+                                      _searchExtensionsInline(title),
+                                  visualDensity: VisualDensity.compact,
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ];
+
+    if (visibleItems.isNotEmpty) {
+      slivers.add(
+        SliverPadding(
+          padding: EdgeInsets.symmetric(horizontal: outerHorizontalPad),
+          sliver: SliverList.builder(
+            itemCount: visibleItems.length,
+            itemBuilder: (context, index) {
+              final item = visibleItems[index];
+              return SourceSearchCarousel(
+                key: ObjectKey(item),
+                item: item,
+                source: item.source,
+                future: item.future,
+                type: _targetItemType,
+                onRetry: () => _retryExtensionItem(item),
+                onVerify: () => unawaited(_verifyExtensionAndRetry(item)),
+                onOpenSettings: () =>
+                    unawaited(_openExtensionSettingsAndRetry(item)),
+              );
+            },
+          ),
+        ),
+      );
+    }
+
+    return slivers;
+  }
+
+  Widget _buildExtensionFilterToggle({
+    required ColorScheme colors,
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        decoration: BoxDecoration(
+          color: active
+              ? colors.primary.opaque(0.18, iReallyMeanIt: true)
+              : colors.surfaceContainerHighest.opaque(0.45, iReallyMeanIt: true),
+          borderRadius: BorderRadius.circular(50),
+        ),
+        child: AnymeXText.semiBold(
+          label,
+          size: 11,
+          color: active ? colors.primary : colors.onSurfaceVariant,
+        ),
+      ),
     );
   }
 
@@ -2023,10 +3148,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                     runSpacing: 4,
                     children: altChips.skip(1).map((alt) {
                       return InkWell(
-                        onTap: () => _useOrSearchTitle(
-                          alt,
-                          forceExtensions: widget.onTitleSelected == null,
-                        ),
+                        onTap: () => _searchExtensionsInline(alt),
                         borderRadius: BorderRadius.circular(6),
                         child: Container(
                           padding: const EdgeInsets.symmetric(
@@ -2062,10 +3184,7 @@ class _SauceFinderViewState extends State<SauceFinderView> {
                         child: const AnymeXText('Use Title', size: 11.5),
                       ),
                     FilledButton.tonal(
-                      onPressed: () => _useOrSearchTitle(
-                        m.title,
-                        forceExtensions: true,
-                      ),
+                      onPressed: () => _searchExtensionsForMatch(m),
                       style: FilledButton.styleFrom(
                         visualDensity: VisualDensity.compact,
                         padding: const EdgeInsets.symmetric(horizontal: 10),

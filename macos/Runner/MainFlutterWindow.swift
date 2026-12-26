@@ -19,11 +19,12 @@ private final class PassiveVisualEffectView: NSVisualEffectView {
   }
 }
 
-class MainFlutterWindow: NSWindow {
+class MainFlutterWindow: NSWindow, NSDraggingDestination {
   private var windowChannel: FlutterMethodChannel?
   private var windowControlsChannel: FlutterMethodChannel?
   private var popupDismissChannel: FlutterMethodChannel?
   private var displayHdrChannel: FlutterMethodChannel?
+  private var imageSearchPlugin: NativeImageSearchPlugin?
   private weak var flutterViewController: FlutterViewController?
   private var backdropView: PassiveVisualEffectView?
   private var mouseDownMonitor: Any?
@@ -95,8 +96,9 @@ class MainFlutterWindow: NSWindow {
     NativeHeadlessWebViewPlugin.register(
       with: flutterViewController.registrar(forPlugin: "NativeHeadlessWebViewPlugin")
     )
-    NativeImageSearchPlugin.register(
-      with: flutterViewController.registrar(forPlugin: "NativeImageSearchPlugin")
+    self.imageSearchPlugin = NativeImageSearchPlugin.register(
+      with: flutterViewController.registrar(forPlugin: "NativeImageSearchPlugin"),
+      window: self
     )
     NativeNetworkMonitorPlugin.register(
       with: flutterViewController.registrar(forPlugin: "NativeNetworkMonitorPlugin")
@@ -446,5 +448,50 @@ class MainFlutterWindow: NSWindow {
     }
     backdropView?.appearance = appearance
     self.appearance = appearance
+  }
+
+  // MARK: - NSDraggingDestination
+
+  private func isDraggingOverWKWebView(_ sender: NSDraggingInfo) -> Bool {
+    guard let contentView = self.contentView else { return false }
+    let locInSuperview =
+      contentView.superview?.convert(sender.draggingLocation, from: nil)
+      ?? sender.draggingLocation
+    return isInsideWKWebView(contentView.hitTest(locInSuperview))
+  }
+
+  func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    if isDraggingOverWKWebView(sender) { return [] }
+    return imageSearchPlugin?.draggingEntered(sender, in: self) ?? []
+  }
+
+  func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    if isDraggingOverWKWebView(sender) {
+      imageSearchPlugin?.draggingExited(sender)
+      return []
+    }
+    return imageSearchPlugin?.draggingUpdated(sender, in: self) ?? []
+  }
+
+  func draggingExited(_ sender: NSDraggingInfo?) {
+    imageSearchPlugin?.draggingExited(sender)
+  }
+
+  func draggingEnded(_ sender: NSDraggingInfo) {
+    imageSearchPlugin?.draggingEnded(sender)
+  }
+
+  func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    if isDraggingOverWKWebView(sender) { return false }
+    return imageSearchPlugin?.prepareForDragOperation(sender) ?? false
+  }
+
+  func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    if isDraggingOverWKWebView(sender) { return false }
+    return imageSearchPlugin?.performDragOperation(sender) ?? false
+  }
+
+  func concludeDragOperation(_ sender: NSDraggingInfo?) {
+    imageSearchPlugin?.concludeDragOperation(sender)
   }
 }

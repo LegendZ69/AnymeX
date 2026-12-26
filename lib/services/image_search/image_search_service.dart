@@ -7,6 +7,14 @@ import 'package:anymex/services/image_search/native_image_search_bridge.dart';
 import 'package:anymex/utils/extension_utils.dart';
 import 'package:http/http.dart' as http;
 
+enum QueryScript {
+  latin,
+  japaneseKana,
+  cjkIdeograph,
+  korean,
+  other,
+}
+
 enum ReverseImageEngine {
   googleLens,
   yandex,
@@ -875,6 +883,237 @@ query ($search: String, $type: MediaType, $perPage: Int, $isAdult: Boolean) {
       }
     }
     return out;
+  }
+
+  static final RegExp _hangulRe =
+      RegExp(r'[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]');
+  static final RegExp _kanaRe = RegExp(r'[\u3040-\u30FF\uFF66-\uFF9F]');
+  static final RegExp _hanRe = RegExp(r'[\u3400-\u9FFF\uF900-\uFAFF]');
+  static final RegExp _latinRe = RegExp(r'[A-Za-z]');
+  static final RegExp _nonAlnumUnicodeRe =
+      RegExp(r'[\s\p{P}\p{S}]+', unicode: true);
+
+  static const Set<String> _latinLangCodes = {
+    'en',
+    'es',
+    'fr',
+    'pt',
+    'de',
+    'it',
+    'id',
+    'vi',
+    'pl',
+    'tr',
+    'nl',
+    'sv',
+    'ro',
+    'cs',
+    'hu',
+    'fi',
+    'da',
+    'no',
+    'tl',
+  };
+
+  /// Detects the primary script of a search query so extension search ordering
+  /// and cross-script fallbacks match source languages accurately.
+  static QueryScript detectQueryScript(String query) {
+    final text = query.trim();
+    if (text.isEmpty) return QueryScript.other;
+    if (_hangulRe.hasMatch(text)) return QueryScript.korean;
+    if (_kanaRe.hasMatch(text)) return QueryScript.japaneseKana;
+    if (_hanRe.hasMatch(text)) return QueryScript.cjkIdeograph;
+    if (_latinRe.hasMatch(text)) return QueryScript.latin;
+    return QueryScript.other;
+  }
+
+  /// Normalizes an extension language tag (e.g., `en-US`, `zh-Hans`, `jp`, `all`)
+  /// into a canonical short language code.
+  static String normalizeExtensionLang(String? rawLang) {
+    final cleaned = (rawLang ?? '').trim().toLowerCase();
+    if (cleaned.isEmpty ||
+        cleaned == 'all' ||
+        cleaned == 'multi' ||
+        cleaned == 'other') {
+      return 'all';
+    }
+    final primary = cleaned.split(RegExp(r'[-_]')).first;
+    return switch (primary) {
+      'jp' || 'jpn' => 'ja',
+      'kr' || 'kor' => 'ko',
+      'cn' || 'tw' || 'hk' || 'zho' => 'zh',
+      'eng' => 'en',
+      _ => primary,
+    };
+  }
+
+  /// Normalizes a series title for strict comparison across punctuation/case differences.
+  static String normalizeTitleForComparison(String value) {
+    return value.trim().toLowerCase().replaceAll(_nonAlnumUnicodeRe, '');
+  }
+
+  /// Stably orders installed extensions so sources whose language matches the
+  /// query's script (followed by multi-language `all` sources) execute first.
+  static List<T> prioritizeExtensionSources<T>(
+    List<T> sources,
+    String query,
+    String? Function(T source) langOf,
+  ) {
+    if (sources.length < 2) return List<T>.from(sources);
+    final script = detectQueryScript(query);
+    if (script == QueryScript.other) return List<T>.from(sources);
+
+    int bucketFor(String lang) {
+      switch (script) {
+        case QueryScript.japaneseKana:
+          if (lang == 'ja') return 0;
+          if (lang == 'all') return 1;
+          if (lang == 'en') return 2;
+          if (lang == 'zh') return 3;
+          if (lang == 'ko') return 4;
+          return 5;
+        case QueryScript.cjkIdeograph:
+          if (lang == 'ja' || lang == 'zh') return 0;
+          if (lang == 'all') return 1;
+          if (lang == 'en') return 2;
+          if (lang == 'ko') return 3;
+          return 4;
+        case QueryScript.korean:
+          if (lang == 'ko') return 0;
+          if (lang == 'all') return 1;
+          if (lang == 'en') return 2;
+          if (lang == 'ja') return 3;
+          if (lang == 'zh') return 4;
+          return 5;
+        case QueryScript.latin:
+          if (lang == 'en') return 0;
+          if (lang == 'all') return 1;
+          if (_latinLangCodes.contains(lang)) return 2;
+          if (lang == 'ja') return 3;
+          if (lang == 'ko') return 4;
+          if (lang == 'zh') return 5;
+          return 6;
+        case QueryScript.other:
+          return 0;
+      }
+    }
+
+    final indexed = sources.asMap().entries.toList(growable: false);
+    indexed.sort((a, b) {
+      final ba = bucketFor(normalizeExtensionLang(langOf(a.value)));
+      final bb = bucketFor(normalizeExtensionLang(langOf(b.value)));
+      return ba != bb ? ba.compareTo(bb) : a.key.compareTo(b.key);
+    });
+    return indexed.map((e) => e.value).toList(growable: false);
+  }
+
+  static bool _isCjkOrKorean(QueryScript script) =>
+      script == QueryScript.japaneseKana ||
+      script == QueryScript.cjkIdeograph ||
+      script == QueryScript.korean;
+
+  /// Extracts the complementary cross-script title from a specific [match]
+  /// relative to [primaryTitle] (e.g., romaji/English for a Japanese title, or
+  /// native Japanese/Korean/Chinese for a Latin title).
+  static String? pickCrossScriptTitleFromMatch(
+    SeriesLookupMatch match, {
+    required String primaryTitle,
+  }) {
+    final normPrimary = normalizeTitleForComparison(primaryTitle);
+    if (normPrimary.isEmpty) return null;
+
+    final primaryScript = detectQueryScript(primaryTitle);
+    final wantLatin = _isCjkOrKorean(primaryScript);
+    final wantNative = primaryScript == QueryScript.latin;
+    if (!wantLatin && !wantNative) return null;
+
+    final candidates = wantLatin
+        ? <String?>[match.title, match.romajiTitle, ...match.altTitles]
+        : <String?>[match.nativeTitle, ...match.altTitles, match.title];
+
+    for (final raw in candidates) {
+      final candidate = raw?.trim() ?? '';
+      if (candidate.isEmpty) continue;
+      if (normalizeTitleForComparison(candidate) == normPrimary) continue;
+      final candidateScript = detectQueryScript(candidate);
+      if (wantLatin && candidateScript == QueryScript.latin) {
+        return candidate;
+      }
+      if (wantNative && _isCjkOrKorean(candidateScript)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  /// Given the active search [query] and database lookup [matches], returns a
+  /// verified cross-script canonical title ONLY when a database match explicitly
+  /// lists [query] among its known titles.
+  static String? pickVerifiedCrossScriptTitle(
+    String query,
+    List<SeriesLookupMatch> matches,
+  ) {
+    final normQuery = normalizeTitleForComparison(query);
+    if (normQuery.isEmpty) return null;
+
+    for (final match in matches) {
+      final confirmsQuery = match.searchableTitles.any(
+        (t) => normalizeTitleForComparison(t) == normQuery,
+      );
+      if (!confirmsQuery) continue;
+      final alt = pickCrossScriptTitleFromMatch(match, primaryTitle: query);
+      if (alt != null && alt.isNotEmpty) return alt;
+    }
+    return null;
+  }
+
+  static bool _langMatchesScript(String lang, QueryScript script) {
+    return switch (script) {
+      QueryScript.latin => _latinLangCodes.contains(lang),
+      QueryScript.japaneseKana => lang == 'ja',
+      QueryScript.cjkIdeograph => lang == 'ja' || lang == 'zh',
+      QueryScript.korean => lang == 'ko',
+      QueryScript.other => false,
+    };
+  }
+
+  /// Selects the best primary and optional zero-result fallback query for an
+  /// extension of language [sourceLang], combining [primaryQuery] with a
+  /// verified cross-script [altQuery] when available.
+  static ({String primary, String? fallback}) selectExtensionQueriesForLang({
+    required String primaryQuery,
+    String? altQuery,
+    String? sourceLang,
+  }) {
+    final p = primaryQuery.trim();
+    final a = altQuery?.trim();
+    if (a == null ||
+        a.isEmpty ||
+        normalizeTitleForComparison(a) == normalizeTitleForComparison(p)) {
+      return (primary: p, fallback: null);
+    }
+
+    final lang = normalizeExtensionLang(sourceLang);
+    if (lang == 'all') {
+      return (primary: p, fallback: a);
+    }
+
+    final primaryScript = detectQueryScript(p);
+    final altScript = detectQueryScript(a);
+    final langMatchesPrimary = _langMatchesScript(lang, primaryScript);
+    final langMatchesAlt = _langMatchesScript(lang, altScript);
+
+    if (langMatchesAlt && !langMatchesPrimary) {
+      // e.g., EN source with Japanese query + verified English/romaji alt -> use alt first.
+      // e.g., JA source with Latin query + verified Japanese native alt -> use alt first, fall back to romaji.
+      final fallback = (primaryScript == QueryScript.latin &&
+              (lang == 'ja' || lang == 'ko' || lang == 'zh'))
+          ? p
+          : null;
+      return (primary: a, fallback: fallback);
+    }
+
+    return (primary: p, fallback: null);
   }
 
   static String _firstNonEmpty(List<dynamic> values) {
