@@ -33,6 +33,11 @@ String? _lookupSyncedUserAgent(String? host) {
     if (ua != null && ua.isNotEmpty) return ua;
     if (parts.length - i <= 2) break;
   }
+  final bare = lower.replaceFirst(RegExp(r'^www\.'), '');
+  if (bare.isNotEmpty) {
+    final wwwUa = AnymeXRuntimeBridge.userAgentMap['www.$bare'];
+    if (wwwUa != null && wwwUa.isNotEmpty) return wwwUa;
+  }
   return null;
 }
 

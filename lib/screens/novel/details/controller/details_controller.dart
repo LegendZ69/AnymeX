@@ -9,6 +9,7 @@ import 'package:anymex/database/isar_models/offline_media.dart';
 import 'package:anymex/screens/anime/widgets/comments/controller/comment_preloader.dart';
 import 'package:anymex/screens/novel/reader/novel_reader.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/series_browser_url.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart';
 import 'package:get/get.dart';
@@ -33,6 +34,14 @@ class NovelDetailsController extends GetxController {
   Rxn<Source> activeSource = Rxn<Source>();
   RxBool isSyncing = false.obs;
   RxString searchedTitle = ''.obs;
+  RxnString matchedSourceUrl = RxnString();
+  RxnString matchedWebUrl = RxnString();
+
+  String? get resolvedBrowserUrl => resolveSeriesBrowserUrl(
+        webUrl: matchedWebUrl.value,
+        seriesUrl: matchedSourceUrl.value,
+        baseUrl: activeSource.value?.baseUrl,
+      );
 
   Media? _cachedSourceMedia;
 
@@ -90,7 +99,15 @@ class NovelDetailsController extends GetxController {
       return;
     }
     try {
+      matchedSourceUrl.value = url.trim().isNotEmpty ? url.trim() : null;
+      matchedWebUrl.value = null;
       final data = await source.methods.getDetail(DMedia(url: url));
+      if (data.webUrl != null && data.webUrl!.trim().isNotEmpty) {
+        matchedWebUrl.value = data.webUrl!.trim();
+      }
+      if (data.url != null && data.url!.trim().isNotEmpty) {
+        matchedSourceUrl.value = data.url!.trim();
+      }
       final fetched = Media.fromDManga(data, ItemType.novel);
       if (fetched.id.isEmpty || fetched.id == '0') {
         fetched.id = url;
@@ -150,6 +167,8 @@ class NovelDetailsController extends GetxController {
     chapters.clear();
     _cachedSourceMedia = null;
     searchedTitle.value = '';
+    matchedSourceUrl.value = null;
+    matchedWebUrl.value = null;
     isChaptersLoading.value = true;
 
     final match = await _searchBestMatch(newSource, initialMedia.title);
@@ -169,8 +188,17 @@ class NovelDetailsController extends GetxController {
       return;
     }
     try {
+      matchedSourceUrl.value =
+          selectedMedia.id.trim().isNotEmpty ? selectedMedia.id.trim() : null;
+      matchedWebUrl.value = null;
       final data =
           await source.methods.getDetail(DMedia(url: selectedMedia.id));
+      if (data.webUrl != null && data.webUrl!.trim().isNotEmpty) {
+        matchedWebUrl.value = data.webUrl!.trim();
+      }
+      if (data.url != null && data.url!.trim().isNotEmpty) {
+        matchedSourceUrl.value = data.url!.trim();
+      }
       final fetched = Media.fromDManga(data, ItemType.novel);
       chapters.value = fetched.altMediaContent ?? [];
       searchedTitle.value = 'Found: ${selectedMedia.title}';

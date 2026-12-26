@@ -47,10 +47,19 @@ class CookieManager extends Interceptor {
 
   void _persistToDisk() {
     if (_cache == null) return;
-    KvHelper.set<String>(
+    KvHelper.setSync<String>(
       _storageKey,
       jsonEncode(_cache!.map((k, v) => MapEntry(k, v.toJson()))),
     );
+  }
+
+  /// Immediately cancels any pending debounce timer and synchronously commits
+  /// persisted cookies to Isar so state survives abrupt quit / Cmd+Q.
+  void flushToDiskNow() {
+    _saveDebounceTimer?.cancel();
+    _saveDebounceTimer = null;
+    if (_cache == null) return;
+    _persistToDisk();
   }
 
   void _scheduleSave() {
@@ -170,7 +179,7 @@ class CookieManager extends Interceptor {
     _cache = {};
     _sessionCookies.clear();
 
-    KvHelper.set<String>(_storageKey, "{}");
+    KvHelper.setSync<String>(_storageKey, "{}");
   }
 
   Future<void> deleteCookiesForDomain(String domain) async {
@@ -499,7 +508,98 @@ class CookieManager extends Interceptor {
     }
   }
 
-  Future<void> syncAllToRuntimeBridge() async {
+  static List<Map<String, dynamic>> toBridgeStructuredCookies(
+    Iterable<StoredCookie> list,
+  ) {
+    return list
+        .map((c) => <String, dynamic>{
+              'name': c.name,
+              'value': c.value,
+              'domain': c.hostOnly ? c.domain : '.${c.domain}',
+              'path': c.path,
+              'isSecure': c.secure,
+              'isHttpOnly': c.httpOnly,
+              if (c.expires != null)
+                'expires': c.expires!.millisecondsSinceEpoch,
+              'updatedAtMs': c.lastAccessed.millisecondsSinceEpoch,
+            })
+        .toList();
+  }
+
+  /// Merges cookies exported from the desktop OkHttp runtime back into Dart's
+  /// persisted cookie store, keeping whichever record is newer.
+  int mergeBridgeCookies(
+    Iterable<dynamic> rawCookies, {
+    bool flushImmediately = true,
+  }) {
+    final persistent = _loadAll();
+    final now = DateTime.now();
+    var mergedCount = 0;
+
+    for (final raw in rawCookies) {
+      if (raw is! Map) continue;
+      final map = Map<String, dynamic>.from(raw);
+      final name = map['name']?.toString().trim() ?? '';
+      if (name.isEmpty) continue;
+      final value = map['value']?.toString() ?? '';
+      final rawDomain = map['domain']?.toString().trim() ?? '';
+      if (rawDomain.isEmpty) continue;
+      final hostOnly = !rawDomain.startsWith('.');
+      final domain = normalizeDomain(rawDomain);
+      if (domain.isEmpty) continue;
+      final rawPath = map['path']?.toString().trim() ?? '/';
+      final path = rawPath.startsWith('/') ? rawPath : '/';
+      final expiresMs = map['expires'];
+      final expires = expiresMs is num
+          ? DateTime.fromMillisecondsSinceEpoch(expiresMs.toInt(), isUtc: true)
+          : null;
+      if (expires != null && !expires.isAfter(now)) continue;
+
+      final updatedAtMs = map['updatedAtMs'];
+      final updatedAt = updatedAtMs is num
+          ? DateTime.fromMillisecondsSinceEpoch(updatedAtMs.toInt(), isUtc: true)
+          : now;
+
+      final incoming = StoredCookie(
+        name: name,
+        value: value,
+        domain: domain,
+        hostOnly: hostOnly,
+        path: path,
+        expires: expires,
+        secure: map['isSecure'] == true,
+        httpOnly: map['isHttpOnly'] == true,
+        priority: CookiePriority.medium,
+        partitioned: false,
+        session: false,
+        created: updatedAt,
+        lastAccessed: updatedAt,
+      );
+
+      final existing = persistent[incoming.id];
+      if (existing != null &&
+          !existing.isExpired &&
+          existing.lastAccessed.isAfter(incoming.lastAccessed)) {
+        continue;
+      }
+
+      persistent[incoming.id] = existing == null
+          ? incoming
+          : incoming.copyWith(created: existing.created);
+      _sessionCookies.remove(incoming.id);
+      mergedCount++;
+    }
+
+    if (mergedCount > 0) {
+      _saveAll(persistent);
+      if (flushImmediately) {
+        flushToDiskNow();
+      }
+    }
+    return mergedCount;
+  }
+
+  Future<void> syncAllToRuntimeBridge({bool onlyIfNewer = false}) async {
     final valid = allCookies.where((c) => !c.isExpired).toList();
     if (valid.isEmpty) return;
 
@@ -514,22 +614,12 @@ class CookieManager extends Interceptor {
       final host = entry.key;
       final list = entry.value;
       final cookieString = list.map((c) => '${c.name}=${c.value}').join('; ');
-      final structured = list
-          .map((c) => <String, dynamic>{
-                'name': c.name,
-                'value': c.value,
-                'domain': c.hostOnly ? c.domain : '.${c.domain}',
-                'path': c.path,
-                'isSecure': c.secure,
-                'isHttpOnly': c.httpOnly,
-                if (c.expires != null)
-                  'expires': c.expires!.millisecondsSinceEpoch,
-              })
-          .toList();
+      final structured = toBridgeStructuredCookies(list);
       await AnymeXRuntimeBridge.setCookies(
         'https://$host',
         cookieString,
         cookies: structured,
+        onlyIfNewer: onlyIfNewer,
       );
     }
   }
@@ -574,6 +664,47 @@ class CookieManager extends Interceptor {
     saveWebViewCookies(url, cookies);
   }
 
+  static webview.WebViewCookie _toWebViewCookie(StoredCookie cookie) {
+    final sameSite = switch (cookie.sameSite) {
+      CookieSameSite.none => webview.WebViewCookieSameSite.none,
+      CookieSameSite.lax => webview.WebViewCookieSameSite.lax,
+      CookieSameSite.strict => webview.WebViewCookieSameSite.strict,
+      null => null,
+    };
+    return webview.WebViewCookie(
+      name: cookie.name,
+      value: cookie.value,
+      domain: cookie.hostOnly ? cookie.domain : '.${cookie.domain}',
+      path: cookie.path.isNotEmpty ? cookie.path : '/',
+      expires: cookie.expires,
+      isSecure: cookie.secure,
+      isHttpOnly: cookie.httpOnly,
+      sameSite: sameSite,
+    );
+  }
+
+  /// Restores persisted non-expired cookies matching [uri] into the platform
+  /// WebView cookie store when they are missing (e.g. session cookies dropped
+  /// by WKWebView on macOS app quit).
+  Future<int> applyCookiesToWebViewForUri(
+    Uri uri, {
+    Set<String> existingNames = const {},
+  }) async {
+    final cookies = getValidCookies(uri);
+    if (cookies.isEmpty) return 0;
+    final manager = webview.WebViewCookieManager();
+    var restored = 0;
+    for (final cookie in cookies) {
+      if (cookie.isExpired) continue;
+      if (existingNames.contains(cookie.name)) continue;
+      try {
+        await manager.setCookie(_toWebViewCookie(cookie));
+        restored++;
+      } catch (_) {}
+    }
+    return restored;
+  }
+
   Future<void> applyCookiesToWebView(
     webview.WebViewController? controller,
   ) async {
@@ -587,14 +718,7 @@ class CookieManager extends Interceptor {
       }
 
       try {
-        await manager.setCookie(
-          webview.WebViewCookie(
-            name: cookie.name,
-            value: cookie.value,
-            domain: cookie.domain,
-            path: cookie.path,
-          ),
-        );
+        await manager.setCookie(_toWebViewCookie(cookie));
       } catch (_) {}
     }
   }
@@ -617,7 +741,7 @@ class CookieManager extends Interceptor {
     _saveDebounceTimer?.cancel();
     _cache?.clear();
 
-    KvHelper.set<String>(_storageKey, "{}");
+    KvHelper.setSync<String>(_storageKey, "{}");
   }
 
   List<StoredCookie> getCookiesForDomain(String domain) {
@@ -670,7 +794,7 @@ class CookieManager extends Interceptor {
     _cache = {};
     _sessionCookies.clear();
 
-    KvHelper.set<String>(_storageKey, "{}");
+    KvHelper.setSync<String>(_storageKey, "{}");
 
     await webview.WebViewCookieManager().clearCookies();
   }

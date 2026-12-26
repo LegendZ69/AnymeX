@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 
+import '../../AnymeXBridge.dart';
 import '../../ExtensionManager.dart';
 import '../../Extensions/SourceMethods.dart';
 import '../../Logger.dart';
@@ -27,8 +28,20 @@ class MangayomiSourceMethods implements SourceMethods {
 
   MangayomiSourceMethods(Source source) : source = source as MSource;
 
+  Future<void> _ensureSourceCookies([String? url]) async {
+    final target = (url != null &&
+            (url.startsWith('http://') || url.startsWith('https://')))
+        ? url
+        : source.baseUrl;
+    if (target == null || target.trim().isEmpty) return;
+    try {
+      await AnymeXRuntimeBridge.onEnsureCookiesForUrl?.call(target);
+    } catch (_) {}
+  }
+
   @override
   Future<DMedia> getDetail(DMedia media, {SourceParams? parameters}) async {
+    await _ensureSourceCookies(media.url);
     try {
       final data = await getCachedExtensionService(source).getDetail(media.url!);
 
@@ -76,6 +89,7 @@ class MangayomiSourceMethods implements SourceMethods {
 
   @override
   Future<Pages> getLatestUpdates(int page, {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final data = await getCachedExtensionService(source).getLatestUpdates(page);
 
     return Pages(hasNextPage: data.hasNextPage, list: _mapMediaList(data.list));
@@ -83,6 +97,7 @@ class MangayomiSourceMethods implements SourceMethods {
 
   @override
   Future<Pages> getPopular(int page, {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final data = await getCachedExtensionService(source).getPopular(page);
 
     return Pages(hasNextPage: data.hasNextPage, list: _mapMediaList(data.list));
@@ -91,6 +106,7 @@ class MangayomiSourceMethods implements SourceMethods {
   @override
   Future<Pages> search(String query, int page, List filters,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     List<dynamic> activeFilters = filters;
     if (filters.isNotEmpty && filters.first is Map) {
       try {
@@ -220,6 +236,7 @@ class MangayomiSourceMethods implements SourceMethods {
   @override
   Future<List<PageUrl>> getPageList(DEpisode episode,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies(episode.url);
     try {
       final data = await getCachedExtensionService(source).getPageList(episode.url!);
       return data.map((e) => PageUrl(e.url, headers: e.headers)).toList();
@@ -232,6 +249,7 @@ class MangayomiSourceMethods implements SourceMethods {
   @override
   Future<List<Video>> getVideoList(DEpisode episode,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies(episode.url);
     try {
       final data = await getCachedExtensionService(source).getVideoList(episode.url!);
       return data.map((e) {

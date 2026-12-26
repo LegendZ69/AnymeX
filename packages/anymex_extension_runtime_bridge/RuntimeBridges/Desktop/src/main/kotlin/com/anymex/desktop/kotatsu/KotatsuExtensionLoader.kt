@@ -154,55 +154,26 @@ object KotatsuExtensionLoader {
                 .dns(eu.kanade.tachiyomi.network.BridgeDns)
                 .cookieJar(cookieJar)
                 .addInterceptor { chain ->
-                    val request = chain.request()
-                    val host = request.url.host
-                    var customUa = System.getProperty("anymex.ua.$host")
-                    if (customUa.isNullOrEmpty()) {
-                        val parts = host.split(".")
-                        if (parts.size >= 2) {
-                            val parentDomain = parts.takeLast(2).joinToString(".")
-                            customUa = System.getProperty("anymex.ua.$parentDomain")
-                        }
-                    }
-                    if (!customUa.isNullOrEmpty()) {
-                        val newRequest = request.newBuilder()
-                            .header("User-Agent", customUa)
-                            .build()
-                        chain.proceed(newRequest)
-                    } else {
-                        chain.proceed(request)
-                    }
+                    chain.proceed(eu.kanade.tachiyomi.network.NetworkHelper.applyUserAgentToRequest(chain.request()))
+                }
+                .addNetworkInterceptor { chain ->
+                    chain.proceed(eu.kanade.tachiyomi.network.NetworkHelper.applyUserAgentToRequest(chain.request()))
                 }
                 .build()
+                .also { eu.kanade.tachiyomi.network.NetworkHelper.registerClient(it) }
         }
 
         override val cookieJar: CookieJar = object : CookieJar {
-            private val cookieStore = ConcurrentHashMap<String, List<Cookie>>()
             override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                cookieStore[url.host] = cookies
+                eu.kanade.tachiyomi.network.NetworkHelper.saveResponseCookies(url, cookies)
             }
             override fun loadForRequest(url: HttpUrl): List<Cookie> {
-                val list = mutableListOf<Cookie>()
-                val memoryCookies = cookieStore[url.host]
-                if (memoryCookies != null) {
-                    list.addAll(memoryCookies)
-                }
-                try {
-                    val uri = url.toUri()
-                    val sharedCookies = eu.kanade.tachiyomi.network.NetworkHelper.sharedCookieManager.cookieStore.get(uri)
-                    sharedCookies.forEach { httpCookie ->
-                        val cookieStr = "${httpCookie.name}=${httpCookie.value}"
-                        val cookie = Cookie.parse(url, cookieStr)
-                        if (cookie != null) {
-                            if (list.none { it.name == cookie.name }) {
-                                list.add(cookie)
-                            }
-                        }
-                    }
+                return try {
+                    eu.kanade.tachiyomi.network.NetworkHelper.loadCookiesForUrl(url)
                 } catch (e: Exception) {
-                    System.err.println("[Kotatsu-Desktop] Failed to load cookies from sharedCookieManager: ${e.message}")
+                    System.err.println("[Kotatsu-Desktop] Failed to load cookies from NetworkHelper: ${e.message}")
+                    emptyList()
                 }
-                return list
             }
         }
 
@@ -225,8 +196,8 @@ object KotatsuExtensionLoader {
             }
         }
 
-        override fun getDefaultUserAgent(): String = 
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        override fun getDefaultUserAgent(): String =
+            eu.kanade.tachiyomi.network.NetworkHelper.defaultUserAgentProvider()
 
         override fun redrawImageResponse(response: Response, redraw: (image: Bitmap) -> Bitmap): Response {
             val body = response.body ?: return response
@@ -508,7 +479,25 @@ object KotatsuExtensionLoader {
                 else -> 0
             }
 
-            val detailsMap = mapOf(
+            val webUrl = details.publicUrl.trim()
+                .takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                ?: run {
+                    val rawDomain = parser.domain.trim()
+                    val base = if (rawDomain.startsWith("http://") || rawDomain.startsWith("https://")) {
+                        rawDomain
+                    } else if (rawDomain.isNotEmpty()) {
+                        "https://$rawDomain"
+                    } else {
+                        ""
+                    }
+                    if (base.isNotEmpty() && details.url.isNotBlank()) {
+                        eu.kanade.tachiyomi.network.resolveUrl(base, details.url)
+                    } else {
+                        null
+                    }
+                }
+
+            val detailsMap = mutableMapOf<String, Any?>(
                 "title" to details.title,
                 "url" to details.url,
                 "cover" to (details.largeCoverUrl ?: details.coverUrl ?: cover),
@@ -519,6 +508,9 @@ object KotatsuExtensionLoader {
                 "status" to statusVal,
                 "episodes" to mappedChapters
             )
+            if (!webUrl.isNullOrBlank()) {
+                detailsMap["webUrl"] = webUrl
+            }
             gson.toJson(detailsMap)
         } catch (e: Exception) {
             e.printStackTrace()

@@ -11,7 +11,9 @@ import 'package:anymex/screens/novel/details/controller/details_controller.dart'
 import 'package:anymex/screens/novel/details/widgets/chapter_item.dart';
 import 'package:anymex/screens/anime/widgets/wrongtitle_modal.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/series_browser_url.dart';
 import 'package:anymex/utils/theme_extensions.dart';
+import 'package:anymex/widgets/common/cloudflare_webview.dart';
 import 'package:anymex/widgets/common/source_selector.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_progress.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
@@ -301,6 +303,15 @@ class _ChapterSliverSectionState extends State<ChapterSliverSection> {
     return Obx(() {
       final controller = widget.controller;
       final title = controller.searchedTitle.value;
+      final browserUrl = resolveSeriesBrowserUrl(
+        webUrl: controller.matchedWebUrl.value,
+        seriesUrl: controller.matchedSourceUrl.value,
+        baseUrl: controller.activeSource.value?.baseUrl,
+      );
+      final opensSeriesPage = isSeriesSpecificBrowserUrl(
+        browserUrl,
+        controller.activeSource.value?.baseUrl,
+      );
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -309,6 +320,12 @@ class _ChapterSliverSectionState extends State<ChapterSliverSection> {
             installedSources: _sourceController.installedNovelExtensions,
             isManga: false,
             label: context.l10n.selectNovelSource,
+            browserTooltip: opensSeriesPage
+                ? 'Open Series in Built-in Privacy Browser (uBlock Origin)'
+                : 'Open in Built-in Privacy Browser (uBlock Origin)',
+            onCloudflareBypass: (browserUrl != null && browserUrl.isNotEmpty)
+                ? () => context.openCloudflareBypass(browserUrl)
+                : null,
             onSourceSelected: (source) {
               controller.switchSource(source);
             },

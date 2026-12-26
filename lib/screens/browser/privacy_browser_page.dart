@@ -551,6 +551,18 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     final ctrl = tab.controller;
     if (ctrl == null || !mounted) return;
     if (parsed != null) {
+      if (!tab.isPrivate && Get.isRegistered<NetworkManager>()) {
+        try {
+          final existing = await (tab.cookieManager ?? WebViewCookieManager())
+              .getCookies(domain: Uri(scheme: parsed.scheme, host: parsed.host));
+          await Get.find<NetworkManager>()
+              .cookieManager
+              .applyCookiesToWebViewForUri(
+                parsed,
+                existingNames: existing.map((c) => c.name).toSet(),
+              );
+        } catch (_) {}
+      }
       await _initCookieBaseline(tab, parsed);
       await ctrl.loadRequest(parsed);
     }
@@ -621,17 +633,12 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
       );
     } catch (_) {}
 
-    // Configure User-Agent: respect explicit preset, otherwise host-saved UA.
+    // Configure User-Agent: respect explicit user preset; when System Default
+    // is active, let WKWebView keep its native UA so TLS/JS/UA always match
+    // cleanly for Cloudflare and sync that exact UA back to OkHttp.
     final presetUa = _settings.userAgentPreset.userAgent;
     if (presetUa.isNotEmpty) {
       await controller.setUserAgent(presetUa);
-    } else if (initialUri != null && initialUri.host.isNotEmpty) {
-      final hostLower = initialUri.host.toLowerCase();
-      final savedUa = AnymeXRuntimeBridge.userAgentMap[hostLower] ??
-          AnymeXRuntimeBridge.userAgentMap[hostLower.replaceFirst('www.', '')];
-      if (savedUa != null && savedUa.isNotEmpty) {
-        await controller.setUserAgent(savedUa);
-      }
     }
 
     await controller.setNavigationDelegate(
@@ -834,10 +841,35 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
             snackBar(context.l10n.cloudflareChallengeSolved);
             if (widget.autoCloseOnClearance) {
               await Future.delayed(const Duration(milliseconds: 500));
-              if (!mounted) return;
+              if (!mounted || _isClosing) return;
               _isClosing = true;
               Navigator.of(context).pop(true);
             }
+          } else if (!tab.isPrivate && mounted && !_isClosing) {
+            // macOS WKHTTPCookieStore can commit HttpOnly cf_clearance cookies
+            // asynchronously shortly after didFinishNavigation. Perform one
+            // follow-up capture so fresh clearance is always persisted.
+            final scheduledUrl = tab.url;
+            Future.delayed(const Duration(milliseconds: 450), () async {
+              if (!mounted || _isClosing || !_tabs.contains(tab)) return;
+              if (tab.url != scheduledUrl) return;
+              try {
+                final lateCleared = await _syncCookiesAndUserAgent(tab);
+                if (lateCleared && mounted && !_isClosing) {
+                  setState(() {
+                    tab.synced = true;
+                    _anySynced = true;
+                  });
+                  snackBar(context.l10n.cloudflareChallengeSolved);
+                  if (widget.autoCloseOnClearance) {
+                    await Future.delayed(const Duration(milliseconds: 400));
+                    if (!mounted || _isClosing) return;
+                    _isClosing = true;
+                    Navigator.of(context).pop(true);
+                  }
+                }
+              } catch (_) {}
+            });
           }
         },
       ),
@@ -1557,14 +1589,27 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     final seenQueryKeys = <String>{};
     void addQueryUri(Uri? u) {
       if (u == null || !u.hasScheme || u.host.isEmpty) return;
-      final originUri = Uri(scheme: u.scheme, host: u.host);
+      final hostLower = u.host.toLowerCase();
+      final bareHost = hostLower.replaceFirst(RegExp(r'^www\.'), '');
+      final originUri = Uri(scheme: u.scheme, host: hostLower);
       if (seenQueryKeys.add(originUri.toString())) {
         queryUris.add(originUri);
       }
+      if (bareHost != hostLower && bareHost.contains('.')) {
+        final bareOrigin = Uri(scheme: u.scheme, host: bareHost);
+        if (seenQueryKeys.add(bareOrigin.toString())) {
+          queryUris.add(bareOrigin);
+        }
+      } else if (!hostLower.startsWith('www.') && bareHost.contains('.')) {
+        final wwwOrigin = Uri(scheme: u.scheme, host: 'www.$bareHost');
+        if (seenQueryKeys.add(wwwOrigin.toString())) {
+          queryUris.add(wwwOrigin);
+        }
+      }
       if (u.path.isNotEmpty && u.path != '/') {
-        final fullKey = '${u.scheme}://${u.host}${u.path}';
+        final fullKey = '${u.scheme}://$hostLower${u.path}';
         if (seenQueryKeys.add(fullKey)) {
-          queryUris.add(Uri(scheme: u.scheme, host: u.host, path: u.path));
+          queryUris.add(Uri(scheme: u.scheme, host: hostLower, path: u.path));
         }
       }
     }
@@ -1645,6 +1690,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
       final originUri = Uri.tryParse(origin);
       final cookieString =
           cookies.map((c) => '${c.name}=${c.value}').join('; ');
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
       final structured = cookies
           .map((c) => <String, dynamic>{
                 'name': c.name,
@@ -1656,6 +1702,7 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
                 'isHttpOnly': c.isHttpOnly ?? false,
                 if (c.expires != null)
                   'expires': c.expires!.millisecondsSinceEpoch,
+                'updatedAtMs': nowMs,
               })
           .toList();
 
@@ -1666,7 +1713,11 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
       );
 
       if (networkManager != null && originUri != null) {
-        networkManager.cookieManager.saveWebViewCookies(originUri, cookies);
+        networkManager.cookieManager.saveWebViewCookies(
+          originUri,
+          cookies,
+          flushImmediately: true,
+        );
         networkManager.markHostSynced(originUri.host);
       }
 
@@ -1684,14 +1735,33 @@ class _PrivacyBrowserPageState extends State<PrivacyBrowserPage> {
     try {
       final uaResult =
           await ctrl.runJavaScriptReturningResult('navigator.userAgent');
-      final ua = uaResult.toString().replaceAll('"', '');
+      final ua = uaResult.toString().replaceAll('"', '').trim();
       if (ua.isNotEmpty && ua != 'null') {
-        final targetOrigins = <String>{currentOrigin, initialOrigin};
+        final targetOrigins = <String>{
+          currentOrigin,
+          initialOrigin,
+          ...cookiesByOrigin.keys,
+        };
+        final handledHosts = <String>{};
         for (final targetOrigin in targetOrigins) {
           final targetUri = Uri.tryParse(targetOrigin);
           if (targetUri == null || targetUri.host.isEmpty) continue;
-          await AnymeXRuntimeBridge.setUserAgent(targetOrigin, ua);
-          networkManager?.saveHostUserAgent(targetUri.host, ua);
+          final host = targetUri.host.toLowerCase();
+          if (handledHosts.add(host)) {
+            await AnymeXRuntimeBridge.setUserAgent(
+              '${targetUri.scheme}://$host',
+              ua,
+            );
+            networkManager?.saveHostUserAgent(host, ua);
+          }
+          final bare = host.replaceFirst(RegExp(r'^www\.'), '');
+          if (bare != host && bare.contains('.') && handledHosts.add(bare)) {
+            await AnymeXRuntimeBridge.setUserAgent(
+              '${targetUri.scheme}://$bare',
+              ua,
+            );
+            networkManager?.saveHostUserAgent(bare, ua);
+          }
         }
       }
     } catch (_) {}

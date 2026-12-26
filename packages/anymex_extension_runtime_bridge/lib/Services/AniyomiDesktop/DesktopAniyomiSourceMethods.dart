@@ -103,7 +103,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
     return u;
   }
 
-  Future<void> _ensureSourceCookies([String? relativeOrFullUrl]) async {
+  String? _resolveTargetUrl([String? relativeOrFullUrl]) {
     final baseUrl = source.baseUrl;
     String? targetUrl;
     if (relativeOrFullUrl != null && relativeOrFullUrl.trim().isNotEmpty) {
@@ -119,47 +119,89 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
       }
     }
     targetUrl ??= baseUrl;
-    if (targetUrl == null || targetUrl.isEmpty) return;
+    if (targetUrl == null || targetUrl.isEmpty) return null;
+    return targetUrl;
+  }
+
+  Future<void> _ensureSourceCookies([String? relativeOrFullUrl]) async {
+    final targetUrl = _resolveTargetUrl(relativeOrFullUrl);
+    if (targetUrl == null) return;
     try {
       await AnymeXRuntimeBridge.onEnsureCookiesForUrl?.call(targetUrl);
     } catch (_) {}
   }
 
+  static bool _isCloudflareChallengeError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('cloudflare') ||
+        msg.contains('cf-mitigated') ||
+        msg.contains('http error 403') ||
+        msg.contains('status code 403');
+  }
+
+  Future<T> _runWithCookieRefreshRetry<T>(
+    Future<T> Function() action, {
+    String? url,
+  }) async {
+    await _ensureSourceCookies(url);
+    try {
+      return await action();
+    } catch (e) {
+      if (_isCloudflareChallengeError(e)) {
+        final targetUrl = _resolveTargetUrl(url);
+        if (targetUrl != null) {
+          final refreshed =
+              await AnymeXRuntimeBridge.onRefreshCookiesOnCloudflare
+                      ?.call(targetUrl) ??
+                  false;
+          if (refreshed) {
+            return await action();
+          }
+        }
+      }
+      rethrow;
+    }
+  }
+
   @override
   Future<DMedia> getDetail(DMedia media, {SourceParams? parameters}) async {
-    await _ensureSourceCookies(media.url);
-    final result = await BridgeDispatcher().invokeMethod('getDetail', {
-      'sourceId': source.id,
-      'isAnime': isAnime,
-      'media': {
-        'title': media.title,
-        'url': _sanitizeUrl(media.url),
-        'thumbnail_url': media.cover,
-        'description': media.description,
-        'author': media.author,
-        'artist': media.artist,
-        'genre': media.genre,
+    return _runWithCookieRefreshRetry(
+      url: media.url,
+      () async {
+        final result = await BridgeDispatcher().invokeMethod('getDetail', {
+          'sourceId': source.id,
+          'isAnime': isAnime,
+          'media': {
+            'title': media.title,
+            'url': _sanitizeUrl(media.url),
+            'thumbnail_url': media.cover,
+            'description': media.description,
+            'author': media.author,
+            'artist': media.artist,
+            'genre': media.genre,
+          },
+          if (parameters != null) 'parameters': parameters.toJson(),
+        });
+
+        if (result is Map) {
+          _syncLiveBaseUrl(result['baseUrl']);
+          final err = result['error']?.toString().trim();
+          if (err != null && err.isNotEmpty) {
+            Logger.log('AnymeX Bridge: getDetail failed: $err');
+            throw Exception(err);
+          }
+        }
+
+        final data = await compute(
+          DMedia.fromJson,
+          Map<String, dynamic>.from(result as Map),
+        );
+
+        print("AnymeX Bridge: getDetail result: ${data.toJson()}");
+
+        return data;
       },
-      if (parameters != null) 'parameters': parameters.toJson(),
-    });
-
-    if (result is Map) {
-      _syncLiveBaseUrl(result['baseUrl']);
-      final err = result['error']?.toString().trim();
-      if (err != null && err.isNotEmpty) {
-        Logger.log('AnymeX Bridge: getDetail failed: $err');
-        throw Exception(err);
-      }
-    }
-
-    final data = await compute(
-      DMedia.fromJson,
-      Map<String, dynamic>.from(result as Map),
     );
-
-    print("AnymeX Bridge: getDetail result: ${data.toJson()}");
-
-    return data;
   }
 
   Future<Pages> _parsePagesResult(dynamic result, String operation) async {
@@ -181,33 +223,36 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
 
   @override
   Future<Pages> getLatestUpdates(int page, {SourceParams? parameters}) async {
-    await _ensureSourceCookies();
-    final result = await BridgeDispatcher().invokeMethod('getLatestUpdates', {
-      'sourceId': source.id,
-      'isAnime': isAnime,
-      'page': page,
-      if (parameters != null) 'parameters': parameters.toJson(),
-    });
+    return _runWithCookieRefreshRetry(() async {
+      final result = await BridgeDispatcher().invokeMethod('getLatestUpdates', {
+        'sourceId': source.id,
+        'isAnime': isAnime,
+        'page': page,
+        if (parameters != null) 'parameters': parameters.toJson(),
+      });
 
-    return _parsePagesResult(result, 'getLatestUpdates');
+      return _parsePagesResult(result, 'getLatestUpdates');
+    });
   }
 
   @override
   Future<Pages> getPopular(int page, {SourceParams? parameters}) async {
-    await _ensureSourceCookies();
-    final result = await BridgeDispatcher().invokeMethod('getPopular', {
-      'sourceId': source.id,
-      'isAnime': isAnime,
-      'page': page,
-      if (parameters != null) 'parameters': parameters.toJson(),
-    });
+    return _runWithCookieRefreshRetry(() async {
+      final result = await BridgeDispatcher().invokeMethod('getPopular', {
+        'sourceId': source.id,
+        'isAnime': isAnime,
+        'page': page,
+        if (parameters != null) 'parameters': parameters.toJson(),
+      });
 
-    return _parsePagesResult(result, 'getPopular');
+      return _parsePagesResult(result, 'getPopular');
+    });
   }
 
   @override
   Future<List<Video>> getVideoList(DEpisode episode,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies(episode.url);
     final result = await BridgeDispatcher().invokeMethod('getVideoList', {
       'sourceId': source.id,
       'isAnime': isAnime,
@@ -239,6 +284,7 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
   @override
   Stream<Video> getVideoListStream(DEpisode episode,
       {SourceParams? parameters}) async* {
+    await _ensureSourceCookies(episode.url);
     if (Platform.isIOS) {
       final videos = await getVideoList(episode, parameters: parameters);
       for (final v in videos) {
@@ -279,55 +325,60 @@ class DesktopAniyomiSourceMethods extends SourceMethods {
   @override
   Future<List<PageUrl>> getPageList(DEpisode episode,
       {SourceParams? parameters}) async {
-    await _ensureSourceCookies(episode.url);
-    final result = await BridgeDispatcher().invokeMethod('getPageList', {
-      'sourceId': source.id,
-      'isAnime': isAnime,
-      'episode': {
-        'name': episode.name,
-        'url': _sanitizeUrl(episode.url),
-        'date_upload': episode.dateUpload,
-        'description': episode.description,
-        'episode_number': episode.episodeNumber,
-        'scanlator': episode.scanlator,
-        'memo': episode.memo ?? episode.description,
+    return _runWithCookieRefreshRetry(
+      url: episode.url,
+      () async {
+        final result = await BridgeDispatcher().invokeMethod('getPageList', {
+          'sourceId': source.id,
+          'isAnime': isAnime,
+          'episode': {
+            'name': episode.name,
+            'url': _sanitizeUrl(episode.url),
+            'date_upload': episode.dateUpload,
+            'description': episode.description,
+            'episode_number': episode.episodeNumber,
+            'scanlator': episode.scanlator,
+            'memo': episode.memo ?? episode.description,
+          },
+          if (parameters != null) 'parameters': parameters.toJson(),
+        });
+
+        if (result is Map && result.containsKey('error')) {
+          final errMsg = result['error']?.toString() ?? 'Unknown error';
+          Logger.log("AnymeX Bridge: getPageList failed: $errMsg");
+          throw Exception(errMsg);
+        }
+
+        if (result is! List) {
+          Logger.log("AnymeX Bridge: getPageList returned invalid data: $result");
+          return [];
+        }
+
+        return compute(parsePageUrls, List<dynamic>.from(result));
       },
-      if (parameters != null) 'parameters': parameters.toJson(),
-    });
-
-    if (result is Map && result.containsKey('error')) {
-      final errMsg = result['error']?.toString() ?? 'Unknown error';
-      Logger.log("AnymeX Bridge: getPageList failed: $errMsg");
-      throw Exception(errMsg);
-    }
-
-    if (result is! List) {
-      Logger.log("AnymeX Bridge: getPageList returned invalid data: $result");
-      return [];
-    }
-
-    return compute(parsePageUrls, List<dynamic>.from(result));
+    );
   }
 
   @override
   Future<Pages> search(String query, int page, List filters,
       {SourceParams? parameters}) async {
-    await _ensureSourceCookies();
-    final mappedFilters = filters.map((f) {
-      if (f is Map) return f;
-      return _mapClassToAniyomiFilter(f);
-    }).where((f) => f != null).toList();
+    return _runWithCookieRefreshRetry(() async {
+      final mappedFilters = filters.map((f) {
+        if (f is Map) return f;
+        return _mapClassToAniyomiFilter(f);
+      }).where((f) => f != null).toList();
 
-    final result = await BridgeDispatcher().invokeMethod('search', {
-      'sourceId': source.id,
-      'isAnime': isAnime,
-      'query': query,
-      'page': page,
-      'filters': mappedFilters,
-      if (parameters != null) 'parameters': parameters.toJson(),
+      final result = await BridgeDispatcher().invokeMethod('search', {
+        'sourceId': source.id,
+        'isAnime': isAnime,
+        'query': query,
+        'page': page,
+        'filters': mappedFilters,
+        if (parameters != null) 'parameters': parameters.toJson(),
+      });
+
+      return _parsePagesResult(result, 'search');
     });
-
-    return _parsePagesResult(result, 'search');
   }
 
   @override

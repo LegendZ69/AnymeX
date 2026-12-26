@@ -16,8 +16,26 @@ class DesktopKotatsuSourceMethods extends SourceMethods {
     return result;
   }
 
+  Future<void> _ensureSourceCookies([String? url]) async {
+    final base = source.baseUrl?.trim() ?? '';
+    final normalizedBase = base.isEmpty
+        ? null
+        : (base.startsWith('http://') || base.startsWith('https://')
+            ? base
+            : 'https://$base');
+    final target = (url != null &&
+            (url.startsWith('http://') || url.startsWith('https://')))
+        ? url
+        : normalizedBase;
+    if (target == null || target.isEmpty) return;
+    try {
+      await AnymeXRuntimeBridge.onEnsureCookiesForUrl?.call(target);
+    } catch (_) {}
+  }
+
   @override
   Future<DMedia> getDetail(DMedia media, {SourceParams? parameters}) async {
+    await _ensureSourceCookies(media.url);
     final result = await BridgeDispatcher().invokeMethod('kotatsuGetDetail', {
       'sourceId': source.id,
       'media': {
@@ -36,6 +54,7 @@ class DesktopKotatsuSourceMethods extends SourceMethods {
 
   @override
   Future<Pages> getLatestUpdates(int page, {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final result =
         await BridgeDispatcher().invokeMethod('kotatsuGetLatestUpdates', {
       'sourceId': source.id,
@@ -51,6 +70,7 @@ class DesktopKotatsuSourceMethods extends SourceMethods {
 
   @override
   Future<Pages> getPopular(int page, {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final result = await BridgeDispatcher().invokeMethod('kotatsuGetPopular', {
       'sourceId': source.id,
       'page': page,
@@ -72,6 +92,7 @@ class DesktopKotatsuSourceMethods extends SourceMethods {
   @override
   Future<List<PageUrl>> getPageList(DEpisode episode,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies(episode.url);
     final result = await BridgeDispatcher().invokeMethod('kotatsuGetPageList', {
       'sourceId': source.id,
       'episode': {
@@ -87,6 +108,7 @@ class DesktopKotatsuSourceMethods extends SourceMethods {
   @override
   Future<Pages> search(String query, int page, List filters,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies();
     final result = await BridgeDispatcher().invokeMethod('kotatsuSearch', {
       'sourceId': source.id,
       'query': query,

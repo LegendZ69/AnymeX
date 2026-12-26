@@ -10,12 +10,23 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object BridgeDns : Dns {
     @Volatile
     private var delegate: Dns = Dns.SYSTEM
+
+    @Volatile
+    private var activeBootstrapClient: OkHttpClient? = null
+
+    private val preferredFamilyByHost = ConcurrentHashMap<String, Int>()
+    private val dualStackHosts = ConcurrentHashMap<String, Boolean>()
+    private val lastFirstFamilyByHost = ConcurrentHashMap<String, Int>()
 
     @Volatile
     var currentMode: String = "system"
@@ -29,8 +40,14 @@ object BridgeDns : Dns {
     var currentIp: String? = null
         private set
 
+    private fun normalizeHost(hostname: String): String =
+        hostname.trim().lowercase(Locale.ROOT)
+
+    private fun familyOf(addr: InetAddress): Int =
+        if (addr is Inet6Address) 6 else 4
+
     override fun lookup(hostname: String): List<InetAddress> {
-        return try {
+        val raw = try {
             val addresses = delegate.lookup(hostname)
             if (addresses.isEmpty()) {
                 Dns.SYSTEM.lookup(hostname)
@@ -48,11 +65,75 @@ object BridgeDns : Dns {
                 throw e
             }
         }
+
+        val host = normalizeHost(hostname)
+        if (host.isNotEmpty() && raw.isNotEmpty()) {
+            val hasV4 = raw.any { it is Inet4Address }
+            val hasV6 = raw.any { it is Inet6Address }
+            dualStackHosts[host] = hasV4 && hasV6
+
+            val preferred = preferredFamilyByHost[host]
+            val ordered = if (preferred != null && hasV4 && hasV6) {
+                if (preferred == 6) {
+                    raw.filterIsInstance<Inet6Address>() + raw.filterIsInstance<Inet4Address>()
+                } else {
+                    raw.filterIsInstance<Inet4Address>() + raw.filterIsInstance<Inet6Address>()
+                }
+            } else {
+                raw
+            }
+            ordered.firstOrNull()?.let { first ->
+                lastFirstFamilyByHost[host] = familyOf(first)
+            }
+            return ordered
+        }
+
+        return raw
+    }
+
+    fun hasBothAddressFamilies(hostname: String): Boolean {
+        val host = normalizeHost(hostname)
+        if (host.isEmpty()) return false
+        dualStackHosts[host]?.let { return it }
+        return try {
+            val addrs = lookup(host)
+            addrs.any { it is Inet4Address } && addrs.any { it is Inet6Address }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun flipPreferredAddressFamily(hostname: String): Boolean {
+        val host = normalizeHost(hostname)
+        if (host.isEmpty() || !hasBothAddressFamilies(host)) return false
+        val current = preferredFamilyByHost[host] ?: lastFirstFamilyByHost[host] ?: 4
+        val next = if (current == 6) 4 else 6
+        preferredFamilyByHost[host] = next
+        System.err.println("[BridgeDns] Flipped preferred IP family for $host: IPv$current -> IPv$next")
+        return true
+    }
+
+    fun clearPreferredAddressFamily(hostname: String) {
+        val host = normalizeHost(hostname)
+        if (host.isNotEmpty()) {
+            preferredFamilyByHost.remove(host)
+        }
+    }
+
+    fun resetConnections() {
+        preferredFamilyByHost.clear()
+        dualStackHosts.clear()
+        lastFirstFamilyByHost.clear()
+        try {
+            activeBootstrapClient?.connectionPool?.evictAll()
+        } catch (_: Exception) {}
     }
 
     fun setDns(mode: String?, url: String? = null, ip: String? = null) {
         val selectedMode = mode?.lowercase()?.trim() ?: "system"
         if (selectedMode == "system" || selectedMode.isEmpty()) {
+            try { activeBootstrapClient?.connectionPool?.evictAll() } catch (_: Exception) {}
+            activeBootstrapClient = null
             delegate = Dns.SYSTEM
             currentMode = "system"
             currentUrl = null
@@ -126,6 +207,8 @@ object BridgeDns : Dns {
                     builder.bootstrapDnsHosts(bootstrapHosts)
                 }
 
+                try { activeBootstrapClient?.connectionPool?.evictAll() } catch (_: Exception) {}
+                activeBootstrapClient = bootstrapClient
                 delegate = builder.build()
                 currentMode = selectedMode
                 currentUrl = targetDohUrl

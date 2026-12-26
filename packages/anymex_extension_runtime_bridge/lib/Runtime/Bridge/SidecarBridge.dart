@@ -126,6 +126,9 @@ class SidecarBridge {
       final proc = await Process.start(javaPath, [
         '-Djava.awt.headless=true',
         '-Dcom.sun.security.enableAIAcaIssuers=true',
+        '-Djava.net.preferIPv6Addresses=system',
+        '-Dsun.net.inetaddr.ttl=15',
+        '-Dsun.net.inetaddr.negative.ttl=3',
         '-Dfile.encoding=UTF-8',
         '-Dsun.stdout.encoding=UTF-8',
         '-Dsun.stderr.encoding=UTF-8',

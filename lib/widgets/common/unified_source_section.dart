@@ -3,6 +3,7 @@ import 'package:anymex/models/Media/media.dart';
 import 'package:anymex/screens/anime/widgets/wrongtitle_modal.dart';
 import 'package:anymex/screens/extensions/ExtensionSettings/ExtensionSettings.dart';
 import 'package:anymex/utils/function.dart';
+import 'package:anymex/utils/series_browser_url.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/common/cloudflare_webview.dart';
@@ -19,6 +20,9 @@ class UnifiedSourceSection extends StatelessWidget {
   final Function(Source) onSourceSelected;
   final Function(Source)? onSubSourceSelected;
   final Function(DMedia) onWrongTitleMapped;
+  final String? seriesUrl;
+  final String? webUrl;
+  final void Function(String url)? onOpenInBrowser;
 
   const UnifiedSourceSection({
     super.key,
@@ -29,6 +33,9 @@ class UnifiedSourceSection extends StatelessWidget {
     required this.onSourceSelected,
     this.onSubSourceSelected,
     required this.onWrongTitleMapped,
+    this.seriesUrl,
+    this.webUrl,
+    this.onOpenInBrowser,
   });
 
   void _openSourcePreferences(BuildContext context) async {
@@ -87,14 +94,33 @@ class UnifiedSourceSection extends StatelessWidget {
       }
     }
 
+    final browserUrl = resolveSeriesBrowserUrl(
+      webUrl: webUrl,
+      seriesUrl: seriesUrl,
+      baseUrl: activeSource.baseUrl,
+    );
+    final opensSeriesPage = isSeriesSpecificBrowserUrl(
+      browserUrl,
+      activeSource.baseUrl,
+    );
+
     return SourceSelectorWidget(
       activeSource: activeSource,
       installedSources: installedSources,
       isManga: !isNovel && isManga,
       onSourceSelected: onSourceSelected,
       onSubSourceSelected: onSubSourceSelected,
-      onCloudflareBypass: (activeSource.baseUrl?.isNotEmpty ?? false)
-          ? () => context.openCloudflareBypass(activeSource.baseUrl!)
+      browserTooltip: opensSeriesPage
+          ? 'Open Series in Built-in Privacy Browser (uBlock Origin)'
+          : 'Open in Built-in Privacy Browser (uBlock Origin)',
+      onCloudflareBypass: (browserUrl != null && browserUrl.isNotEmpty)
+          ? () {
+              if (onOpenInBrowser != null) {
+                onOpenInBrowser!(browserUrl);
+              } else {
+                context.openCloudflareBypass(browserUrl);
+              }
+            }
           : null,
       onPreferencesTap: () => _openSourcePreferences(context),
       bottomWidget: Row(

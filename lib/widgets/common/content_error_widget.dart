@@ -11,6 +11,7 @@ class ContentErrorWidget extends StatelessWidget {
   final bool isManga;
   final VoidCallback? onRetry;
   final VoidCallback? onWrongTitle;
+  final VoidCallback? onVerify;
 
   const ContentErrorWidget({
     super.key,
@@ -19,6 +20,7 @@ class ContentErrorWidget extends StatelessWidget {
     this.isManga = false,
     this.onRetry,
     this.onWrongTitle,
+    this.onVerify,
   });
 
   String _getEmoticon(String type) {
@@ -161,9 +163,35 @@ class ContentErrorWidget extends StatelessWidget {
 
   Widget _buildActions(BuildContext context, Color accentColor, bool isError) {
     final colors = context.colors;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    return Wrap(
+      alignment: WrapAlignment.center,
+      spacing: 12,
+      runSpacing: 10,
       children: [
+        if (onVerify != null)
+          AnymeXContainerButton(
+            onTap: onVerify!,
+            radius: 12,
+            color: colors.primaryContainer.opaque(0.65, iReallyMeanIt: true),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.verified_user_outlined,
+                  size: 16,
+                  color: colors.onPrimaryContainer,
+                ),
+                const SizedBox(width: 6),
+                AnymeXText(
+                  'Verify',
+                  variant: TextVariant.semiBold,
+                  size: 13,
+                  color: colors.onPrimaryContainer,
+                ),
+              ],
+            ),
+          ),
         if (onRetry != null)
           AnymeXContainerButton(
             onTap: onRetry!,
@@ -189,8 +217,6 @@ class ContentErrorWidget extends StatelessWidget {
               ],
             ),
           ),
-        if (onRetry != null && onWrongTitle != null)
-          const SizedBox(width: 12),
         if (onWrongTitle != null)
           AnymeXContainerButton(
             onTap: onWrongTitle!,

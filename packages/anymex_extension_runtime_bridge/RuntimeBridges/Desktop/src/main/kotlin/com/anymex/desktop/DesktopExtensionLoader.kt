@@ -377,6 +377,7 @@ object DesktopExtensionLoader {
             "setCookies" -> {
                 val url = getSafeString("url")
                 val cookieString = getSafeString("cookieString")
+                val onlyIfNewer = getSafeBoolean("onlyIfNewer", false)
                 val cookiesArray = methodArgs.get("cookies")?.takeIf { it.isJsonArray }?.asJsonArray
                 if (url.isBlank() || (cookieString.isBlank() && (cookiesArray == null || cookiesArray.size() == 0))) {
                     "{\"error\": \"url and cookies or cookieString are required\"}"
@@ -394,6 +395,7 @@ object DesktopExtensionLoader {
                                 val isSecure = obj.get("isSecure")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: false
                                 val isHttpOnly = obj.get("isHttpOnly")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: false
                                 val expires = obj.get("expires")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                                val updatedAtMs = obj.get("updatedAtMs")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
                                 structured.add(
                                     NetworkHelper.Companion.CookieInput(
                                         name = name,
@@ -403,6 +405,7 @@ object DesktopExtensionLoader {
                                         isSecure = isSecure,
                                         isHttpOnly = isHttpOnly,
                                         expiresEpochMs = expires,
+                                        updatedAtMs = updatedAtMs,
                                     ),
                                 )
                             }
@@ -411,13 +414,31 @@ object DesktopExtensionLoader {
                             url = url,
                             cookieString = cookieString,
                             structuredCookies = structured,
+                            onlyIfNewer = onlyIfNewer,
                         )
-                        System.err.println("[RPC] setCookies: injected $count cookie(s) for $url")
+                        System.err.println("[RPC] setCookies: injected $count cookie(s) for $url (onlyIfNewer=$onlyIfNewer)")
                         "ok"
                     } catch (e: Exception) {
                         System.err.println("[RPC] setCookies error: ${e.message}")
                         "{\"error\": \"${e.message}\"}"
                     }
+                }
+            }
+            "getNetworkState" -> {
+                try {
+                    NetworkHelper.exportNetworkStateJson()
+                } catch (e: Exception) {
+                    System.err.println("[RPC] getNetworkState error: ${e.message}")
+                    "{\"cookies\": [], \"userAgents\": {}}"
+                }
+            }
+            "resetNetworkConnections" -> {
+                try {
+                    NetworkHelper.resetConnections()
+                    "ok"
+                } catch (e: Exception) {
+                    System.err.println("[RPC] resetNetworkConnections error: ${e.message}")
+                    "{\"error\": \"${e.message}\"}"
                 }
             }
             "clearCookies" -> {
@@ -434,11 +455,12 @@ object DesktopExtensionLoader {
             "setUserAgent" -> {
                 val url = getSafeString("url")
                 val userAgent = getSafeString("userAgent")
+                val onlyIfMissing = getSafeBoolean("onlyIfMissing", false)
                 if (userAgent.isBlank()) {
                     "{\"error\": \"userAgent is required\"}"
                 } else {
                     try {
-                        NetworkHelper.setUserAgent(url.ifBlank { null }, userAgent)
+                        NetworkHelper.setUserAgent(url.ifBlank { null }, userAgent, onlyIfMissing = onlyIfMissing)
                         val hostLabel = if (url.isBlank()) "default" else (try { java.net.URI(url).host ?: url } catch (_: Exception) { url })
                         System.err.println("[RPC] setUserAgent: stored UA for host=$hostLabel")
                         "ok"
@@ -462,6 +484,7 @@ object DesktopExtensionLoader {
             }
             "ping" -> "pong"
             "exit" -> {
+                try { NetworkHelper.flushPersistedStateNow() } catch (_: Throwable) {}
                 System.exit(0)
                 ""
             }
@@ -634,4 +657,7 @@ fun main(args: Array<String>) = runBlocking {
             }
         }
     }
+    try {
+        NetworkHelper.flushPersistedStateNow()
+    } catch (_: Throwable) {}
 }

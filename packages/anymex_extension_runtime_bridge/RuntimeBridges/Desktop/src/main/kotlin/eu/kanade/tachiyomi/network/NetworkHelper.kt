@@ -2,6 +2,9 @@ package eu.kanade.tachiyomi.network
 
 import android.content.Context
 import android.webkit.CookieManager as WebKitCookieManager
+import com.google.gson.Gson
+import com.google.gson.JsonArray
+import com.google.gson.JsonObject
 import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor
 import eu.kanade.tachiyomi.network.interceptor.UserAgentInterceptor
@@ -12,17 +15,27 @@ import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.net.HttpCookie
 import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 class NetworkHelper(
     context: android.content.Context
 ) {
     companion object {
+        const val FALLBACK_DEFAULT_UA =
+            "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
         data class CookieInput(
             val name: String,
             val value: String,
@@ -31,36 +44,377 @@ class NetworkHelper(
             val isSecure: Boolean = false,
             val isHttpOnly: Boolean = false,
             val expiresEpochMs: Long? = null,
+            val updatedAtMs: Long? = null,
         )
+
+        private data class PersistedCookieRecord(
+            val name: String,
+            val value: String,
+            val domain: String,
+            val path: String,
+            val isSecure: Boolean,
+            val isHttpOnly: Boolean,
+            val expiresEpochMs: Long?,
+            val updatedAtMs: Long,
+        ) {
+            fun isExpired(nowMs: Long): Boolean =
+                expiresEpochMs != null && expiresEpochMs <= nowMs
+        }
 
         val sharedCookieManager = java.net.CookieManager().apply {
             setCookiePolicy(java.net.CookiePolicy.ACCEPT_ALL)
         }
 
+        private val gson = Gson()
         private val cookieStoreLock = Any()
+        private val cookieRecords = LinkedHashMap<String, PersistedCookieRecord>()
+        private val persistedUserAgents = ConcurrentHashMap<String, String>()
+        private val activeClients = CopyOnWriteArrayList<OkHttpClient>()
+        private val persistExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "AnymeX-NetworkStatePersist").apply { isDaemon = true }
+        }
+        @Volatile
+        private var pendingPersistTask: ScheduledFuture<*>? = null
+        @Volatile
+        private var persistedStateLoaded = false
 
-        fun defaultUserAgentProvider() =
-            System.getProperty("anymex.ua.default")?.takeIf { it.isNotBlank() }
-                ?: "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private val networkStateFile: File by lazy {
+            val dir = File(System.getProperty("user.home"), "Documents/AnymeX/ExtensionData")
+            if (!dir.exists()) {
+                try { dir.mkdirs() } catch (_: Exception) {}
+            }
+            File(dir, "network_state.json")
+        }
 
-        fun setUserAgent(url: String?, userAgent: String) {
-            if (userAgent.isBlank()) return
+        init {
+            ensurePersistedStateLoaded()
+            try {
+                Runtime.getRuntime().addShutdownHook(Thread {
+                    flushPersistedStateNow()
+                })
+            } catch (_: Throwable) {}
+        }
+
+        fun registerClient(client: OkHttpClient) {
+            if (!activeClients.contains(client)) {
+                activeClients.add(client)
+            }
+        }
+
+        fun evictConnectionPoolsOnly() {
+            for (c in activeClients) {
+                try {
+                    c.connectionPool.evictAll()
+                } catch (_: Exception) {}
+            }
+        }
+
+        fun resetConnections() {
+            evictConnectionPoolsOnly()
+            BridgeDns.resetConnections()
+            System.err.println("[NetworkHelper] Evicted OkHttp connection pools and reset DNS cache")
+        }
+
+        private fun cookieRecordKey(domain: String, path: String, name: String): String {
+            val cleanDomain = domain.trim().lowercase(Locale.ROOT).removePrefix(".")
+            val cleanPath = if (path.startsWith("/")) path else "/$path"
+            return "$cleanDomain|$cleanPath|$name"
+        }
+
+        private fun ensurePersistedStateLoaded() {
+            if (persistedStateLoaded) return
+            synchronized(cookieStoreLock) {
+                if (persistedStateLoaded) return
+                persistedStateLoaded = true
+                try {
+                    val file = networkStateFile
+                    if (!file.exists() || !file.isFile) return
+                    val text = file.readText(Charsets.UTF_8)
+                    if (text.isBlank()) return
+                    val root = gson.fromJson(text, JsonObject::class.java) ?: return
+                    val nowMs = System.currentTimeMillis()
+
+                    root.getAsJsonObject("userAgents")?.entrySet()?.forEach { (host, el) ->
+                        val ua = el?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                        if (host.isNotBlank() && ua.isNotBlank()) {
+                            if (host == "default") {
+                                if (System.getProperty("anymex.ua.default").isNullOrBlank()) {
+                                    System.setProperty("anymex.ua.default", ua)
+                                    System.setProperty("http.agent", ua)
+                                }
+                                persistedUserAgents["default"] = ua
+                            } else {
+                                val normalized = host.trim().lowercase(Locale.ROOT)
+                                if (System.getProperty("anymex.ua.$normalized").isNullOrBlank()) {
+                                    System.setProperty("anymex.ua.$normalized", ua)
+                                }
+                                persistedUserAgents[normalized] = ua
+                            }
+                        }
+                    }
+
+                    val cookiesArr = root.getAsJsonArray("cookies")
+                    var restoredCount = 0
+                    if (cookiesArr != null) {
+                        val store = sharedCookieManager.cookieStore
+                        val webKitCookies = WebKitCookieManager.getInstance()
+                        for (el in cookiesArr) {
+                            if (!el.isJsonObject) continue
+                            val obj = el.asJsonObject
+                            val name = obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                            if (name.isEmpty()) continue
+                            val value = obj.get("value")?.takeIf { it.isJsonPrimitive }?.asString ?: ""
+                            val domain = obj.get("domain")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                            if (domain.isEmpty()) continue
+                            val path = obj.get("path")?.takeIf { it.isJsonPrimitive }?.asString?.trim()?.takeIf { it.startsWith("/") } ?: "/"
+                            val isSecure = obj.get("isSecure")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: false
+                            val isHttpOnly = obj.get("isHttpOnly")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean ?: false
+                            val expiresEpochMs = obj.get("expires")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                            val updatedAtMs = obj.get("updatedAtMs")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong ?: nowMs
+
+                            if (expiresEpochMs != null && expiresEpochMs <= nowMs) continue
+
+                            val record = PersistedCookieRecord(
+                                name = name,
+                                value = value,
+                                domain = domain,
+                                path = path,
+                                isSecure = isSecure,
+                                isHttpOnly = isHttpOnly,
+                                expiresEpochMs = expiresEpochMs,
+                                updatedAtMs = updatedAtMs,
+                            )
+                            val key = cookieRecordKey(domain, path, name)
+                            cookieRecords[key] = record
+                            addRecordToStoresLocked(store, webKitCookies, record, "https", null, nowMs)
+                            restoredCount++
+                        }
+                    }
+                    if (restoredCount > 0 || persistedUserAgents.isNotEmpty()) {
+                        System.err.println("[NetworkHelper] Restored $restoredCount persisted cookie(s) and ${persistedUserAgents.size} UA(s) from disk")
+                    }
+                } catch (e: Throwable) {
+                    System.err.println("[WARN] Failed to load persisted network state: ${e.message}")
+                }
+            }
+        }
+
+        private fun addRecordToStoresLocked(
+            store: java.net.CookieStore,
+            webKitCookies: WebKitCookieManager,
+            record: PersistedCookieRecord,
+            scheme: String,
+            fallbackUri: URI?,
+            nowMs: Long,
+        ): Boolean {
+            val httpCookie = try {
+                HttpCookie(record.name, record.value).apply {
+                    version = 0
+                    this.domain = record.domain
+                    this.path = record.path
+                    secure = record.isSecure
+                    isHttpOnly = record.isHttpOnly
+                    maxAge = if (record.expiresEpochMs != null) {
+                        val remainingSeconds = (record.expiresEpochMs - nowMs) / 1000L
+                        if (remainingSeconds <= 0L) 0L else remainingSeconds
+                    } else {
+                        -1L
+                    }
+                }
+            } catch (e: Exception) {
+                System.err.println("[WARN] Skipping invalid cookie '${record.name}' for ${record.domain}: ${e.message}")
+                return false
+            }
+
+            if (httpCookie.hasExpired()) return false
+
+            val cleanHost = record.domain.removePrefix(".")
+            val cookieUri = try {
+                URI("$scheme://$cleanHost${record.path}")
+            } catch (_: Exception) {
+                fallbackUri ?: URI("https://$cleanHost/")
+            }
+
+            val toRemove = store.cookies.filter { existing ->
+                existing.name == record.name &&
+                    (existing.domain == null ||
+                        existing.domain.removePrefix(".").equals(cleanHost, ignoreCase = true)) &&
+                    (existing.path == null || existing.path == record.path)
+            }
+            for (stale in toRemove) {
+                try {
+                    store.remove(cookieUri, stale)
+                    if (fallbackUri != null) store.remove(fallbackUri, stale)
+                    store.remove(null, stale)
+                } catch (_: Exception) {}
+            }
+
+            store.add(cookieUri, httpCookie)
+            webKitCookies.setCookiePair(record.domain, record.name, record.value)
+            return true
+        }
+
+        private fun schedulePersistState() {
+            try {
+                pendingPersistTask?.cancel(false)
+                pendingPersistTask = persistExecutor.schedule(
+                    { flushPersistedStateNow() },
+                    250L,
+                    TimeUnit.MILLISECONDS,
+                )
+            } catch (_: Throwable) {}
+        }
+
+        fun flushPersistedStateNow() {
+            try {
+                pendingPersistTask?.cancel(false)
+                pendingPersistTask = null
+            } catch (_: Throwable) {}
+
+            val payloadJson = synchronized(cookieStoreLock) {
+                if (!persistedStateLoaded) return
+                val nowMs = System.currentTimeMillis()
+                cookieRecords.entries.removeIf { (_, rec) -> rec.isExpired(nowMs) }
+
+                val root = JsonObject()
+                val uaObj = JsonObject()
+                for ((k, v) in persistedUserAgents) {
+                    if (k.isNotBlank() && v.isNotBlank()) {
+                        uaObj.addProperty(k, v)
+                    }
+                }
+                root.add("userAgents", uaObj)
+
+                val cookiesArr = JsonArray()
+                for (rec in cookieRecords.values) {
+                    if (rec.isExpired(nowMs)) continue
+                    val obj = JsonObject().apply {
+                        addProperty("name", rec.name)
+                        addProperty("value", rec.value)
+                        addProperty("domain", rec.domain)
+                        addProperty("path", rec.path)
+                        addProperty("isSecure", rec.isSecure)
+                        addProperty("isHttpOnly", rec.isHttpOnly)
+                        if (rec.expiresEpochMs != null) {
+                            addProperty("expires", rec.expiresEpochMs)
+                        }
+                        addProperty("updatedAtMs", rec.updatedAtMs)
+                    }
+                    cookiesArr.add(obj)
+                }
+                root.add("cookies", cookiesArr)
+                gson.toJson(root)
+            }
+
+            try {
+                val target = networkStateFile
+                target.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                val tmp = File(target.parentFile, "${target.name}.tmp")
+                tmp.writeText(payloadJson, Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        target.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Throwable) {
+                    try {
+                        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    } catch (_: Throwable) {
+                        tmp.renameTo(target)
+                    }
+                }
+            } catch (e: Throwable) {
+                System.err.println("[WARN] Failed to persist network state: ${e.message}")
+            }
+        }
+
+        fun exportNetworkStateJson(): String {
+            ensurePersistedStateLoaded()
+            return synchronized(cookieStoreLock) {
+                val nowMs = System.currentTimeMillis()
+                cookieRecords.entries.removeIf { (_, rec) -> rec.isExpired(nowMs) }
+                val root = JsonObject()
+                val uaObj = JsonObject()
+                for ((k, v) in persistedUserAgents) {
+                    if (k.isNotBlank() && v.isNotBlank()) {
+                        uaObj.addProperty(k, v)
+                    }
+                }
+                root.add("userAgents", uaObj)
+
+                val cookiesArr = JsonArray()
+                for (rec in cookieRecords.values) {
+                    if (rec.isExpired(nowMs)) continue
+                    val obj = JsonObject().apply {
+                        addProperty("name", rec.name)
+                        addProperty("value", rec.value)
+                        addProperty("domain", rec.domain)
+                        addProperty("path", rec.path)
+                        addProperty("isSecure", rec.isSecure)
+                        addProperty("isHttpOnly", rec.isHttpOnly)
+                        if (rec.expiresEpochMs != null) {
+                            addProperty("expires", rec.expiresEpochMs)
+                        }
+                        addProperty("updatedAtMs", rec.updatedAtMs)
+                    }
+                    cookiesArr.add(obj)
+                }
+                root.add("cookies", cookiesArr)
+                gson.toJson(root)
+            }
+        }
+
+        fun defaultUserAgentProvider(): String {
+            ensurePersistedStateLoaded()
+            return System.getProperty("anymex.ua.default")?.takeIf { it.isNotBlank() }
+                ?: FALLBACK_DEFAULT_UA
+        }
+
+        fun setUserAgent(url: String?, userAgent: String, onlyIfMissing: Boolean = false) {
+            ensurePersistedStateLoaded()
+            val cleanUa = userAgent.trim()
+            if (cleanUa.isEmpty()) return
             if (url.isNullOrBlank()) {
-                System.setProperty("anymex.ua.default", userAgent)
+                if (onlyIfMissing && !System.getProperty("anymex.ua.default").isNullOrBlank()) {
+                    return
+                }
+                System.setProperty("anymex.ua.default", cleanUa)
+                System.setProperty("http.agent", cleanUa)
+                persistedUserAgents["default"] = cleanUa
+                flushPersistedStateNow()
                 return
             }
             val host = try {
                 URI(url).host?.lowercase(Locale.ROOT)
             } catch (_: Exception) {
                 null
-            } ?: url.trim().lowercase(Locale.ROOT)
+            } ?: url.trim().lowercase(Locale.ROOT).removePrefix(".")
             if (host.isNotEmpty()) {
-                System.setProperty("anymex.ua.$host", userAgent)
+                var changed = false
+                if (!onlyIfMissing || System.getProperty("anymex.ua.$host").isNullOrBlank()) {
+                    System.setProperty("anymex.ua.$host", cleanUa)
+                    persistedUserAgents[host] = cleanUa
+                    changed = true
+                }
+                val bare = host.removePrefix("www.")
+                if (bare != host && bare.contains(".")) {
+                    if (!onlyIfMissing || System.getProperty("anymex.ua.$bare").isNullOrBlank()) {
+                        System.setProperty("anymex.ua.$bare", cleanUa)
+                        persistedUserAgents[bare] = cleanUa
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    flushPersistedStateNow()
+                }
             }
         }
 
         fun getUserAgentForHost(host: String): String? {
-            val cleanHost = host.trim().lowercase(Locale.ROOT)
+            ensurePersistedStateLoaded()
+            val cleanHost = host.trim().lowercase(Locale.ROOT).removePrefix(".")
             if (cleanHost.isEmpty()) return null
             val parts = cleanHost.split(".")
             for (i in 0 until parts.size) {
@@ -70,7 +424,33 @@ class NetworkHelper(
                 if (!ua.isNullOrBlank()) return ua
                 if (parts.size - i <= 2) break
             }
+            val bare = cleanHost.removePrefix("www.")
+            if (bare.isNotEmpty()) {
+                val wwwUa = System.getProperty("anymex.ua.www.$bare")
+                if (!wwwUa.isNullOrBlank()) return wwwUa
+            }
             return null
+        }
+
+        fun applyUserAgentToRequest(request: Request): Request {
+            val customUa = getUserAgentForHost(request.url.host)
+            if (!customUa.isNullOrBlank()) {
+                return if (request.header("User-Agent") == customUa) {
+                    request
+                } else {
+                    request.newBuilder().header("User-Agent", customUa).build()
+                }
+            }
+            val existingUa = request.header("User-Agent")
+            val configuredDefault = System.getProperty("anymex.ua.default")?.takeIf { it.isNotBlank() }
+            if (configuredDefault != null &&
+                (existingUa.isNullOrBlank() ||
+                    existingUa == FALLBACK_DEFAULT_UA ||
+                    existingUa.startsWith("okhttp/", ignoreCase = true))
+            ) {
+                return request.newBuilder().header("User-Agent", configuredDefault).build()
+            }
+            return request
         }
 
         private fun normalizeCookieDomain(rawDomain: String?, fallbackHost: String, allowSubdomainsByDefault: Boolean): String {
@@ -110,7 +490,9 @@ class NetworkHelper(
             url: String,
             cookieString: String = "",
             structuredCookies: List<CookieInput> = emptyList(),
+            onlyIfNewer: Boolean = false,
         ): Int {
+            ensurePersistedStateLoaded()
             val uri = URI(url)
             val fallbackHost = uri.host?.lowercase(Locale.ROOT) ?: return 0
             val scheme = uri.scheme?.lowercase(Locale.ROOT).takeIf { !it.isNullOrBlank() } ?: "https"
@@ -151,112 +533,178 @@ class NetworkHelper(
                     if (name.isEmpty()) continue
                     val value = item.value
 
-                    // Preserve exact domain when structured metadata is supplied; for legacy
-                    // flat Cookie headers without domain attributes, allow subdomain matching
-                    // so API subdomains (e.g. api.example.com) receive the session cookies.
                     val domain = normalizeCookieDomain(
                         rawDomain = item.domain,
                         fallbackHost = fallbackHost,
                         allowSubdomainsByDefault = structuredCookies.isEmpty(),
                     )
                     val path = item.path?.trim()?.takeIf { it.startsWith("/") } ?: "/"
+                    if (item.expiresEpochMs != null && item.expiresEpochMs <= nowMs) continue
 
-                    val httpCookie = try {
-                        HttpCookie(name, value).apply {
-                            version = 0
-                            this.domain = domain
-                            this.path = path
-                            secure = item.isSecure
-                            isHttpOnly = item.isHttpOnly
-                            if (item.expiresEpochMs != null) {
-                                val remainingSeconds = (item.expiresEpochMs - nowMs) / 1000L
-                                if (remainingSeconds <= 0L) {
-                                    // Already expired; skip injecting.
-                                    maxAge = 0L
-                                } else {
-                                    maxAge = remainingSeconds
-                                }
-                            } else {
-                                // Keep alive in memory for the session (do not expire).
-                                maxAge = -1L
-                            }
+                    val incomingUpdatedAt = item.updatedAtMs ?: nowMs
+                    val recordKey = cookieRecordKey(domain, path, name)
+                    if (onlyIfNewer) {
+                        val existingRec = cookieRecords[recordKey]
+                        if (existingRec != null &&
+                            !existingRec.isExpired(nowMs) &&
+                            existingRec.updatedAtMs >= incomingUpdatedAt
+                        ) {
+                            continue
                         }
-                    } catch (e: Exception) {
-                        System.err.println("[WARN] Skipping invalid cookie '$name' for $url: ${e.message}")
-                        continue
                     }
 
-                    if (httpCookie.hasExpired()) continue
+                    val record = PersistedCookieRecord(
+                        name = name,
+                        value = value,
+                        domain = domain,
+                        path = path,
+                        isSecure = item.isSecure,
+                        isHttpOnly = item.isHttpOnly,
+                        expiresEpochMs = item.expiresEpochMs,
+                        updatedAtMs = incomingUpdatedAt,
+                    )
 
-                    val cleanHost = domain.removePrefix(".")
-                    val cookieUri = try {
-                        URI("$scheme://$cleanHost$path")
-                    } catch (_: Exception) {
-                        uri
+                    if (addRecordToStoresLocked(store, webKitCookies, record, scheme, uri, nowMs)) {
+                        cookieRecords[recordKey] = record
+                        injected++
                     }
-
-                    // Remove any stale duplicate (including older cookies with null domain/path).
-                    val toRemove = store.cookies.filter { existing ->
-                        existing.name.equals(name, ignoreCase = false) &&
-                            (existing.domain == null ||
-                                existing.domain.removePrefix(".").equals(cleanHost, ignoreCase = true)) &&
-                            (existing.path == null || existing.path == path)
-                    }
-                    for (stale in toRemove) {
-                        try {
-                            store.remove(cookieUri, stale)
-                            store.remove(uri, stale)
-                            store.remove(null, stale)
-                        } catch (_: Exception) {}
-                    }
-
-                    store.add(cookieUri, httpCookie)
-                    webKitCookies.setCookiePair(domain, name, value)
-                    injected++
                 }
+            }
+            if (injected > 0) {
+                flushPersistedStateNow()
             }
             return injected
         }
 
+        fun saveResponseCookies(url: HttpUrl, cookies: List<Cookie>) {
+            ensurePersistedStateLoaded()
+            if (cookies.isEmpty()) return
+            val uri = try { url.toUri() } catch (_: Exception) { URI(url.toString()) }
+            val scheme = url.scheme.lowercase(Locale.ROOT).ifBlank { "https" }
+            val nowMs = System.currentTimeMillis()
+            val webKitCookies = WebKitCookieManager.getInstance()
+            var mutated = false
+
+            try {
+                synchronized(cookieStoreLock) {
+                    val store = sharedCookieManager.cookieStore
+                    for (cookie in cookies) {
+                        val cleanDomain = cookie.domain.trim().lowercase(Locale.ROOT).removePrefix(".")
+                        val domain = if (cookie.hostOnly) cleanDomain else ".$cleanDomain"
+                        val path = cookie.path.takeIf { it.startsWith("/") } ?: "/"
+                        val recordKey = cookieRecordKey(domain, path, cookie.name)
+                        val cookieUri = try {
+                            URI("$scheme://$cleanDomain$path")
+                        } catch (_: Exception) {
+                            uri
+                        }
+
+                        if (cookie.persistent && cookie.expiresAt <= nowMs) {
+                            val toRemove = store.cookies.filter { existing ->
+                                existing.name == cookie.name &&
+                                    (existing.domain == null ||
+                                        existing.domain.removePrefix(".").equals(cleanDomain, ignoreCase = true)) &&
+                                    (existing.path == null || existing.path == path)
+                            }
+                            for (stale in toRemove) {
+                                try {
+                                    store.remove(cookieUri, stale)
+                                    store.remove(uri, stale)
+                                    store.remove(null, stale)
+                                } catch (_: Exception) {}
+                            }
+                            if (cookieRecords.remove(recordKey) != null) {
+                                mutated = true
+                            }
+                            webKitCookies.removeCookiePair(domain, cookie.name)
+                            continue
+                        }
+
+                        val expiresEpochMs = if (cookie.persistent) cookie.expiresAt else null
+                        val record = PersistedCookieRecord(
+                            name = cookie.name,
+                            value = cookie.value,
+                            domain = domain,
+                            path = path,
+                            isSecure = cookie.secure,
+                            isHttpOnly = cookie.httpOnly,
+                            expiresEpochMs = expiresEpochMs,
+                            updatedAtMs = nowMs,
+                        )
+                        if (addRecordToStoresLocked(store, webKitCookies, record, scheme, uri, nowMs)) {
+                            cookieRecords[recordKey] = record
+                            mutated = true
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                System.err.println("[WARN] Failed to save cookies for ${url.host}: ${e.message}")
+            }
+
+            if (mutated) {
+                schedulePersistState()
+            }
+        }
+
         fun clearCookies(url: String? = null) {
+            ensurePersistedStateLoaded()
             synchronized(cookieStoreLock) {
                 val store = sharedCookieManager.cookieStore
                 if (url.isNullOrBlank()) {
                     store.removeAll()
+                    cookieRecords.clear()
                     WebKitCookieManager.getInstance().removeAllCookies(null)
                     val keys = System.getProperties().stringPropertyNames()
                         .filter { it.startsWith("anymex.ua.") && it != "anymex.ua.default" }
                     keys.forEach { System.clearProperty(it) }
-                    return
-                }
+                    persistedUserAgents.keys.removeIf { it != "default" }
+                } else {
+                    val host = try {
+                        URI(url).host?.lowercase(Locale.ROOT)
+                    } catch (_: Exception) {
+                        url.trim().lowercase(Locale.ROOT)
+                    } ?: return
+                    val cleanHost = host.removePrefix("www.")
 
-                val host = try {
-                    URI(url).host?.lowercase(Locale.ROOT)
-                } catch (_: Exception) {
-                    url.trim().lowercase(Locale.ROOT)
-                } ?: return
-                val cleanHost = host.removePrefix("www.")
-
-                val matching = store.cookies.filter { cookie ->
-                    val cDomain = cookie.domain?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".") ?: ""
-                    cDomain.isNotEmpty() && (
-                        domainMatches(host, cookie.domain) ||
+                    val matching = store.cookies.filter { cookie ->
+                        val cDomain = cookie.domain?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".") ?: ""
+                        cDomain.isNotEmpty() && (
+                            domainMatches(host, cookie.domain) ||
+                                domainMatches(cDomain, cleanHost) ||
+                                cDomain == cleanHost
+                            )
+                    }
+                    for (cookie in matching) {
+                        try {
+                            store.remove(null, cookie)
+                        } catch (_: Exception) {}
+                    }
+                    cookieRecords.entries.removeIf { (_, rec) ->
+                        val cDomain = rec.domain.removePrefix(".")
+                        domainMatches(host, rec.domain) ||
                             domainMatches(cDomain, cleanHost) ||
                             cDomain == cleanHost
-                        )
+                    }
+                    WebKitCookieManager.getInstance().removeCookiesForUrl(url)
+                    System.clearProperty("anymex.ua.$host")
+                    System.clearProperty("anymex.ua.$cleanHost")
+                    System.clearProperty("anymex.ua.www.$cleanHost")
+                    persistedUserAgents.remove(host)
+                    persistedUserAgents.remove(cleanHost)
+                    persistedUserAgents.remove("www.$cleanHost")
                 }
-                for (cookie in matching) {
-                    try {
-                        store.remove(null, cookie)
-                    } catch (_: Exception) {}
-                }
-                WebKitCookieManager.getInstance().removeCookiesForUrl(url)
-                System.clearProperty("anymex.ua.$host")
-                System.clearProperty("anymex.ua.$cleanHost")
+            }
+            flushPersistedStateNow()
+        }
+
+        fun hasClearanceCookie(url: HttpUrl): Boolean {
+            return loadCookiesForUrl(url).any {
+                it.name == "cf_clearance" && it.value.isNotBlank()
             }
         }
 
         fun loadCookiesForUrl(url: HttpUrl): List<Cookie> {
+            ensurePersistedStateLoaded()
             val host = url.host.lowercase(Locale.ROOT)
             val requestPath = url.encodedPath.ifEmpty { "/" }
             val isHttps = url.isHttps
@@ -332,68 +780,7 @@ class NetworkHelper(
 
     val cookieJar = object : CookieJar {
         override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-            if (cookies.isEmpty()) return
-            val uri = try { url.toUri() } catch (_: Exception) { URI(url.toString()) }
-            val scheme = url.scheme.lowercase(Locale.ROOT).ifBlank { "https" }
-            val nowMs = System.currentTimeMillis()
-            val webKitCookies = WebKitCookieManager.getInstance()
-
-            try {
-                synchronized(cookieStoreLock) {
-                    val store = sharedCookieManager.cookieStore
-                    for (cookie in cookies) {
-                        val cleanDomain = cookie.domain.trim().lowercase(Locale.ROOT).removePrefix(".")
-                        val domain = if (cookie.hostOnly) cleanDomain else ".$cleanDomain"
-                        val path = cookie.path.takeIf { it.startsWith("/") } ?: "/"
-                        val cookieUri = try {
-                            URI("$scheme://$cleanDomain$path")
-                        } catch (_: Exception) {
-                            uri
-                        }
-
-                        val toRemove = store.cookies.filter { existing ->
-                            existing.name == cookie.name &&
-                                (existing.domain == null ||
-                                    existing.domain.removePrefix(".").equals(cleanDomain, ignoreCase = true)) &&
-                                (existing.path == null || existing.path == path)
-                        }
-                        for (stale in toRemove) {
-                            try {
-                                store.remove(cookieUri, stale)
-                                store.remove(uri, stale)
-                                store.remove(null, stale)
-                            } catch (_: Exception) {}
-                        }
-
-                        if (cookie.persistent && cookie.expiresAt <= nowMs) {
-                            webKitCookies.removeCookiePair(domain, cookie.name)
-                            continue
-                        }
-
-                        try {
-                            val httpCookie = HttpCookie(cookie.name, cookie.value).apply {
-                                version = 0
-                                this.domain = domain
-                                this.path = path
-                                secure = cookie.secure
-                                isHttpOnly = cookie.httpOnly
-                                maxAge = if (cookie.persistent) {
-                                    ((cookie.expiresAt - nowMs) / 1000L).coerceAtLeast(1L)
-                                } else {
-                                    -1L
-                                }
-                            }
-                            store.add(cookieUri, httpCookie)
-                            webKitCookies.setCookiePair(domain, cookie.name, cookie.value)
-                        } catch (_: Exception) {
-                            sharedCookieManager.put(uri, mapOf("Set-Cookie" to listOf(cookie.toString())))
-                            webKitCookies.setCookiePair(domain, cookie.name, cookie.value)
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                System.err.println("[WARN] Failed to save cookies for ${url.host}: ${e.message}")
-            }
+            saveResponseCookies(url, cookies)
         }
 
         override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -469,26 +856,20 @@ class NetworkHelper(
             })
             .addInterceptor(object : Interceptor {
                 override fun intercept(chain: Interceptor.Chain): Response {
-                    val request = chain.request()
-                    val customUa = getUserAgentForHost(request.url.host)
-                    return if (!customUa.isNullOrEmpty()) {
-                        val newRequest = request.newBuilder()
-                            .header("User-Agent", customUa)
-                            .build()
-                        chain.proceed(newRequest)
-                    } else {
-                        chain.proceed(request)
-                    }
+                    return chain.proceed(applyUserAgentToRequest(chain.request()))
                 }
             })
-            // Leave Accept-Encoding unset on the default client so:
-            // 1. OkHttp's BridgeInterceptor transparently handles gzip BEFORE
-            //    extension application interceptors (such as image descramblers
-            //    like Corona EX) read the response body.
-            // 2. Keiyoushi extensions that attach their own CompressionInterceptor
-            //    (and assert IgnoreGzipInterceptor/BrotliInterceptor are absent
-            //    from networkInterceptors) work without conflict.
-        builder.build()
+            // Enforce synced per-host/default User-Agent right before the wire so
+            // extension-added interceptors and HTTP redirects never drift from the
+            // WebView UA that Cloudflare bound cf_clearance to. Leave
+            // Accept-Encoding untouched so OkHttp's BridgeInterceptor and
+            // Keiyoushi CompressionInterceptor work without conflict.
+            .addNetworkInterceptor(object : Interceptor {
+                override fun intercept(chain: Interceptor.Chain): Response {
+                    return chain.proceed(applyUserAgentToRequest(chain.request()))
+                }
+            })
+        builder.build().also { registerClient(it) }
     }
 
     /**

@@ -14,6 +14,8 @@ extension KvExtensions on Enum {
 
   void set<T>(T value) => KvHelper.set(_storageKey, value);
 
+  void setSync<T>(T value) => KvHelper.setSync(_storageKey, value);
+
   Future<void> setAsync<T>(T value) => KvHelper.setAsync(_storageKey, value);
 
   void delete() => KvHelper.remove(_storageKey);
@@ -155,6 +157,28 @@ class KvHelper {
     isar.writeTxn(() async {
       await isar.collection<KeyValue>().put(data);
     });
+  }
+
+  /// Synchronously commits [value] to Isar so critical state (e.g. cookies and
+  /// host User-Agents) cannot be lost on abrupt app quit or Cmd+Q.
+  static void setSync<T>(String key, T value) {
+    _missingKeys.remove(key);
+    _cache[key] = value;
+    if (_memoryOnlyForTesting) return;
+
+    final data = KeyValue()
+      ..key = key
+      ..value = jsonEncode({'val': value});
+
+    try {
+      isar.writeTxnSync(() {
+        isar.collection<KeyValue>().putSync(data);
+      });
+    } catch (_) {
+      isar.writeTxn(() async {
+        await isar.collection<KeyValue>().put(data);
+      });
+    }
   }
 
   static Future<void> setAsync<T>(String key, T value) async {

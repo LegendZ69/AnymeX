@@ -688,6 +688,22 @@ object AniyomiSourceMethods {
                     }
                 }
                 map.putAll(details!!.toDetailsMap())
+                val resolvedAnimeUrl = try {
+                    val target = SAnime.create().apply {
+                        this.url = safe({ details!!.url }, "").ifBlank { normUrl }
+                        this.title = safe({ details!!.title }, "").ifBlank { title }
+                    }
+                    if (source is AnimeHttpSource) source.getAnimeUrl(target) else null
+                } catch (_: Throwable) {
+                    null
+                }?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    ?: currentBaseUrlFor(source)?.let { base ->
+                        val rawUrl = safe({ details!!.url }, "").ifBlank { normUrl }
+                        if (rawUrl.isNotBlank()) eu.kanade.tachiyomi.network.resolveUrl(base, rawUrl) else null
+                    }
+                if (!resolvedAnimeUrl.isNullOrBlank()) {
+                    map["webUrl"] = resolvedAnimeUrl
+                }
                 map["episodes"] = episodes.map { it.toDetailsMap() }
                 currentBaseUrlFor(source)?.let { map["baseUrl"] = it }
             } else {
@@ -731,6 +747,23 @@ object AniyomiSourceMethods {
                     }
                 }
                 map.putAll(details!!.toDetailsMap())
+                val resolvedMangaUrl = try {
+                    val target = SManga.create().apply {
+                        this.url = safe({ details!!.url }, "").ifBlank { normUrl }
+                        this.title = safe({ details!!.title }, "").ifBlank { title }
+                        this.memo = safe({ details!!.memo }, null) ?: manga.memo
+                    }
+                    if (source is HttpSource) source.getMangaUrl(target) else null
+                } catch (_: Throwable) {
+                    null
+                }?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+                    ?: currentBaseUrlFor(source)?.let { base ->
+                        val rawUrl = safe({ details!!.url }, "").ifBlank { normUrl }
+                        if (rawUrl.isNotBlank()) eu.kanade.tachiyomi.network.resolveUrl(base, rawUrl) else null
+                    }
+                if (!resolvedMangaUrl.isNullOrBlank()) {
+                    map["webUrl"] = resolvedMangaUrl
+                }
                 var cachedAnyMemo = false
                 chapters!!.forEach { ch ->
                     safe({ ch.memo }, null)?.let { m ->

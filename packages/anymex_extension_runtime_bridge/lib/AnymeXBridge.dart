@@ -18,6 +18,7 @@ class AnymeXRuntimeBridge {
   static final Map<String, String> userAgentMap = {};
   static Future<void> Function()? onBridgeInitialized;
   static Future<void> Function(String url)? onEnsureCookiesForUrl;
+  static Future<bool> Function(String url)? onRefreshCookiesOnCloudflare;
   static Future<bool> Function(String url)? onSolveCloudflare;
   static Future<void> Function(Map<String, dynamic> command)? onWebViewCommand;
   static bool _handlerSetUp = false;
@@ -391,6 +392,8 @@ class AnymeXRuntimeBridge {
   }
 
   /// Replays any cached cookies and User-Agents into the running bridge.
+  /// Uses `onlyIfNewer: true` / `onlyIfMissing: true` so startup replay never
+  /// clobbers fresher cookies persisted on disk by OkHttp inside the sidecar.
   static Future<void> replayCachedNetworkStateToBridge() async {
     if (!isSupportedPlatform) return;
     if (!Platform.isAndroid && !BridgeDispatcher().isInitialized) return;
@@ -410,6 +413,7 @@ class AnymeXRuntimeBridge {
           await BridgeDispatcher().invokeMethod('setUserAgent', {
             'url': url,
             'userAgent': ua,
+            'onlyIfMissing': true,
           });
         }
       } catch (e) {
@@ -440,6 +444,7 @@ class AnymeXRuntimeBridge {
             'cookieString': cookieString,
             if (structured != null && structured.isNotEmpty)
               'cookies': structured,
+            'onlyIfNewer': true,
           });
         }
       } catch (e) {
@@ -448,25 +453,79 @@ class AnymeXRuntimeBridge {
     }
   }
 
+  static String _mergeCookieStrings(String existing, String incoming) {
+    final map = <String, String>{};
+    void parse(String raw) {
+      for (final part in raw.split(';')) {
+        final trimmed = part.trim();
+        if (trimmed.isEmpty) continue;
+        final eq = trimmed.indexOf('=');
+        if (eq <= 0) continue;
+        final name = trimmed.substring(0, eq).trim();
+        final value = trimmed.substring(eq + 1).trim();
+        if (name.isNotEmpty) map[name] = value;
+      }
+    }
+
+    if (existing.isNotEmpty) parse(existing);
+    if (incoming.isNotEmpty) parse(incoming);
+    return map.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  }
+
+  static List<Map<String, dynamic>> _mergeStructuredCookies(
+    List<Map<String, dynamic>> existing,
+    List<Map<String, dynamic>> incoming,
+  ) {
+    final merged = <String, Map<String, dynamic>>{};
+    String keyFor(Map<String, dynamic> c) {
+      final d = (c['domain']?.toString() ?? '')
+          .trim()
+          .toLowerCase()
+          .replaceFirst(RegExp(r'^\.'), '');
+      final p = c['path']?.toString() ?? '/';
+      final n = c['name']?.toString().trim() ?? '';
+      return '$d|$p|$n';
+    }
+
+    for (final c in existing) {
+      final k = keyFor(c);
+      if (!k.endsWith('|')) merged[k] = Map<String, dynamic>.from(c);
+    }
+    for (final c in incoming) {
+      final k = keyFor(c);
+      if (!k.endsWith('|')) merged[k] = Map<String, dynamic>.from(c);
+    }
+    return merged.values.toList();
+  }
+
   /// Pushes a set of cookies for the given [url] into the native OkHttp
   /// CookieJar used by all extensions (Aniyomi, CloudStream, Kotatsu).
   /// [url]          – origin URL the cookies belong to.
   /// [cookieString] – the raw `Set-Cookie` / `Cookie` header string.
   /// [cookies]      – optional structured cookie metadata preserving domain,
   ///                  path, secure, httpOnly, and expiry attributes.
+  /// [onlyIfNewer]  – when `true`, avoids overwriting fresher cookies already
+  ///                  held by the desktop sidecar (e.g. during startup replay).
   static Future<void> setCookies(
     String url,
     String cookieString, {
     List<Map<String, dynamic>>? cookies,
+    bool onlyIfNewer = false,
   }) async {
     try {
       final host = Uri.parse(url).host.toLowerCase();
       if (host.isNotEmpty) {
         if (cookieString.isNotEmpty) {
-          cookiesMap[host] = cookieString;
+          cookiesMap[host] = _mergeCookieStrings(
+            cookiesMap[host] ?? '',
+            cookieString,
+          );
         }
         if (cookies != null && cookies.isNotEmpty) {
-          structuredCookiesMap[host] = List<Map<String, dynamic>>.from(cookies);
+          structuredCookiesMap[host] = _mergeStructuredCookies(
+            structuredCookiesMap[host] ?? const [],
+            cookies,
+          );
         }
       }
     } catch (_) {}
@@ -487,6 +546,7 @@ class AnymeXRuntimeBridge {
           'url': url,
           'cookieString': cookieString,
           if (cookies != null && cookies.isNotEmpty) 'cookies': cookies,
+          if (onlyIfNewer) 'onlyIfNewer': true,
         });
       } catch (e) {
         Logger.log('setCookies (desktop) failed: $e');
@@ -494,18 +554,73 @@ class AnymeXRuntimeBridge {
     }
   }
 
+  /// Fetches persisted cookies and User-Agents currently held by the desktop
+  /// runtime bridge (including any `Set-Cookie` rotations captured by OkHttp).
+  static Future<Map<String, dynamic>?> getNetworkState() async {
+    if (!isSupportedPlatform || Platform.isAndroid || Platform.isIOS) {
+      return null;
+    }
+    if (!BridgeDispatcher().isInitialized) return null;
+    try {
+      final res = await BridgeDispatcher().invokeMethod('getNetworkState', {});
+      if (res is Map) {
+        return Map<String, dynamic>.from(res);
+      }
+      if (res is String && res.isNotEmpty) {
+        final decoded = jsonDecode(res);
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
+      }
+    } catch (e) {
+      Logger.log('getNetworkState (desktop) failed: $e');
+    }
+    return null;
+  }
+
+  /// Evicts idle OkHttp connection pools and clears cached DNS family state in
+  /// the desktop sidecar (used when the host network/VPN changes or wakes).
+  static Future<bool> resetNetworkConnections() async {
+    if (!isSupportedPlatform || Platform.isAndroid || Platform.isIOS) {
+      return false;
+    }
+    if (!BridgeDispatcher().isInitialized) return false;
+    try {
+      final res = await BridgeDispatcher()
+          .invokeMethod('resetNetworkConnections', {});
+      return res == 'ok' || res == true;
+    } catch (e) {
+      Logger.log('resetNetworkConnections (desktop) failed: $e');
+      return false;
+    }
+  }
+
   /// Updates the User-Agent that all extensions will use when making requests
   /// to the given [url]'s domain.
   /// [url]       – origin URL whose domain this UA should apply to (or empty for default).
   /// [userAgent] – the User-Agent string captured from the WebView solve.
-  static Future<void> setUserAgent(String url, String userAgent) async {
+  static Future<void> setUserAgent(
+    String url,
+    String userAgent, {
+    bool onlyIfMissing = false,
+  }) async {
     try {
       if (url.isEmpty) {
-        userAgentMap['default'] = userAgent;
+        if (!onlyIfMissing || (userAgentMap['default']?.isEmpty ?? true)) {
+          userAgentMap['default'] = userAgent;
+        }
       } else {
         final host = Uri.parse(url).host.toLowerCase();
         if (host.isNotEmpty) {
-          userAgentMap[host] = userAgent;
+          if (!onlyIfMissing || (userAgentMap[host]?.isEmpty ?? true)) {
+            userAgentMap[host] = userAgent;
+          }
+          final bare = host.replaceFirst(RegExp(r'^www\.'), '');
+          if (bare != host && bare.contains('.')) {
+            if (!onlyIfMissing || (userAgentMap[bare]?.isEmpty ?? true)) {
+              userAgentMap[bare] = userAgent;
+            }
+          }
         }
       }
     } catch (_) {}
@@ -525,6 +640,7 @@ class AnymeXRuntimeBridge {
         await BridgeDispatcher().invokeMethod('setUserAgent', {
           'url': url,
           'userAgent': userAgent,
+          if (onlyIfMissing) 'onlyIfMissing': true,
         });
       } catch (e) {
         Logger.log('setUserAgent (desktop) failed: $e');

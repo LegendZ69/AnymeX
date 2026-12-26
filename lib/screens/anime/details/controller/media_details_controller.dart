@@ -30,6 +30,7 @@ import 'package:anymex/screens/anime/widgets/comments/controller/comment_preload
 import 'package:anymex/utils/anime_themes_api.dart';
 import 'package:anymex/utils/function.dart';
 import 'package:anymex/utils/logger.dart';
+import 'package:anymex/utils/series_browser_url.dart';
 import 'package:anymex/widgets/non_widgets/snackbar.dart';
 import 'package:anymex_extension_runtime_bridge/anymex_extension_runtime_bridge.dart'
     as d;
@@ -96,7 +97,15 @@ class MediaDetailsController extends GetxController {
   final RxString errorMessage = ''.obs;
   final RxString errorType = ''.obs;
   final RxString searchedTitle = ''.obs;
+  final RxnString matchedSourceUrl = RxnString();
+  final RxnString matchedWebUrl = RxnString();
   final RxBool isAnilistLoading = false.obs;
+
+  String? get resolvedBrowserUrl => resolveSeriesBrowserUrl(
+        webUrl: matchedWebUrl.value,
+        seriesUrl: matchedSourceUrl.value,
+        baseUrl: activeSource.value?.baseUrl,
+      );
   final RxBool isSecondaryLoading = false.obs;
   final RxList<AnimeTheme> animeThemes = <AnimeTheme>[].obs;
   final RxBool isThemesLoading = false.obs;
@@ -619,6 +628,8 @@ class MediaDetailsController extends GetxController {
     episodeError.value = false;
     errorMessage.value = '';
     errorType.value = '';
+    matchedSourceUrl.value = null;
+    matchedWebUrl.value = null;
     isLoading.value = true;
     episodeList.clear();
     rawEpisodes.clear();
@@ -682,6 +693,7 @@ class MediaDetailsController extends GetxController {
     if (_isStaleSourceRequest(reqId)) return;
 
     if (mappedData != null && mappedData.id.isNotEmpty) {
+      matchedSourceUrl.value = mappedData.id;
       try {
         final detailToken =
             "detail_${DateTime.now().millisecondsSinceEpoch}_$reqId";
@@ -694,6 +706,13 @@ class MediaDetailsController extends GetxController {
         );
 
         if (_isStaleSourceRequest(reqId)) return;
+
+        if (data.webUrl != null && data.webUrl!.trim().isNotEmpty) {
+          matchedWebUrl.value = data.webUrl!.trim();
+        }
+        if (data.url != null && data.url!.trim().isNotEmpty) {
+          matchedSourceUrl.value = data.url!.trim();
+        }
 
         if (isAnime) {
           final foundTitle = (data.title != null && data.title!.isNotEmpty)
@@ -856,6 +875,9 @@ class MediaDetailsController extends GetxController {
     episodeError.value = false;
     errorMessage.value = '';
     errorType.value = '';
+    matchedSourceUrl.value =
+        mappedMedia.id.trim().isNotEmpty ? mappedMedia.id.trim() : null;
+    matchedWebUrl.value = null;
     isLoading.value = true;
     searchedTitle.value = Get.context!.l10n.searchingItemEllipsis(mappedMedia.title);
 
@@ -881,6 +903,13 @@ class MediaDetailsController extends GetxController {
       );
 
       if (_isStaleSourceRequest(reqId)) return;
+
+      if (data.webUrl != null && data.webUrl!.trim().isNotEmpty) {
+        matchedWebUrl.value = data.webUrl!.trim();
+      }
+      if (data.url != null && data.url!.trim().isNotEmpty) {
+        matchedSourceUrl.value = data.url!.trim();
+      }
 
       if (isAnime) {
         final converted = _convertEpisodes(
@@ -1124,6 +1153,8 @@ class MediaDetailsController extends GetxController {
 
   Future<void> switchSource(d.Source newSource) async {
     final reqId = _beginSourceRequest();
+    matchedSourceUrl.value = null;
+    matchedWebUrl.value = null;
     activeSource.value = newSource;
     sourceController.setActiveSource(newSource,
         mediaId: media.value.id.toString());

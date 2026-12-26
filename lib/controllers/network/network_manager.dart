@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:webview_all/webview_all.dart';
 import 'package:get/get.dart';
 import 'package:http/http.dart' as http;
@@ -42,12 +44,15 @@ class DelegatingHttpClient extends http.BaseClient {
   void close() {}
 }
 
-class NetworkManager extends GetxController {
+class NetworkManager extends GetxController with WidgetsBindingObserver {
   static NetworkManager get instance => Get.find<NetworkManager>();
+  static const MethodChannel _networkMonitorChannel =
+      MethodChannel('anymex/network_monitor');
 
   late RhttpClient _client;
   late RhttpCompatibleClient _compatibleClient;
   late final http.Client _delegatingClient = DelegatingHttpClient(this);
+  bool _networkMonitorBound = false;
 
   RhttpClient get client => _client;
 
@@ -81,23 +86,87 @@ class NetworkManager extends GetxController {
   @override
   void onInit() {
     _initClient();
+    WidgetsBinding.instance.addObserver(this);
+    _bindNativeNetworkMonitor();
     _captureWebViewUserAgent();
     super.onInit();
   }
 
+  void _bindNativeNetworkMonitor() {
+    if (_networkMonitorBound || !Platform.isMacOS) return;
+    _networkMonitorBound = true;
+    try {
+      _networkMonitorChannel.setMethodCallHandler((call) async {
+        if (call.method == 'onNetworkChanged') {
+          final args = call.arguments is Map
+              ? Map<String, dynamic>.from(call.arguments as Map)
+              : const <String, dynamic>{};
+          final reason = args['reason']?.toString() ?? 'path_changed';
+          await handleNetworkChanged(reason: reason);
+        } else if (call.method == 'onWillTerminate') {
+          flushPersistedStateNow();
+        }
+        return null;
+      });
+    } catch (e) {
+      debugPrint('Failed to bind native network monitor: $e');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      flushPersistedStateNow();
+    } else if (state == AppLifecycleState.resumed) {
+      // Allow fresh WebView cookie checks after app resumes from background/sleep.
+      _webViewSyncedHosts.clear();
+      _webViewSyncTimestamps.clear();
+    }
+  }
+
+  /// Synchronously flushes pending cookies and host User-Agents to disk so
+  /// verified sessions are never lost on app quit / Cmd+Q.
+  void flushPersistedStateNow() {
+    cookieManager.flushToDiskNow();
+  }
+
+  /// Handles macOS network transitions (Wi-Fi switch, VPN toggle, wake from
+  /// sleep, IPv4/IPv6 changes) by evicting stale pooled connections across both
+  /// Dart Rhttp and the desktop JVM OkHttp sidecar and clearing stale sync TTLs.
+  Future<void> handleNetworkChanged({String reason = 'network_change'}) async {
+    debugPrint('[NetworkManager] Network changed ($reason); refreshing pools');
+    _webViewSyncedHosts.clear();
+    _webViewSyncTimestamps.clear();
+    reinitialize();
+    try {
+      await AnymeXRuntimeBridge.resetNetworkConnections();
+    } catch (_) {}
+    unawaited(syncBridgeDns());
+  }
+
   Future<void> _captureWebViewUserAgent() async {
-    if (NetworkKeys.fetchedUserAgent.get<String>('').isNotEmpty) return;
+    final existing = NetworkKeys.fetchedUserAgent.get<String>('');
+    if (existing.isNotEmpty) {
+      try {
+        await AnymeXRuntimeBridge.setUserAgent(
+          '',
+          existing,
+          onlyIfMissing: true,
+        );
+      } catch (_) {}
+      return;
+    }
     try {
       final ua = await WebViewController().getUserAgent();
       if (ua != null && ua.isNotEmpty) {
-        NetworkKeys.fetchedUserAgent.set(ua);
+        NetworkKeys.fetchedUserAgent.setSync(ua);
         reinitialize();
         try {
-          if (Platform.isAndroid ||
-              Platform.isIOS ||
-              BridgeDispatcher().isInitialized) {
-            await AnymeXRuntimeBridge.setUserAgent('', ua);
-          }
+          // Always cache into AnymeXRuntimeBridge (even before sidecar starts)
+          // so startup replay immediately delivers the WebView UA to OkHttp.
+          await AnymeXRuntimeBridge.setUserAgent('', ua);
         } catch (_) {}
       }
     } catch (e) {
@@ -126,23 +195,49 @@ class NetworkManager extends GetxController {
     return <String, String>{};
   }
 
-  void saveHostUserAgent(String host, String ua) {
-    final normalized = host.trim().toLowerCase();
-    if (normalized.isEmpty || ua.trim().isEmpty) return;
+  String? getSavedHostUserAgent(String host) {
+    final normalized = host.trim().toLowerCase().replaceFirst(RegExp(r'^\.'), '');
+    if (normalized.isEmpty) return null;
     final map = _loadSavedHostUserAgents();
-    if (map[normalized] == ua) return;
-    map[normalized] = ua;
-    KvHelper.set<String>(_hostUserAgentsKey, jsonEncode(map));
+    final direct = map[normalized];
+    if (direct != null && direct.isNotEmpty) return direct;
+    final bare = normalized.replaceFirst(RegExp(r'^www\.'), '');
+    final bareMatch = map[bare];
+    if (bareMatch != null && bareMatch.isNotEmpty) return bareMatch;
+    final wwwMatch = map['www.$bare'];
+    if (wwwMatch != null && wwwMatch.isNotEmpty) return wwwMatch;
+    return null;
+  }
+
+  void saveHostUserAgent(String host, String ua) {
+    final normalized = host.trim().toLowerCase().replaceFirst(RegExp(r'^\.'), '');
+    final cleanUa = ua.trim();
+    if (normalized.isEmpty || cleanUa.isEmpty) return;
+    final map = _loadSavedHostUserAgents();
+    var changed = false;
+    if (map[normalized] != cleanUa) {
+      map[normalized] = cleanUa;
+      changed = true;
+    }
+    final bare = normalized.replaceFirst(RegExp(r'^www\.'), '');
+    if (bare != normalized && bare.contains('.') && map[bare] != cleanUa) {
+      map[bare] = cleanUa;
+      changed = true;
+    }
+    if (!changed) return;
+    KvHelper.setSync<String>(_hostUserAgentsKey, jsonEncode(map));
   }
 
   void removeSavedHostUserAgent(String host) {
-    final normalized = host.trim().toLowerCase();
+    final normalized = host.trim().toLowerCase().replaceFirst(RegExp(r'^\.'), '');
     if (normalized.isEmpty) return;
     final map = _loadSavedHostUserAgents();
+    final bare = normalized.replaceFirst(RegExp(r'^www\.'), '');
     final changed = map.remove(normalized) != null ||
-        map.remove(normalized.replaceFirst('www.', '')) != null;
+        map.remove(bare) != null ||
+        map.remove('www.$bare') != null;
     if (changed) {
-      KvHelper.set<String>(_hostUserAgentsKey, jsonEncode(map));
+      KvHelper.setSync<String>(_hostUserAgentsKey, jsonEncode(map));
     }
     markHostUnsynced(normalized);
   }
@@ -168,30 +263,87 @@ class NetworkManager extends GetxController {
     _webViewSyncTimestamps.removeWhere((k, _) => matches(k));
   }
 
-  /// Pushes all persisted cookies, User-Agents, and DNS config to the runtime bridge.
+  /// Bidirectionally syncs persisted cookies, User-Agents, and DNS config with
+  /// the runtime bridge so sessions survive app quit/relaunch cleanly.
   Future<void> syncBridgeNetworkState() async {
     try {
       final defaultUa = NetworkKeys.fetchedUserAgent.get<String>('');
       if (defaultUa.isNotEmpty) {
-        await AnymeXRuntimeBridge.setUserAgent('', defaultUa);
+        await AnymeXRuntimeBridge.setUserAgent(
+          '',
+          defaultUa,
+          onlyIfMissing: true,
+        );
       }
       final savedUas = _loadSavedHostUserAgents();
       for (final entry in savedUas.entries) {
         if (entry.key.isNotEmpty && entry.value.isNotEmpty) {
-          await AnymeXRuntimeBridge.setUserAgent('https://${entry.key}', entry.value);
+          await AnymeXRuntimeBridge.setUserAgent(
+            'https://${entry.key}',
+            entry.value,
+            onlyIfMissing: true,
+          );
         }
       }
-      await cookieManager.syncAllToRuntimeBridge();
+      // Push persisted Dart cookies without clobbering fresher cookies that
+      // OkHttp may have persisted on disk inside the desktop sidecar.
+      await cookieManager.syncAllToRuntimeBridge(onlyIfNewer: true);
+
+      // Pull any OkHttp-refreshed cookies and UAs back from the desktop sidecar
+      // so Dart CookieManager, Mangayomi/Aidoku, and PrivacyBrowser stay aligned.
+      final bridgeState = await AnymeXRuntimeBridge.getNetworkState();
+      if (bridgeState != null) {
+        final bridgeCookies = bridgeState['cookies'];
+        if (bridgeCookies is List && bridgeCookies.isNotEmpty) {
+          cookieManager.mergeBridgeCookies(bridgeCookies);
+          // Populate Dart's in-memory bridge maps from the merged set.
+          final valid = cookieManager.allCookies.where((c) => !c.isExpired);
+          final byHost = <String, List<StoredCookie>>{};
+          for (final c in valid) {
+            final host = normalizeDomain(c.domain);
+            if (host.isNotEmpty) {
+              byHost.putIfAbsent(host, () => <StoredCookie>[]).add(c);
+            }
+          }
+          for (final entry in byHost.entries) {
+            final cookieStr =
+                entry.value.map((c) => '${c.name}=${c.value}').join('; ');
+            if (cookieStr.isNotEmpty) {
+              AnymeXRuntimeBridge.cookiesMap[entry.key] = cookieStr;
+              AnymeXRuntimeBridge.structuredCookiesMap[entry.key] =
+                  CookieManager.toBridgeStructuredCookies(entry.value);
+            }
+          }
+        }
+        final bridgeUas = bridgeState['userAgents'];
+        if (bridgeUas is Map) {
+          for (final entry in bridgeUas.entries) {
+            final key = entry.key.toString().trim().toLowerCase();
+            final val = entry.value?.toString().trim() ?? '';
+            if (key.isEmpty || val.isEmpty) continue;
+            if (key == 'default') {
+              AnymeXRuntimeBridge.userAgentMap.putIfAbsent('default', () => val);
+            } else {
+              AnymeXRuntimeBridge.userAgentMap.putIfAbsent(key, () => val);
+              if (getSavedHostUserAgent(key) == null) {
+                saveHostUserAgent(key, val);
+              }
+            }
+          }
+        }
+      }
+
       await syncBridgeDns();
     } catch (e) {
       debugPrint('Failed to sync bridge network state: $e');
     }
   }
 
-  /// Reads cookies directly from the platform WebView cookie store (e.g. macOS
-  /// WKHTTPCookieStore) for [url] and pushes them to both [cookieManager] and
-  /// [AnymeXRuntimeBridge]. Safe to call before chapter/page fetches so logins
-  /// persisted in WKWebView from prior sessions are immediately available.
+  /// Reads cookies from the platform WebView cookie store (e.g. macOS
+  /// WKHTTPCookieStore) for [url], MERGES them with [cookieManager] (never
+  /// clobbering persisted `cf_clearance` cookies if WebKit dropped session
+  /// cookies on quit), restores any missing persisted cookies back into WebKit,
+  /// and pushes the merged cookie set + host User-Agent to [AnymeXRuntimeBridge].
   Future<void> syncWebViewCookiesForUrl(
     String? url, {
     bool force = false,
@@ -216,7 +368,8 @@ class NetworkManager extends GetxController {
       }
     }
 
-    final syncFuture = _performSyncWebViewCookiesForUrl(uri, syncKey);
+    final syncFuture =
+        _performSyncWebViewCookiesForUrl(uri, syncKey, force: force);
     _inFlightWebViewSyncs[syncKey] = syncFuture;
     try {
       await syncFuture;
@@ -227,13 +380,42 @@ class NetworkManager extends GetxController {
     }
   }
 
-  Future<void> _performSyncWebViewCookiesForUrl(Uri uri, String syncKey) async {
+  /// Force-syncs cookies from the platform WebView store after an extension hits
+  /// a Cloudflare challenge, returning `true` ONLY if fresh/different cookies
+  /// were actually discovered and pushed to the runtime bridge.
+  Future<bool> refreshCookiesAfterCloudflare(String url) async {
+    final uri = Uri.tryParse(url.trim());
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+    final originUri = Uri(scheme: uri.scheme, host: uri.host);
+    final beforeHeader = cookieManager.getCookieHeaderForUri(originUri);
+    final beforeBridge = AnymeXRuntimeBridge.cookiesMap[uri.host.toLowerCase()] ?? '';
+
+    await syncWebViewCookiesForUrl(url, force: true);
+
+    final afterHeader = cookieManager.getCookieHeaderForUri(originUri);
+    final afterBridge = AnymeXRuntimeBridge.cookiesMap[uri.host.toLowerCase()] ?? '';
+    return afterHeader.isNotEmpty &&
+        (afterHeader != beforeHeader || afterBridge != beforeBridge);
+  }
+
+  Future<void> _performSyncWebViewCookiesForUrl(
+    Uri uri,
+    String syncKey, {
+    bool force = false,
+  }) async {
     try {
       final webCookieManager = WebViewCookieManager();
-      final origin = '${uri.scheme}://${uri.host}';
+      final host = uri.host.toLowerCase();
+      final bareHost = host.replaceFirst(RegExp(r'^www\.'), '');
+      final origin = '${uri.scheme}://$host';
+      final originUri = Uri.parse(origin);
       final queryUris = <Uri>{
-        Uri.parse(origin),
+        originUri,
         if (uri.path.isNotEmpty && uri.path != '/') uri,
+        if (bareHost != host && bareHost.contains('.'))
+          Uri(scheme: uri.scheme, host: bareHost),
+        if (!host.startsWith('www.') && bareHost.contains('.'))
+          Uri(scheme: uri.scheme, host: 'www.$bareHost'),
       };
       final deduped = <String, WebViewCookie>{};
       for (final q in queryUris) {
@@ -248,28 +430,51 @@ class NetworkManager extends GetxController {
       }
 
       if (deduped.isNotEmpty) {
-        final cookies = deduped.values.toList();
-        cookieManager.saveWebViewCookies(Uri.parse(origin), cookies);
+        cookieManager.saveWebViewCookies(
+          originUri,
+          deduped.values,
+          flushImmediately: true,
+        );
+      }
+
+      // Restore any persisted non-expired cookies (e.g. session cf_clearance
+      // discarded by WKWebView on quit) back into WKHTTPCookieStore.
+      final webViewCookieNames = deduped.values.map((c) => c.name).toSet();
+      await cookieManager.applyCookiesToWebViewForUri(
+        originUri,
+        existingNames: webViewCookieNames,
+      );
+
+      // Push the MERGED valid cookie set (persisted + freshly read WebView)
+      // so partial WebView snapshots never erase valid cf_clearance cookies.
+      final mergedById = <String, StoredCookie>{};
+      for (final q in <Uri>{originUri, if (uri.path.isNotEmpty && uri.path != '/') uri}) {
+        for (final c in cookieManager.getValidCookies(q)) {
+          mergedById[c.id] = c;
+        }
+      }
+      if (mergedById.isNotEmpty) {
+        final merged = mergedById.values.toList();
         final cookieString =
-            cookies.map((c) => '${c.name}=${c.value}').join('; ');
-        final structured = cookies
-            .map((c) => <String, dynamic>{
-                  'name': c.name,
-                  'value': c.value,
-                  'domain': c.domain.isNotEmpty ? c.domain : uri.host,
-                  'path': c.path.isNotEmpty ? c.path : '/',
-                  'isSecure': c.isSecure ?? false,
-                  'isHttpOnly': c.isHttpOnly ?? false,
-                  if (c.expires != null)
-                    'expires': c.expires!.millisecondsSinceEpoch,
-                })
-            .toList();
+            merged.map((c) => '${c.name}=${c.value}').join('; ');
+        final structured = CookieManager.toBridgeStructuredCookies(merged);
         await AnymeXRuntimeBridge.setCookies(
           origin,
           cookieString,
           cookies: structured,
+          onlyIfNewer: !force && deduped.isEmpty,
         );
       }
+
+      final savedUa = getSavedHostUserAgent(host);
+      if (savedUa != null && savedUa.isNotEmpty) {
+        await AnymeXRuntimeBridge.setUserAgent(
+          origin,
+          savedUa,
+          onlyIfMissing: true,
+        );
+      }
+
       _webViewSyncedHosts.add(syncKey);
       _webViewSyncTimestamps[syncKey] = DateTime.now();
     } catch (_) {}
@@ -398,6 +603,8 @@ class NetworkManager extends GetxController {
 
   @override
   void onClose() {
+    WidgetsBinding.instance.removeObserver(this);
+    flushPersistedStateNow();
     _compatibleClient.close();
     _client.dispose();
     super.onClose();

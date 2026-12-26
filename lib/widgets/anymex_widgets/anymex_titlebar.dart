@@ -17,6 +17,7 @@ import 'package:hugeicons/hugeicons.dart';
 import 'package:iconsax/iconsax.dart';
 import 'package:anymex/utils/theme_extensions.dart';
 import 'package:anymex/controllers/discord/discord_rpc.dart';
+import 'package:anymex/controllers/network/network_manager.dart';
 import 'package:anymex/controllers/theme.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:win32/win32.dart';
@@ -353,6 +354,18 @@ class _WindowListener extends WindowListener {
           }
         }(),
         () async {
+          try {
+            if (Get.isRegistered<NetworkManager>()) {
+              Get.find<NetworkManager>().flushPersistedStateNow();
+            }
+          } catch (e) {
+            debugPrint('Error flushing NetworkManager state on close: $e');
+          }
+          try {
+            await BridgeDispatcher()
+                .disposeAsync()
+                .timeout(const Duration(seconds: 2));
+          } catch (_) {}
           try {
             AnymeXExtensionBridge.dispose();
           } catch (e) {

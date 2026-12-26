@@ -98,6 +98,9 @@ class MainFlutterWindow: NSWindow {
     NativeImageSearchPlugin.register(
       with: flutterViewController.registrar(forPlugin: "NativeImageSearchPlugin")
     )
+    NativeNetworkMonitorPlugin.register(
+      with: flutterViewController.registrar(forPlugin: "NativeNetworkMonitorPlugin")
+    )
 
     let channel = FlutterMethodChannel(
       name: "anymex/liquid_glass_window",

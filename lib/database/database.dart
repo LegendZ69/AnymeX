@@ -107,6 +107,9 @@ class Database {
       AnymeXRuntimeBridge.onEnsureCookiesForUrl = (url) async {
         await networkManager.syncWebViewCookiesForUrl(url);
       };
+      AnymeXRuntimeBridge.onRefreshCookiesOnCloudflare = (url) async {
+        return await networkManager.refreshCookiesAfterCloudflare(url);
+      };
       try {
         await AnymeXExtensionBridge.init(
           isarInstance: isar,

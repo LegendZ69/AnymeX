@@ -48,6 +48,8 @@ class SourceSelectorWidget extends StatelessWidget {
 
   final VoidCallback? onCloudflareBypass;
 
+  final String? browserTooltip;
+
   final VoidCallback? onPreferencesTap;
 
   final bool isManga;
@@ -63,6 +65,7 @@ class SourceSelectorWidget extends StatelessWidget {
     required this.onSourceSelected,
     this.onSubSourceSelected,
     this.onCloudflareBypass,
+    this.browserTooltip,
     this.onPreferencesTap,
     this.isManga = false,
     this.label,
@@ -194,7 +197,8 @@ class SourceSelectorWidget extends StatelessWidget {
                       const SizedBox(width: 4),
                       _ActionIconButton(
                         icon: Icons.shield_outlined,
-                        tooltip: 'Open in Built-in Privacy Browser (uBlock Origin)',
+                        tooltip: browserTooltip ??
+                            'Open in Built-in Privacy Browser (uBlock Origin)',
                         onTap: onCloudflareBypass!,
                       ),
                     ],

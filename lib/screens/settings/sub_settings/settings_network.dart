@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:anymex/l10n/l10n_extension.dart';
 import 'package:anymex/controllers/network/dns_manager.dart';
 import 'package:anymex/controllers/network/network_manager.dart';
+import 'package:anymex_extension_runtime_bridge/AnymeXBridge.dart';
 import 'package:anymex/database/data_keys/keys.dart';
 import 'package:anymex/screens/browser/privacy_browser_page.dart';
 import 'package:anymex/screens/settings/sub_settings/settings_performance.dart';
@@ -184,6 +185,7 @@ class _SettingsNetworkState extends State<SettingsNetwork> {
       confirmText: context.l10n.clear,
       onConfirm: () {
         _network.cookieManager.clear();
+        AnymeXRuntimeBridge.clearCookies();
         snackString(context.l10n.cookiesClearedSuccessfully);
       },
     ).show(context);

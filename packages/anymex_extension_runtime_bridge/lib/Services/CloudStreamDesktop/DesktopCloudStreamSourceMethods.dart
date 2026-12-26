@@ -10,12 +10,24 @@ import '../../Models/SourcePreference.dart';
 import '../../Models/Video.dart';
 import '../../Extensions/SourceMethods.dart';
 import '../../Models/Source.dart';
+import '../../AnymeXBridge.dart';
 import '../../Runtime/Bridge/BridgeDispatcher.dart';
 
 class DesktopCloudStreamSourceMethods extends SourceMethods {
   @override
   final Source source;
   DesktopCloudStreamSourceMethods(this.source);
+
+  Future<void> _ensureSourceCookies([String? url]) async {
+    final target = (url != null &&
+            (url.startsWith('http://') || url.startsWith('https://')))
+        ? url
+        : source.baseUrl;
+    if (target == null || target.trim().isEmpty) return;
+    try {
+      await AnymeXRuntimeBridge.onEnsureCookiesForUrl?.call(target);
+    } catch (_) {}
+  }
 
   @override
   Future<Pages> getPopular(int page, {SourceParams? parameters}) async {
@@ -34,6 +46,7 @@ class DesktopCloudStreamSourceMethods extends SourceMethods {
   }
 
   Future<Pages> _callSearch(String query, int page) async {
+    await _ensureSourceCookies();
     try {
       final res = await BridgeDispatcher().invokeMethod('csSearch', {
         'sourceId': source.id,
@@ -53,6 +66,7 @@ class DesktopCloudStreamSourceMethods extends SourceMethods {
 
   @override
   Future<DMedia> getDetail(DMedia media, {SourceParams? parameters}) async {
+    await _ensureSourceCookies(media.url);
     try {
       final res = await BridgeDispatcher().invokeMethod('csGetDetail', {
         'sourceId': source.id,
@@ -72,6 +86,7 @@ class DesktopCloudStreamSourceMethods extends SourceMethods {
   @override
   Future<List<Video>> getVideoList(DEpisode episode,
       {SourceParams? parameters}) async {
+    await _ensureSourceCookies(episode.url);
     try {
       final res = await BridgeDispatcher().invokeMethod('csGetVideoList', {
         'sourceId': source.id,
@@ -89,6 +104,7 @@ class DesktopCloudStreamSourceMethods extends SourceMethods {
   @override
   Stream<Video> getVideoListStream(DEpisode episode,
       {SourceParams? parameters}) async* {
+    await _ensureSourceCookies(episode.url);
     if (Platform.isIOS) {
       final videos = await getVideoList(episode, parameters: parameters);
       for (final v in videos) {

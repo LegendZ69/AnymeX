@@ -21,6 +21,7 @@ import 'package:anymex/widgets/anymex_widgets/anymex_progress.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_text.dart';
 import 'package:anymex/widgets/anymex_widgets/anymex_dialog.dart';
 import 'package:anymex/screens/anime/widgets/wrongtitle_modal.dart';
+import 'package:anymex/widgets/common/cloudflare_webview.dart';
 import 'package:anymex/widgets/common/content_error_widget.dart';
 import 'package:anymex/widgets/common/no_source.dart';
 import 'package:anymex/widgets/common/unified_source_section.dart';
@@ -155,6 +156,8 @@ class ChapterSection extends StatelessWidget {
           ? searchedTitle.value
           : searchedTitle.toString();
       final controller = Get.find<MediaDetailsController>(tag: tag);
+      final matchedUrl = controller.matchedSourceUrl.value;
+      final matchedWebUrl = controller.matchedWebUrl.value;
 
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -167,6 +170,8 @@ class ChapterSection extends StatelessWidget {
             searchedTitle: titleText,
             activeSource: activeSource,
             installedSources: installed,
+            seriesUrl: matchedUrl,
+            webUrl: matchedWebUrl,
             onSourceSelected: (source) {
               controller.switchSource(source);
             },
@@ -207,11 +212,31 @@ class ChapterSection extends StatelessWidget {
       if (hasError || chapters.isEmpty) {
         final isNovel = anilistData is Media &&
             (anilistData as Media).mediaType == ItemType.novel;
+        final errLower = controller.errorMessage.value.toLowerCase();
+        final isCloudflareErr = errLower.contains('cloudflare') ||
+            errLower.contains('cf-mitigated') ||
+            errLower.contains('http error 403') ||
+            errLower.contains('status code 403');
+        final verifyUrl = controller.resolvedBrowserUrl ??
+            controller.activeSource.value?.baseUrl;
         return SliverToBoxAdapter(
           child: ContentErrorWidget(
             errorType: controller.errorType.value,
             errorMessage: controller.errorMessage.value,
             isManga: !isNovel,
+            onVerify: (isCloudflareErr &&
+                    verifyUrl != null &&
+                    verifyUrl.isNotEmpty)
+                ? () async {
+                    await navigate(
+                      () => CloudflareBypassWebView(
+                        url: verifyUrl,
+                        autoCloseOnClearance: true,
+                      ),
+                    );
+                    controller.retryFetch();
+                  }
+                : null,
             onRetry: () => controller.retryFetch(),
             onWrongTitle: () {
               final media = anilistData is Media

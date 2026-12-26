@@ -32,6 +32,7 @@ import 'package:anymex/screens/settings/sub_settings/settings_episode_metadata.d
 import 'package:anymex/core/metadata/episode_metadata_service.dart';
 import 'package:anymex/core/metadata/models/episode_metadata.dart';
 import 'package:anymex/screens/anime/widgets/wrongtitle_modal.dart';
+import 'package:anymex/widgets/common/cloudflare_webview.dart';
 import 'package:anymex/widgets/common/content_error_widget.dart';
 import 'package:anymex/widgets/common/unified_source_section.dart';
 
@@ -372,6 +373,10 @@ class EpisodeSection extends StatelessWidget {
               ? searchedTitle.value
               : searchedTitle.toString());
 
+      final controller = Get.find<MediaDetailsController>(tag: tag);
+      final matchedUrl = controller.matchedSourceUrl.value;
+      final matchedWebUrl = controller.matchedWebUrl.value;
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -383,8 +388,10 @@ class EpisodeSection extends StatelessWidget {
             searchedTitle: titleText.toString(),
             activeSource: activeSource,
             installedSources: installed,
+            seriesUrl: matchedUrl,
+            webUrl: matchedWebUrl,
             onSourceSelected: (source) {
-              Get.find<MediaDetailsController>(tag: tag).switchSource(source);
+              controller.switchSource(source);
             },
             onWrongTitleMapped: (manga) async {
               final controller = Get.find<MediaDetailsController>(tag: tag);
@@ -418,11 +425,31 @@ class EpisodeSection extends StatelessWidget {
       }
 
       if (hasError || episodes.isEmpty) {
+        final errLower = controller.errorMessage.value.toLowerCase();
+        final isCloudflareErr = errLower.contains('cloudflare') ||
+            errLower.contains('cf-mitigated') ||
+            errLower.contains('http error 403') ||
+            errLower.contains('status code 403');
+        final verifyUrl = controller.resolvedBrowserUrl ??
+            controller.activeSource.value?.baseUrl;
         return SliverToBoxAdapter(
           child: ContentErrorWidget(
             errorType: controller.errorType.value,
             errorMessage: controller.errorMessage.value,
             isManga: false,
+            onVerify: (isCloudflareErr &&
+                    verifyUrl != null &&
+                    verifyUrl.isNotEmpty)
+                ? () async {
+                    await navigate(
+                      () => CloudflareBypassWebView(
+                        url: verifyUrl,
+                        autoCloseOnClearance: true,
+                      ),
+                    );
+                    controller.retryFetch();
+                  }
+                : null,
             onRetry: () => controller.retryFetch(),
             onWrongTitle: () {
               final media = anilistData is Media

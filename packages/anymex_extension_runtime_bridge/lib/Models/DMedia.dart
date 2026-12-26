@@ -4,6 +4,7 @@ import 'DEpisode.dart';
 class DMedia {
   String? title;
   String? url;
+  String? webUrl;
   String? cover;
   String? description;
   String? author;
@@ -14,6 +15,7 @@ class DMedia {
   DMedia({
     this.title,
     this.url,
+    this.webUrl,
     this.cover,
     this.description,
     this.author,
@@ -33,6 +35,7 @@ class DMedia {
     return DMedia(
       title: json['title'] ?? json['name'],
       url: json['url'],
+      webUrl: json['webUrl']?.toString() ?? json['publicUrl']?.toString(),
       cover: json['thumbnail_url'] ?? poster,
       description: json['description'],
       artist: json['artist'],
@@ -74,6 +77,7 @@ class DMedia {
     return DMedia(
       title: json['title'],
       url: json['url'],
+      webUrl: json['webUrl']?.toString() ?? json['publicUrl']?.toString(),
       cover: json['cover'] ?? json['thumbnail_url'],
       description: json['description'],
       artist: json['artist'],
@@ -104,6 +108,7 @@ class DMedia {
   Map<String, dynamic> toJson() => {
         'title': title,
         'url': url,
+        if (webUrl != null) 'webUrl': webUrl,
         'cover': cover,
         'description': description,
         'author': author,
