@@ -584,7 +584,7 @@ fn materialize_cover_blob(
         .ok()??;
 
     let (final_bytes, ext) = if let Some(region) = bg.region {
-        let img = image::load_from_memory(&bytes).ok()?;
+        let img = decode_image_with_limits(&bytes).ok()?;
         let cropped = img.crop_imm(
             region.x.unsigned_abs(),
             region.y.unsigned_abs(),
@@ -1760,7 +1760,7 @@ pub(crate) fn composite_khr_page_raster(
     }
 
     let mut base = if bg.visible {
-        let img = image::load_from_memory(&bg_bytes)
+        let img = decode_image_with_limits(&bg_bytes)
             .context("failed to decode page background image")?;
         let cropped = match bg.region {
             Some(r) => img.crop_imm(r.x.unsigned_abs(), r.y.unsigned_abs(), r.width, r.height),
@@ -1940,6 +1940,126 @@ pub(crate) fn composite_khr_page_raster(
 // Creating & Appending `.khr` SQLite Projects (100% v1.6.0 Upstream-Compliant)
 // ============================================================================
 
+/// Matches `koharu-renderer/src/pixels.rs`: allow decoding tall strips up to
+/// 1 GiB of RGBA instead of `image`'s 512 MiB default.
+const MAX_DECODE_ALLOC: u64 = 1 << 30;
+
+fn decode_image_with_limits(bytes: &[u8]) -> Result<image::DynamicImage> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .context("failed to detect image format")?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    reader.limits(limits);
+    reader.decode().context("failed to decode image")
+}
+
+/// Long-strip webtoon gutter splitting matching `koharu-desktop/src/strip.rs`:
+/// cuts tall webtoon strips (`height > 3840 && height / 5 > width`) at flat
+/// gutters into pages around 1920..3840 px tall, each referencing a region of
+/// the single deduplicated blob so Koharu renders, detects, translates, and
+/// stitches them back seamlessly on export.
+const STRIP_HEIGHT: usize = 1920;
+const STRIP_REACH: usize = 2 * STRIP_HEIGHT;
+const STRIP_STEP: u8 = 25;
+const STRIP_MARGIN: usize = 5;
+const STRIP_GUTTER: usize = 30;
+
+fn is_long_strip(width: u32, height: u32) -> bool {
+    height as usize > STRIP_REACH && height / 5 > width
+}
+
+fn is_flat_rgb_row(row: &[u8]) -> bool {
+    let width = row.len() / 3;
+    let start = STRIP_MARGIN.min(width);
+    let end = width.saturating_sub(STRIP_MARGIN).max(start);
+    let slice = &row[start * 3..end * 3];
+    let mut prev: Option<[u8; 3]> = None;
+    for px in slice.chunks_exact(3) {
+        let cur = [px[0], px[1], px[2]];
+        if let Some(p) = prev {
+            if p[0].abs_diff(cur[0]) > STRIP_STEP
+                || p[1].abs_diff(cur[1]) > STRIP_STEP
+                || p[2].abs_diff(cur[2]) > STRIP_STEP
+            {
+                return false;
+            }
+        }
+        prev = Some(cur);
+    }
+    true
+}
+
+fn next_strip_cut(flat: &[bool]) -> usize {
+    if flat.len() <= STRIP_HEIGHT {
+        return flat.len();
+    }
+    let find_gutter = |after: usize, to: usize| -> Option<usize> {
+        let mut best: Option<(usize, usize)> = None;
+        let mut start = 0usize;
+        while start < flat.len() {
+            let val = flat[start];
+            let mut end = start + 1;
+            while end < flat.len() && flat[end] == val {
+                end += 1;
+            }
+            if val && end - start >= STRIP_GUTTER {
+                let top = start.max(after + 1);
+                let bottom = end.min(to + 1);
+                if top < bottom
+                    && best.map_or(true, |(tallest, _)| bottom - top >= tallest)
+                {
+                    best = Some((bottom - top, (top + bottom) / 2));
+                }
+            }
+            start = end;
+        }
+        best.map(|(_, row)| row)
+    };
+    find_gutter(STRIP_HEIGHT / 2, STRIP_HEIGHT)
+        .or_else(|| find_gutter(STRIP_HEIGHT, STRIP_REACH))
+        .unwrap_or(STRIP_HEIGHT)
+}
+
+fn strip_regions_for_image(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    predecoded: Option<&image::DynamicImage>,
+) -> Result<Option<Vec<KhrRect>>> {
+    if !is_long_strip(width, height) {
+        return Ok(None);
+    }
+    let owned;
+    let img = match predecoded {
+        Some(img) => img,
+        None => {
+            owned = decode_image_with_limits(bytes)?;
+            &owned
+        }
+    };
+    let rgb = img.to_rgb8();
+    let row_bytes = usize::try_from(width)? * 3;
+    let flat: Vec<bool> = rgb
+        .as_raw()
+        .chunks_exact(row_bytes)
+        .map(is_flat_rgb_row)
+        .collect();
+    let mut regions = Vec::new();
+    let mut top = 0usize;
+    while top < flat.len() {
+        let cut = next_strip_cut(&flat[top..]);
+        regions.push(KhrRect {
+            x: 0,
+            y: i32::try_from(top)?,
+            width,
+            height: u32::try_from(cut)?,
+        });
+        top += cut;
+    }
+    Ok(Some(regions))
+}
+
 fn detect_image_info(bytes: &[u8], path_hint: &Path) -> Result<(u32, u32)> {
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -2063,24 +2183,25 @@ pub(crate) fn create_or_append_khr_project(req: &KoharuWriteRequest) -> Result<K
             let raw_bytes = fs::read(file_path)
                 .with_context(|| format!("failed to read page image {}", file_path.display()))?;
 
-            let (final_bytes, width, height) = match detect_image_info(&raw_bytes, file_path) {
-                Ok((w, h)) => (raw_bytes, w, h),
-                Err(_) => {
-                    let img = image::load_from_memory(&raw_bytes).with_context(|| {
-                        format!("failed to decode image {}", file_path.display())
-                    })?;
-                    let (w, h) = img.dimensions();
-                    let rgba = img.into_rgba8();
-                    let mut png = Vec::new();
-                    PngEncoder::new_with_quality(
-                        &mut png,
-                        CompressionType::Default,
-                        FilterType::Adaptive,
-                    )
-                    .write_image(rgba.as_raw(), w, h, ExtendedColorType::Rgba8)?;
-                    (png, w, h)
-                }
-            };
+            let (final_bytes, width, height, predecoded) =
+                match detect_image_info(&raw_bytes, file_path) {
+                    Ok((w, h)) => (raw_bytes, w, h, None),
+                    Err(_) => {
+                        let img = decode_image_with_limits(&raw_bytes).with_context(|| {
+                            format!("failed to decode image {}", file_path.display())
+                        })?;
+                        let (w, h) = img.dimensions();
+                        let rgba = img.to_rgba8();
+                        let mut png = Vec::new();
+                        PngEncoder::new_with_quality(
+                            &mut png,
+                            CompressionType::Default,
+                            FilterType::Adaptive,
+                        )
+                        .write_image(rgba.as_raw(), w, h, ExtendedColorType::Rgba8)?;
+                        (png, w, h, Some(img))
+                    }
+                };
 
             let hash = blake3::hash(&final_bytes).to_hex().to_string();
             if req.skip_duplicates && !seen_hashes.insert(hash.clone()) {
@@ -2088,29 +2209,48 @@ pub(crate) fn create_or_append_khr_project(req: &KoharuWriteRequest) -> Result<K
                 continue;
             }
 
+            let regions = strip_regions_for_image(
+                &final_bytes,
+                width,
+                height,
+                predecoded.as_ref(),
+            )?;
+
             tx.execute(
                 "INSERT OR IGNORE INTO blobs (hash, bytes) VALUES (?1, ?2)",
                 params![hash, final_bytes],
             )?;
 
-            let page_id = Uuid::now_v7().to_string();
-            let page = KhrPage {
-                id: page_id.clone(),
-                size: KhrSize { width, height },
-                background: Some(KhrBackground {
-                    file: hash,
-                    visible: true,
-                    region: None,
-                }),
-                layers: Vec::new(),
+            let entries: Vec<(u32, u32, Option<KhrRect>)> = match regions {
+                Some(regions) => regions
+                    .into_iter()
+                    .map(|r| (r.width, r.height, Some(r)))
+                    .collect(),
+                None => vec![(width, height, None)],
             };
-            let page_json = serde_json::to_string(&page)?;
-            tx.execute(
-                "INSERT INTO pages (id, page) VALUES (?1, ?2)",
-                params![page_id, page_json],
-            )?;
-            order.push(page_id);
-            added_pages += 1;
+            for (page_w, page_h, region) in entries {
+                let page_id = Uuid::now_v7().to_string();
+                let page = KhrPage {
+                    id: page_id.clone(),
+                    size: KhrSize {
+                        width: page_w,
+                        height: page_h,
+                    },
+                    background: Some(KhrBackground {
+                        file: hash.clone(),
+                        visible: true,
+                        region,
+                    }),
+                    layers: Vec::new(),
+                };
+                let page_json = serde_json::to_string(&page)?;
+                tx.execute(
+                    "INSERT INTO pages (id, page) VALUES (?1, ?2)",
+                    params![page_id, page_json],
+                )?;
+                order.push(page_id);
+                added_pages += 1;
+            }
         }
 
         if added_pages > 0 {
@@ -2263,6 +2403,82 @@ mod tests {
         assert!(!is_khr_locked(&proj));
         let shm_path = PathBuf::from(format!("{}-shm", proj.display()));
         assert!(!shm_path.exists(), "probing must not leave -shm behind");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn long_webtoon_strip_splits_into_gutter_regions_sharing_one_blob() {
+        let tmp = std::env::temp_dir().join(format!("koharu_strip_test_{}", Uuid::now_v7()));
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 400×5200 tall strip (> 3840 and > 5× width): noisy artwork everywhere
+        // except a 100px solid white gutter around y = 1600..1700 and y = 3400..3500.
+        let (w, h) = (400u32, 5200u32);
+        let strip = image::RgbaImage::from_fn(w, h, |x, y| {
+            if (1600..1700).contains(&y) || (3400..3500).contains(&y) {
+                image::Rgba([255, 255, 255, 255])
+            } else if (x / 4) % 2 == 0 {
+                image::Rgba([20, 40, 200, 255])
+            } else {
+                image::Rgba([220, 180, 30, 255])
+            }
+        });
+        let mut png = Vec::new();
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
+            .write_image(strip.as_raw(), w, h, ExtendedColorType::Rgba8)
+            .unwrap();
+        let strip_path = tmp.join("episode_01.png");
+        fs::write(&strip_path, &png).unwrap();
+
+        let proj = tmp.join("Webtoon Strip.khr");
+        let res = create_or_append_khr_project(&KoharuWriteRequest {
+            project_path: proj.to_string_lossy().into_owned(),
+            append_if_exists: false,
+            skip_duplicates: true,
+            pages: vec![KoharuImportPageSpec {
+                label: "episode_01.png".to_owned(),
+                file_path: strip_path.to_string_lossy().into_owned(),
+            }],
+        })
+        .unwrap();
+        assert_eq!(res.added_pages, 3);
+        assert_eq!(res.total_pages, 3);
+
+        let summary = inspect_khr_project(&proj).unwrap();
+        assert_eq!(summary.page_count, 3);
+        assert_eq!(summary.pages[0].height, 1650.0);
+        assert_eq!(summary.pages[1].height, 1800.0);
+        assert_eq!(summary.pages[2].height, 1750.0);
+
+        // Single deduplicated blob in SQLite.
+        {
+            let (conn, _) = open_khr_for_read(&proj).unwrap();
+            let blob_count: i64 = conn
+                .query_row("SELECT count(*) FROM blobs", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(blob_count, 1);
+        }
+
+        // Re-appending the same strip skips it cleanly as a duplicate.
+        let dup = create_or_append_khr_project(&KoharuWriteRequest {
+            project_path: proj.to_string_lossy().into_owned(),
+            append_if_exists: true,
+            skip_duplicates: true,
+            pages: vec![KoharuImportPageSpec {
+                label: "episode_01.png".to_owned(),
+                file_path: strip_path.to_string_lossy().into_owned(),
+            }],
+        })
+        .unwrap();
+        assert_eq!(dup.added_pages, 0);
+        assert_eq!(dup.skipped_duplicates, 1);
+        assert_eq!(dup.total_pages, 3);
+
+        // Compositing a split region page returns only that region's dimensions.
+        let page1_png = composite_khr_page_raster(&proj, 1, true).unwrap();
+        let page1 = image::load_from_memory(&page1_png).unwrap();
+        assert_eq!(page1.dimensions(), (400, 1800));
 
         let _ = fs::remove_dir_all(&tmp);
     }
